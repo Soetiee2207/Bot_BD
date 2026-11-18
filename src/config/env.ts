@@ -26,7 +26,18 @@ const envSchema = z.object({
 
   MAX_LEAVE_RANGE_DAYS: z.coerce.number().int().positive().default(366),
   BUSINESS_TIMEZONE: z.string().default('Asia/Ho_Chi_Minh'),
+
+  ZALO_MODE: z.enum(['disabled', 'polling', 'webhook']).default('disabled'),
+  ZALO_BOT_TOKEN: z.string().trim().optional(),
+  ZALO_WEBHOOK_SECRET: z.string().trim().optional(),
+  ZALO_BOT_NAME: z.string().trim().optional(),
+  ZALO_POLLING_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(25).default(20),
+  ZALO_API_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
+  ZALO_INBOX_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  ZALO_INBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(60000).default(1000),
 });
+
+export type ZaloMode = 'disabled' | 'polling' | 'webhook';
 
 export interface AppConfig {
   nodeEnv: 'development' | 'test' | 'production';
@@ -42,6 +53,16 @@ export interface AppConfig {
   loginRateLimitWindowMs: number;
   maxLeaveRangeDays: number;
   businessTimezone: string;
+  zalo: {
+    mode: ZaloMode;
+    botToken: string | null;
+    webhookSecret: string | null;
+    botName: string | null;
+    pollingTimeoutSeconds: number;
+    apiTimeoutMs: number;
+    inboxMaxAttempts: number;
+    inboxPollIntervalMs: number;
+  };
 }
 
 export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -57,6 +78,22 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       ? env.NODE_ENV === 'production'
       : cookieSecureRaw === 'true' || cookieSecureRaw === '1';
 
+  const botToken = env.ZALO_BOT_TOKEN && env.ZALO_BOT_TOKEN.length > 0 ? env.ZALO_BOT_TOKEN : null;
+  const webhookSecret =
+    env.ZALO_WEBHOOK_SECRET && env.ZALO_WEBHOOK_SECRET.length > 0 ? env.ZALO_WEBHOOK_SECRET : null;
+  const botName = env.ZALO_BOT_NAME && env.ZALO_BOT_NAME.length > 0 ? env.ZALO_BOT_NAME : null;
+
+  if (env.ZALO_MODE !== 'disabled' && !botToken) {
+    throw new Error('Invalid environment configuration: ZALO_BOT_TOKEN is required when ZALO_MODE is not disabled');
+  }
+  if (env.ZALO_MODE === 'webhook') {
+    if (!webhookSecret || webhookSecret.length < 8 || webhookSecret.length > 256) {
+      throw new Error(
+        'Invalid environment configuration: ZALO_WEBHOOK_SECRET (8-256 chars) is required when ZALO_MODE=webhook',
+      );
+    }
+  }
+
   return {
     nodeEnv: env.NODE_ENV,
     host: env.HOST,
@@ -71,5 +108,15 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     loginRateLimitWindowMs: env.LOGIN_RATE_LIMIT_WINDOW_MINUTES * 60 * 1000,
     maxLeaveRangeDays: env.MAX_LEAVE_RANGE_DAYS,
     businessTimezone: env.BUSINESS_TIMEZONE,
+    zalo: {
+      mode: env.ZALO_MODE,
+      botToken,
+      webhookSecret,
+      botName,
+      pollingTimeoutSeconds: env.ZALO_POLLING_TIMEOUT_SECONDS,
+      apiTimeoutMs: env.ZALO_API_TIMEOUT_MS,
+      inboxMaxAttempts: env.ZALO_INBOX_MAX_ATTEMPTS,
+      inboxPollIntervalMs: env.ZALO_INBOX_POLL_INTERVAL_MS,
+    },
   };
 }

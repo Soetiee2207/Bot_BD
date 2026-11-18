@@ -14,15 +14,18 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
   it('runs migrations idempotently and tracks versions + checksums', () => {
     const db = openDatabase(':memory:');
     try {
+      const expectedVersions = MIGRATIONS.map((m) => m.version);
+      const latestVersion = expectedVersions[expectedVersions.length - 1]!;
+
       const first = runMigrations(db);
-      expect(first.applied).toEqual([1]);
+      expect(first.applied).toEqual(expectedVersions);
       expect(first.alreadyApplied).toEqual([]);
-      expect(first.currentVersion).toBe(1);
+      expect(first.currentVersion).toBe(latestVersion);
 
       const second = runMigrations(db);
       expect(second.applied).toEqual([]);
-      expect(second.alreadyApplied).toEqual([1]);
-      expect(second.currentVersion).toBe(1);
+      expect(second.alreadyApplied).toEqual(expectedVersions);
+      expect(second.currentVersion).toBe(latestVersion);
 
       // Tampering with an already-applied migration SQL must be rejected
       const tampered = [{ ...MIGRATIONS[0]!, sql: `${MIGRATIONS[0]!.sql}\n-- modified` }];
@@ -183,11 +186,13 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
     const beforeAuditCount = services.audit.list({ limit: 500 }).length;
 
     // Re-run migrations multiple times
+    const expectedVersions = MIGRATIONS.map((m) => m.version);
+    const latestVersion = expectedVersions[expectedVersions.length - 1]!;
     const mig1 = runMigrations(db);
     const mig2 = runMigrations(db);
     expect(mig1.applied).toEqual([]);
-    expect(mig1.alreadyApplied).toEqual([1]);
-    expect(mig2.currentVersion).toBe(1);
+    expect(mig1.alreadyApplied).toEqual(expectedVersions);
+    expect(mig2.currentVersion).toBe(latestVersion);
 
     const afterEmp = services.employees.getById(emp.id);
     const afterSummary = services.balances.getSummary(emp.id, 2026)!;

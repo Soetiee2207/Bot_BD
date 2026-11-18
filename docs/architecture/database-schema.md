@@ -126,3 +126,20 @@ Lưu phiên đăng nhập quản trị (`id = sha256(sessionToken)`, `admin_id`,
 
 ### 4.9. `audit_logs` (Append-only)
 Lưu nhật ký kiểm toán (`id`, `actor_type`, `admin_id`, `action`, `target_type`, `target_id`, `details JSON`, `ip_address`, `created_at`), có trigger chặn `UPDATE` và `DELETE`.
+
+### 4.10. `zalo_inbox_events` (Durable Inbound Inbox – Migration `002_zalo_inbox.ts`)
+Lưu mọi sự kiện Zalo Bot nhận từ Webhook hoặc Long Polling trước khi xử lý nghiệp vụ:
+| Cột | Kiểu | Ràng buộc | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `id` | `TEXT` | `PRIMARY KEY` | UUID sự kiện inbox |
+| `source` | `TEXT` | `CHECK ('WEBHOOK','POLLING')` | Kênh tiếp nhận |
+| `event_name` | `TEXT` | `NOT NULL` | Tên sự kiện (VD: `message.text.received`) |
+| `source_message_id` | `TEXT` | `UNIQUE WHERE NOT NULL` (`uq_zalo_inbox_message_id`) | Chống trùng lặp sự kiện theo `message_id` |
+| `zalo_chat_id` | `TEXT` | Nullable | ID nhóm/chat Zalo (`chat.id`) |
+| `zalo_user_id` | `TEXT` | Nullable | ID người gửi (`from.id`) |
+| `payload_json` | `TEXT` | `NOT NULL` | Payload gốc đã loại bỏ/redact secret |
+| `status` | `TEXT` | `CHECK ('RECEIVED','PROCESSING','PROCESSED','FAILED','DEAD_LETTER')` | Trạng thái xử lý |
+| `attempts` / `max_attempts` | `INTEGER` | `attempts >= 0`, `max_attempts >= 1` | Số lần đã thử và giới hạn tối đa |
+| `next_retry_at` | `TEXT` | Nullable | Mốc thời gian retry tiếp theo (ISO 8601) |
+| `last_error` | `TEXT` | Nullable | Thông báo lỗi gần nhất |
+| `processed_at` | `TEXT` | Nullable | Thời điểm hoàn tất xử lý |

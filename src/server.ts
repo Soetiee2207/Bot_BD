@@ -23,12 +23,26 @@ async function start(): Promise<void> {
   const container = createContainer(db, config);
   const app = await buildApp(container);
 
+  if (config.zalo.mode !== 'disabled') {
+    const recovered = container.integrations.zaloWorker.start();
+    logger.info({ zaloMode: config.zalo.mode, recovered }, 'Zalo inbox worker started');
+  }
+  if (config.zalo.mode === 'polling' && container.integrations.zaloPolling) {
+    container.integrations.zaloPolling.start();
+    logger.info(
+      { timeoutSeconds: config.zalo.pollingTimeoutSeconds },
+      'Zalo long-polling runner started (local/dev only)',
+    );
+  }
+
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info({ signal }, 'Shutting down gracefully...');
     try {
+      await container.integrations.zaloPolling?.stop();
+      await container.integrations.zaloWorker.stop();
       await app.close();
       db.close();
       process.exit(0);

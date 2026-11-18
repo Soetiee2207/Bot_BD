@@ -15,7 +15,12 @@ docs/
     ├── task-02-design.md                    # Thiết kế nghiệp vụ, trạng thái, REST API contract
     ├── task-03-implementation.md            # Báo cáo triển khai nền tảng Backend & Database
     ├── task-03-1-audit.md                   # Báo cáo rà soát mã nguồn, kiểm thử sâu & bảo mật
-    └── task-03-2-documentation-cleanup.md   # Báo cáo chuẩn hóa, dọn dẹp cấu trúc tài liệu
+    ├── task-03-2-documentation-cleanup.md   # Báo cáo chuẩn hóa, dọn dẹp cấu trúc tài liệu
+    ├── task-04-1-zalo-api-verification.md   # Nghiên cứu Zalo Bot API & thiết kế tích hợp
+    ├── task-04-2a-zalo-smoke-test.md        # Báo cáo smoke test thực tế Zalo Bot trong nhóm
+    ├── task-04-2b-zalo-integration.md       # Báo cáo triển khai tích hợp Zalo Bot & Durable Inbox
+    ├── task-04-2b-1-targeted-audit.md       # Audit tập trung Idempotency, Worker & Group Auth
+    └── task-04-2c-e2e-integration-test.md   # Báo cáo kiểm thử E2E luồng Zalo Bot → SQLite → Reply
 ```
 
 ---
@@ -53,6 +58,21 @@ docs/
   - Kiểm kê, hợp nhất và xóa bỏ các tài liệu rải rác hoặc trùng lặp tại thư mục gốc.
   - Chuẩn hóa tên file theo quy chuẩn kebab-case.
   - Cập nhật liên kết chéo và bảo toàn nguyên vẹn 100% nội dung nghiệp vụ, kỹ thuật.
+
+- [**TASK 04.1 – Zalo Bot API Verification & Integration Design**](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/docs/tasks/task-04-1-zalo-api-verification.md):
+  - Nghiên cứu tài liệu chính thức của Zalo Bot Platform (`getMe`, `getUpdates`, `setWebhook`, `sendMessage`).
+  - Phân tích cơ chế hoạt động trong nhóm chat (Group Policy, mention, reply).
+  - Thiết kế kiến trúc Zalo Adapter tách biệt theo Clean Architecture.
+
+- [**TASK 04.2A – Zalo Bot Smoke Test**](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/docs/tasks/task-04-2a-zalo-smoke-test.md):
+  - Kiểm thử trực tiếp với token bot thật trong nhóm Zalo thử nghiệm *"Test bot zalo"*.
+  - Thu thập payload thực tế cho cả sự kiện `PRIVATE` và `GROUP`.
+  - Kiểm chứng thành công phản hồi tự động vào nhóm bằng `sendMessage` và xác nhận kết luận GO.
+
+- [**TASK 04.2B – Implement Zalo Bot Integration & Command Handlers**](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/docs/tasks/task-04-2b-zalo-integration.md):
+  - Triển khai Official Zalo Bot Client, Durable Inbox (`zalo_inbox_events`), Worker retry & restart recovery.
+  - Quản lý nhóm Zalo (`zalo_groups` CRUD API + allowlist), Parser 4 lệnh (`/xnt`, `/xnp`, `/xnol`, `/xnb`), Event Router, Webhook & Polling.
+  - Bộ kiểm thử tự động 35/35 tests passed.
 
 ---
 

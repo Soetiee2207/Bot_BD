@@ -116,3 +116,34 @@ export interface AuditLog {
   ipAddress: string | null;
   createdAt: string;
 }
+
+export interface ZaloGroup {
+  id: string;
+  zaloGroupId: string;
+  name: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ZaloInboxSource = 'WEBHOOK' | 'POLLING';
+export type ZaloInboxStatus = 'RECEIVED' | 'PROCESSING' | 'PROCESSED' | 'FAILED' | 'DEAD_LETTER';
+
+export interface ZaloInboxEvent {
+  id: string;
+  source: ZaloInboxSource;
+  eventName: string;
+  sourceMessageId: string | null;
+  zaloChatId: string | null;
+  zaloUserId: string | null;
+  payloadJson: string;
+  status: ZaloInboxStatus;
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAt: string | null;
+  lastError: string | null;
+  replySent: boolean;
+  processedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
