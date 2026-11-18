@@ -1,0 +1,217 @@
+import { timingSafeEqual } from 'node:crypto';
+import { inImmediateTransaction, type Db } from '../database/connection.js';
+import type { AdminUser, Session } from '../domain/entities.js';
+import type { AdminUserRepository, SessionRepository } from '../repositories/auth.repository.js';
+import {
+  MIN_ADMIN_PASSWORD_LENGTH,
+  getDummyHash,
+  hashPassword,
+  verifyPassword,
+} from '../security/password.js';
+import type { Clock } from '../shared/clock.js';
+import { ConflictError, ForbiddenError, UnauthorizedError, ValidationError } from '../shared/errors.js';
+import { newId, randomToken, sha256Hex } from '../shared/ids.js';
+import { loginSchema } from '../validators/auth.validators.js';
+import { parseOrThrow } from '../validators/common.js';
+import { AUDIT_ACTIONS, SYSTEM_ACTOR, type ActorContext, type AuditService } from './audit.service.js';
+
+export interface LoginResult {
+  admin: Omit<AdminUser, 'passwordHash'>;
+  sessionToken: string;
+  csrfToken: string;
+  expiresAt: string;
+}
+
+export interface AuthenticatedSession {
+  admin: Omit<AdminUser, 'passwordHash'>;
+  session: Session;
+}
+
+function stripPassword(admin: AdminUser): Omit<AdminUser, 'passwordHash'> {
+  const { passwordHash: _ignored, ...rest } = admin;
+  return rest;
+}
+
+export function safeEqualStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+export class AuthService {
+  constructor(
+    private readonly db: Db,
+    private readonly admins: AdminUserRepository,
+    private readonly sessions: SessionRepository,
+    private readonly audit: AuditService,
+    private readonly clock: Clock,
+    private readonly sessionTtlMs: number,
+  ) {}
+
+  /**
+   * Bootstraps the single HCNS manager account (or resets its password when
+   * `allowReset` is true). Never exposed over HTTP – only used by `admin:init`
+   * CLI and test fixtures.
+   */
+  async initializeAdmin(params: {
+    username: string;
+    password: string;
+    fullName: string;
+    allowReset?: boolean;
+  }): Promise<Omit<AdminUser, 'passwordHash'>> {
+    const username = params.username.trim();
+    const fullName = params.fullName.trim();
+    if (username.length < 3 || username.length > 64 || !/^[A-Za-z0-9._-]+$/.test(username)) {
+      throw new ValidationError('Tên đăng nhập quản lý không hợp lệ (3–64 ký tự, chữ/số/._-).');
+    }
+    if (fullName.length < 1 || fullName.length > 150) {
+      throw new ValidationError('Họ tên quản lý là bắt buộc.');
+    }
+    if (params.password.length < MIN_ADMIN_PASSWORD_LENGTH) {
+      throw new ValidationError(`Mật khẩu quản lý phải có ít nhất ${MIN_ADMIN_PASSWORD_LENGTH} ký tự.`);
+    }
+
+    const passwordHash = await hashPassword(params.password);
+    const now = this.clock.now().toISOString();
+
+    return inImmediateTransaction(this.db, () => {
+      const existing = this.admins.findFirst();
+      if (existing) {
+        if (!params.allowReset) {
+          throw new ConflictError(
+            'Tài khoản quản lý HCNS đã tồn tại. Dùng cờ --reset-password nếu cần đặt lại mật khẩu.',
+            'ADMIN_ALREADY_EXISTS',
+          );
+        }
+        this.admins.updatePassword(existing.id, passwordHash, now);
+        this.sessions.deleteForAdmin(existing.id);
+        this.audit.record(
+          SYSTEM_ACTOR,
+          AUDIT_ACTIONS.ADMIN_PASSWORD_RESET,
+          { type: 'admin_user', id: existing.id },
+          { username: existing.username },
+        );
+        return stripPassword({ ...existing, passwordHash, updatedAt: now });
+      }
+
+      const admin: AdminUser = {
+        id: newId(),
+        username,
+        passwordHash,
+        fullName,
+        lastLoginAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.admins.insert(admin);
+      this.audit.record(
+        SYSTEM_ACTOR,
+        AUDIT_ACTIONS.ADMIN_CREATED,
+        { type: 'admin_user', id: admin.id },
+        { username: admin.username, fullName: admin.fullName },
+      );
+      return stripPassword(admin);
+    });
+  }
+
+  async login(
+    rawInput: unknown,
+    meta: { ipAddress: string | null; userAgent: string | null },
+  ): Promise<LoginResult> {
+    const input = parseOrThrow(loginSchema, rawInput);
+    const admin = this.admins.findByUsername(input.username);
+
+    // Always run Argon2 verification to avoid leaking whether the username exists.
+    const hashToCheck = admin ? admin.passwordHash : await getDummyHash();
+    const ok = await verifyPassword(hashToCheck, input.password);
+
+    if (!admin || !ok) {
+      inImmediateTransaction(this.db, () => {
+        this.audit.record(
+          { actorType: 'SYSTEM', adminId: admin?.id ?? null, ipAddress: meta.ipAddress },
+          AUDIT_ACTIONS.AUTH_LOGIN_FAILED,
+          admin ? { type: 'admin_user', id: admin.id } : null,
+          { username: input.username },
+        );
+      });
+      throw new UnauthorizedError('Tên đăng nhập hoặc mật khẩu không đúng.', 'INVALID_CREDENTIALS');
+    }
+
+    const sessionToken = randomToken(32);
+    const sessionId = sha256Hex(sessionToken);
+    const csrfToken = randomToken(32);
+    const nowDate = this.clock.now();
+    const now = nowDate.toISOString();
+    const expiresAt = new Date(nowDate.getTime() + this.sessionTtlMs).toISOString();
+
+    return inImmediateTransaction(this.db, () => {
+      this.sessions.deleteExpired(now);
+      this.sessions.insert({
+        id: sessionId,
+        adminId: admin.id,
+        csrfToken,
+        expiresAt,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        createdAt: now,
+        lastSeenAt: now,
+      });
+      this.admins.touchLogin(admin.id, now);
+      this.audit.record(
+        { actorType: 'ADMIN', adminId: admin.id, ipAddress: meta.ipAddress },
+        AUDIT_ACTIONS.AUTH_LOGIN_SUCCEEDED,
+        { type: 'admin_user', id: admin.id },
+        { sessionId },
+      );
+      return {
+        admin: stripPassword({ ...admin, lastLoginAt: now, updatedAt: now }),
+        sessionToken,
+        csrfToken,
+        expiresAt,
+      };
+    });
+  }
+
+  authenticate(sessionToken: string | undefined): AuthenticatedSession {
+    if (!sessionToken) {
+      throw new UnauthorizedError();
+    }
+    const sessionId = sha256Hex(sessionToken);
+    const session = this.sessions.findById(sessionId);
+    if (!session) {
+      throw new UnauthorizedError();
+    }
+    const now = this.clock.now().toISOString();
+    if (session.expiresAt <= now) {
+      this.sessions.delete(sessionId);
+      throw new UnauthorizedError('Phiên đăng nhập đã hết hạn.', 'SESSION_EXPIRED');
+    }
+    const admin = this.admins.findById(session.adminId);
+    if (!admin) {
+      this.sessions.delete(sessionId);
+      throw new UnauthorizedError();
+    }
+    this.sessions.touch(sessionId, now);
+    return { admin: stripPassword(admin), session: { ...session, lastSeenAt: now } };
+  }
+
+  verifyCsrf(session: Session, csrfHeader: string | undefined): void {
+    if (!csrfHeader || !safeEqualStrings(session.csrfToken, csrfHeader)) {
+      throw new ForbiddenError('CSRF token không hợp lệ hoặc bị thiếu.', 'CSRF_INVALID');
+    }
+  }
+
+  logout(sessionToken: string | undefined, ctx: ActorContext): void {
+    if (!sessionToken) return;
+    const sessionId = sha256Hex(sessionToken);
+    inImmediateTransaction(this.db, () => {
+      const existing = this.sessions.findById(sessionId);
+      if (!existing) return;
+      this.sessions.delete(sessionId);
+      this.audit.record(ctx, AUDIT_ACTIONS.AUTH_LOGOUT, { type: 'admin_user', id: existing.adminId }, {
+        sessionId,
+      });
+    });
+  }
+}

@@ -540,3 +540,18 @@ Trước khi bước sang Task 03, kính đề nghị Ban quản lý xác nhận
 1. **Cấu hình Zalo Bot Platform Webhook:** Giả định bot sẽ nhận tin nhắn qua HTTP POST Webhook được chuyển tiếp qua Reverse Proxy (Nginx/Cloudflare Tunnel) trỏ về cổng của ứng dụng Node.js trên VPS.
 2. **Cơ sở dữ liệu SQLite:** File CSDL được lưu trữ an toàn tại thư mục `./data/hrmb.db` trên ổ cứng local của VPS (không đặt trên NFS/SMB chia sẻ để bảo đảm an toàn chế độ WAL).
 3. **Google Sheets Integration:** Giả định dự án sẽ được cấp một tệp khóa xác thực `credentials.json` của Google Cloud Service Account có quyền chỉnh sửa (Editor) trên một bảng tính Google Sheets chỉ định sẵn.
+
+---
+
+## 12. CẬP NHẬT TỪ TASK 03 (QUYẾT ĐỊNH NGHIỆP VỤ ĐÃ CHỐT & ĐIỀU CHỈNH SCHEMA)
+
+Các câu hỏi ở Mục 10 đã được chốt và hiện thực hóa trong Task 03 (xem chi tiết tại [`database-schema.md`](../architecture/database-schema.md) và [`task-03-implementation.md`](task-03-implementation.md)):
+
+1. **Nghỉ bù (`COMPENSATORY`):** Bắt buộc có lý do, HCNS được duyệt trực tiếp, không yêu cầu dữ liệu làm thêm giờ trong MVP.
+2. **Nghỉ phép năm (`ANNUAL`):** Hỗ trợ Sáng/Chiều (`0.5` ngày) và Cả ngày (`1.0` ngày), chỉ trừ quỹ phép khi đơn được `APPROVED`.
+3. **Đơn nhiều ngày liên tiếp:** Cho phép đăng ký khoảng ngày (`start_date`..`end_date`), buổi nghỉ đã chọn áp dụng cho toàn bộ các ngày trong khoảng.
+4. **Đơn ngày quá khứ:** Cho phép gửi đơn cho ngày trong quá khứ; mọi đơn quá khứ đều đi vào trạng thái `PENDING` chờ HCNS duyệt.
+5. **Điều chỉnh Schema `leave_balances` & `leave_transactions`:**
+   - Thay `UNIQUE(employee_id)` thành `UNIQUE(employee_id, year)` để một nhân viên có thể lưu trữ cấu hình và lịch sử phép qua nhiều năm.
+   - Bỏ giá trị `DEFAULT 12.0` và `DEFAULT 1.0` trên hạn mức năm/tháng; yêu cầu cấu hình tường minh cho từng nhân viên.
+   - Lưu thời lượng và số dư theo đơn vị số nguyên `units` (`1 unit = 0.5 ngày`) để tránh sai số số thực, và dẫn xuất `remaining_annual_units` trực tiếp từ sổ cái `leave_transactions` qua View `v_leave_balance_summary` + Trigger kiểm tra số dư lũy kế.

@@ -1,150 +1,148 @@
-# 🏢 Bot_HRMB - Hệ Thống Quản Lý Đơn Xin Nghỉ Phép Tự Động
+# 🏢 Bot_HRMB – Hệ Thống Quản Lý Nghỉ Phép Phòng HCNS
 
 [![GitHub Repository](https://img.shields.io/badge/GitHub-Bot__HRMB-blue?logo=github)](https://github.com/Soetiee2207/Bot_HRMB.git)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Python Version](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)](https://www.python.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-22%2B-green?logo=node.js)](https://nodejs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue?logo=typescript)](https://www.typescriptlang.org/)
 
-Hệ thống tự động tiếp nhận, phân tích cú pháp và xử lý đơn xin nghỉ phép qua tin nhắn (tích hợp **Zalo Bot**), quản lý hạn mức nghỉ phép nhân viên theo quy chuẩn doanh nghiệp, được thiết kế theo kiến trúc module hóa giúp dễ bảo trì và dễ dàng mở rộng tích hợp.
-
----
-
-## 📌 Mục Tiêu & Điểm Nổi Bật
-
-- **Chuẩn hóa quy trình xin nghỉ:** Tiếp nhận và xử lý tự động các tin nhắn xin nghỉ phép theo định dạng quy chuẩn từ nhân viên.
-- **Quản lý dữ liệu nhân viên thông minh:** Lưu trữ và theo dõi thông tin nhân viên (Mã NV, Họ tên, SĐT, Hạn mức nghỉ tối đa/năm, Hạn mức nghỉ tối đa/tuần, số ngày đã sử dụng).
-- **Rule Engine linh hoạt:** Kiểm tra tính hợp lệ của đơn xin nghỉ dựa trên các quy tắc nghiệp vụ (sẽ tiếp tục thảo luận và mở rộng theo chính sách thực tế).
-- **Kết nối Bot Zalo an toàn:** Tích hợp với Bot Zalo thông qua webhook/API token.
-- **Bảo mật tuyệt đối:** Cam kết không lưu trữ cứng (hardcode) token hay secret key trong mã nguồn; toàn bộ cấu hình nhạy cảm được quản lý qua biến môi trường (`.env`).
-- **Khả năng mở rộng cao:** Kiến trúc phân lớp (Modular / Layered Architecture) cho phép dễ dàng kết nối thêm các nền tảng khác (Telegram, Slack, Google Sheets, phần mềm nhân sự ERP,...).
+Backend quản lý đơn xin nghỉ phép và quỹ phép nhân sự cho **Phòng Hành chính – Nhân sự (HCNS)**, xây dựng trên **Node.js + TypeScript (Strict Mode)** và **SQLite (WAL Mode)**.
 
 ---
 
-## 🏗️ Kiến Trúc Hệ Thống (System Architecture)
+## 📚 Tài Liệu Dự Án
 
-```mermaid
-flowchart TD
-    A["👤 Nhân viên (Gửi tin nhắn qua Zalo)"] -->|Webhook / API| B["🔌 Connector: Zalo Bot"]
-    B --> C["📝 Parser: Chuẩn hóa & Phân tích cú pháp tin nhắn"]
-    C --> D["⚙️ Rule Engine: Kiểm tra quy định nghỉ phép"]
-    D <--> E["💾 Database: Quản lý nhân viên & Lịch sử nghỉ"]
-    D -->|Hợp lệ / Không hợp lệ| F["📢 Response Generator: Tạo phản hồi tự động"]
-    F --> B
-    B -->|Gửi kết quả| A
-```
+Toàn bộ tài liệu kỹ thuật được lưu trữ trong thư mục [`docs/`](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/docs/README.md):
+
+- [**docs/README.md**](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/docs/README.md): Mục lục tổng hợp toàn bộ tài liệu dự án.
+- [**Database Schema Architecture**](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/docs/architecture/database-schema.md): Thiết kế chi tiết CSDL SQLite, Sổ cái giao dịch (Ledger), Views và Triggers toàn vẹn.
+- [**Task 02 – Business Logic & Database Design**](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/docs/tasks/task-02-design.md): Tài liệu thiết kế tổng thể hệ thống, nghiệp vụ và REST API contract.
+- [**Task 03 – Implement Backend Foundation & Database**](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/docs/tasks/task-03-implementation.md): Báo cáo chi tiết triển khai nền tảng Backend, Domain Services và Database.
+- [**Task 03.1 – Code Audit & Verification**](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/docs/tasks/task-03-1-audit.md): Báo cáo rà soát mã nguồn, kiểm thử chuyên sâu (concurrency, rollback đa năm, sửa lỗi tiềm ẩn).
+- [**Task 03.2 – Documentation Cleanup**](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/docs/tasks/task-03-2-documentation-cleanup.md): Báo cáo chuẩn hóa, dọn dẹp cấu trúc tài liệu dự án.
 
 ---
 
-## 🗂️ Cấu Trúc Thư Mục Dự Kiến (Proposed Project Structure)
+## ⚙️ Tính Năng Nền Tảng Đã Hoàn Thành (Task 03)
 
-```text
-Bot_HRMB/
-├── .env.example              # Mẫu cấu hình biến môi trường
-├── .gitignore                # Khai báo file bỏ qua (bảo mật .env, cache, database)
-├── README.md                 # Tài liệu dự án
-├── requirements.txt          # Danh sách thư viện phụ thuộc
-├── app/
-│   ├── __init__.py
-│   ├── config.py             # Đọc và quản lý cấu hình từ .env
-│   ├── connectors/           # Tầng tích hợp nền tảng chat
-│   │   ├── __init__.py
-│   │   ├── base.py           # Interface cho các kênh chat
-│   │   └── zalo.py           # Bộ kết nối Zalo Bot (Webhook / API client)
-│   ├── core/                 # Nghiệp vụ cốt lõi
-│   │   ├── __init__.py
-│   │   ├── parser.py         # Phân tích cú pháp tin nhắn xin nghỉ phép
-│   │   └── rule_engine.py    # Kiểm tra quy tắc và hạn mức nghỉ phép
-│   ├── database/             # Quản lý cơ sở dữ liệu
-│   │   ├── __init__.py
-│   │   ├── connection.py     # Kết nối database (SQLite / PostgreSQL)
-│   │   ├── models.py         # Định nghĩa bảng (Employees, LeaveRequests,...)
-│   │   └── repository.py     # Các hàm truy vấn dữ liệu
-│   └── api/                  # API tiếp nhận Webhook (FastAPI / Flask)
-│       ├── __init__.py
-│       └── routes.py         # Endpoints nhận sự kiện từ webhook
-└── tests/                    # Unit tests & Integration tests
-    ├── test_parser.py
-    └── test_rules.py
-```
+1. **Cơ sở dữ liệu SQLite chuẩn hóa (8 bảng + 1 bảng migration + 1 view):**
+   - Bật `PRAGMA foreign_keys = ON`, `journal_mode = WAL`, `busy_timeout = 5000`.
+   - Hỗ trợ cấu hình quỹ phép đa năm cho từng nhân viên `UNIQUE (employee_id, year)` mà không áp đặt mặc định 12 ngày/năm hay 1 ngày/tháng.
+   - Lưu trữ thời lượng và số dư theo đơn vị nguyên `units` (`1 unit = 0.5 ngày = 1 buổi`) giúp tính toán nửa ngày chính xác tuyệt đối.
+   - Sổ cái giao dịch `leave_transactions` bất biến (append-only) kèm Trigger kiểm tra số dư lũy kế và View `v_leave_balance_summary` chống lệch số dư.
+2. **Nghiệp vụ 4 loại nghỉ & 4 trạng thái hiển thị:**
+   - **Nghỉ tuần (`WEEKLY`):** Tối đa 1 buổi/người/tuần (Thứ Hai–Chủ Nhật), tự động `APPROVED` nếu hợp lệ, tự động `REJECTED` nếu vượt giới hạn, chống race condition bằng `BEGIN IMMEDIATE` transaction + Partial Unique Index. Không tự quy đổi buổi nghỉ thành ngày phép.
+   - **Nghỉ phép năm (`ANNUAL`):** Bắt buộc có lý do, hỗ trợ Sáng/Chiều (`0.5` ngày) và Cả ngày (`1.0` ngày), hỗ trợ khoảng nhiều ngày liên tiếp, chỉ trừ quỹ phép khi `APPROVED`.
+   - **Nghỉ không lương (`UNPAID`)** & **Nghỉ bù (`COMPENSATORY`):** Bắt buộc có lý do, chờ Trưởng phòng HCNS duyệt.
+   - **Đơn ngày quá khứ:** Được phép gửi và luôn chuyển vào `PENDING` chờ HCNS duyệt.
+   - **4 trạng thái hiển thị duy nhất:** `Đã gửi` (`SUBMITTED`), `Đang chờ xử lý` (`PENDING`), `Được chấp thuận` (`APPROVED`), `Bị từ chối` (`REJECTED`).
+3. **Bảo mật Quản trị (Single HCNS Admin):**
+   - Duy nhất 1 tài khoản quản lý HCNS (khởi tạo qua CLI `npm run admin:init`, chặn tạo tài khoản thứ 2 bằng DB Trigger, không có API đăng ký công khai).
+   - Mật khẩu băm bằng **Argon2id** (`@node-rs/argon2`).
+   - Session lưu trong DB (băm SHA-256 token), cookie `HttpOnly`, `SameSite=Strict`, `Secure` (production) + bảo vệ **CSRF** qua header `X-CSRF-Token` và giới hạn tốc độ đăng nhập (Rate Limiting).
+   - Nhật ký kiểm toán `audit_logs` bất biến cho mọi thao tác quan trọng.
 
 ---
 
-## 🗄️ Thiết Kế Cơ Sở Dữ Liệu Nhân Viên (Sơ Bộ)
+## 🚀 Hướng Dẫn Cài Đặt & Chạy Trên Omarchy Linux (Arch Linux)
 
-Bảng **`employees`** (Thông tin nhân sự):
-| Trường dữ liệu | Kiểu dữ liệu | Mô tả |
-| :--- | :--- | :--- |
-| `employee_id` | String / PK | Mã nhân viên (ví dụ: `NV001`) |
-| `full_name` | String | Họ và tên nhân viên |
-| `phone_number`| String | Số điện thoại liên hệ |
-| `max_leave_per_year` | Integer | Số ngày phép tối đa được nghỉ trong 1 năm |
-| `max_leave_per_week` | Integer | Số ngày phép tối đa được nghỉ trong 1 tuần |
-| `created_at` | DateTime | Thời điểm tạo bản ghi |
+### 1. Yêu cầu hệ thống
+Trên Omarchy Linux (Arch-based), đảm bảo đã có Node.js (>= 22) và công cụ biên dịch native cho `better-sqlite3`:
 
-Bảng **`leave_requests`** (Lịch sử đơn xin nghỉ):
-| Trường dữ liệu | Kiểu dữ liệu | Mô tả |
-| :--- | :--- | :--- |
-| `id` | Integer / PK | Mã định danh đơn xin nghỉ |
-| `employee_id` | String / FK | Mã nhân viên gửi đơn |
-| `leave_start_date` | Date | Ngày bắt đầu nghỉ |
-| `leave_end_date` | Date | Ngày kết thúc nghỉ |
-| `total_days` | Float | Tổng số ngày xin nghỉ |
-| `reason` | Text | Lý do xin nghỉ phép |
-| `status` | String | Trạng thái (`APPROVED`, `REJECTED`, `PENDING`) |
-| `raw_message` | Text | Nội dung tin nhắn gốc nhận từ bot |
-| `created_at` | DateTime | Thời gian gửi đơn |
-
----
-
-## 🚀 Hướng Dẫn Cài Đặt & Chạy Thử Nghiệm
-
-### 1. Khởi tạo mã nguồn
 ```bash
-git clone https://github.com/Soetiee2207/Bot_HRMB.git
-cd Bot_HRMB
+# Kiểm tra phiên bản Node.js & npm
+node -v
+npm -v
+
+# Nếu thiếu toolchain build native (chỉ cần khi biên dịch lại better-sqlite3):
+sudo pacman -S --needed base-devel python sqlite
 ```
 
-### 2. Cấu hình môi trường ảo
+### 2. Cài đặt dependencies
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate  # Trên Linux/macOS
-# Hoặc: .venv\Scripts\activate trên Windows
+cd /home/soetie/Projects/Soe_Vibe/Bot_HRMB
+npm install
 ```
 
-### 3. Cấu hình file `.env`
-Sao chép mẫu cấu hình và điền các khóa bí mật của bạn:
+### 3. Cấu hình môi trường (`.env`)
 ```bash
 cp .env.example .env
 ```
-Mở `.env` và cập nhật thông tin:
+Kiểm tra và chỉnh sửa `.env` nếu cần (tuyệt đối không commit `.env`):
 ```env
-BOT_API_TOKEN=sk-...           # Token kết nối bot (tuyệt đối không chia sẻ)
-BOT_TRACKING_ID=key_...        # Tracking ID nếu dùng qua gateway
-DATABASE_URL=sqlite:///./data/hrmb.db
+NODE_ENV=development
+HOST=127.0.0.1
+PORT=3000
+LOG_LEVEL=info
+DATABASE_PATH=./data/hrmb.db
+DB_BUSY_TIMEOUT_MS=5000
+SESSION_TTL_HOURS=12
+BUSINESS_TIMEZONE=Asia/Ho_Chi_Minh
 ```
 
-> [!WARNING]
-> **Quy định bảo mật:** Không commit file `.env` chứa token lên Git. Luôn đảm bảo `.env` nằm trong danh sách loại trừ của file `.gitignore`.
+### 4. Chạy Migration CSDL
+```bash
+npm run db:migrate
+```
+
+### 5. Khởi tạo Tài khoản Quản lý HCNS Duy nhất
+```bash
+# Cách 1: Để hệ thống tự sinh mật khẩu ngẫu nhiên an toàn (in ra màn hình 1 lần duy nhất)
+npm run admin:init -- --username hcns_admin --full-name "Trưởng phòng HCNS"
+
+# Cách 2: Đặt lại mật khẩu khi cần
+npm run admin:init -- --reset-password
+```
+
+### 6. Khởi chạy Server
+```bash
+# Chế độ phát triển (tự động reload khi sửa file)
+npm run dev
+
+# Hoặc biên dịch & chạy bản production
+npm run build
+npm start
+```
+
+Kiểm tra nhanh trạng thái server:
+```bash
+curl http://127.0.0.1:3000/api/health
+```
 
 ---
 
-## 📋 Định Dạng Tin Nhắn Mẫu (Dự Kiến)
+## 🧪 Hướng Dẫn Chạy Kiểm Thử (Automated Tests)
 
-Hệ thống tiếp nhận tin nhắn có cú pháp quy chuẩn (ví dụ):
-```text
-XIN NGHỈ PHÉP
-Mã NV: NV102
-Họ tên: Nguyễn Văn A
-Từ ngày: 20/11/2026
-Đến ngày: 21/11/2026
-Lý do: Việc gia đình
+```bash
+# Kiểm tra kiểu tĩnh TypeScript (Strict Mode)
+npm run typecheck
+
+# Chạy toàn bộ bộ automated tests (Vitest)
+npm test
 ```
-*(Cú pháp chi tiết và các trường thông tin có thể tùy chỉnh thêm theo nhu cầu thực tế).*
+
+Bộ kiểm thử bao gồm 3 tệp test tại `tests/`:
+- [`tests/database-and-migrations.test.ts`](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/tests/database-and-migrations.test.ts): Kiểm tra tính idempotent của migration, checksum, khóa ngoại (`FOREIGN KEY`), trigger chặn tài khoản admin thứ 2, và tính bất biến (append-only) của `leave_transactions` & `audit_logs`.
+- [`tests/business-rules.test.ts`](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/tests/business-rules.test.ts): Kiểm tra đầy đủ 12 kịch bản nghiệp vụ cốt lõi (khởi tạo nhân viên & quỹ phép đa năm, nghỉ tuần tự động duyệt/từ chối, chống duyệt trùng khi gửi đồng thời trên 2 kết nối SQLite, bắt buộc lý do, nghỉ phép nửa ngày `0.5`, khoảng nhiều ngày, `PENDING`/`REJECTED` không trừ phép, đơn quá khứ `PENDING`, chống trừ phép trùng lặp, cấm duyệt lại đơn đã xử lý).
+- [`tests/api.integration.test.ts`](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/tests/api.integration.test.ts): Kiểm tra toàn trình REST API (Health, Auth login/logout/me, CSRF protection, Employees CRUD, Leave Requests & Approve/Reject).
 
 ---
 
-## 🗺️ Lộ Trình Phát Triển (Next Steps)
+## 🔌 Tóm Tắt REST API
 
-- [ ] **Giai đoạn 1:** Xây dựng cơ sở dữ liệu mẫu & Module phân tích cú pháp tin nhắn (Parser).
-- [ ] **Giai đoạn 2:** Thống nhất và hiện thực hóa các **quy tắc nghỉ phép** (Rule Engine).
-- [ ] **Giai đoạn 3:** Kết nối Webhook Zalo Bot xử lý phản hồi hai chiều.
-- [ ] **Giai đoạn 4:** Mở rộng thông báo tự động tới Trưởng bộ phận / Quản lý duyệt nghỉ.
+| Method | Endpoint | Mô tả |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Health check & schema version |
+| `POST` | `/api/auth/login` | Đăng nhập quản lý HCNS |
+| `POST` | `/api/auth/logout` | Đăng xuất (yêu cầu session + `X-CSRF-Token`) |
+| `GET` | `/api/auth/me` | Thông tin phiên quản lý hiện tại |
+| `GET` | `/api/employees` | Danh sách & tìm kiếm nhân viên |
+| `GET` | `/api/employees/:id` | Chi tiết nhân viên, tổng hợp phép & lịch sử giao dịch |
+| `POST` | `/api/employees` | Tạo nhân viên mới |
+| `PATCH` | `/api/employees/:id` | Cập nhật thông tin nhân viên |
+| `POST` | `/api/employees/:id/balances` | Khởi tạo cấu hình quỹ phép theo năm |
+| `PATCH` | `/api/employees/:id/balances/:year` | Cập nhật hạn mức năm/tháng |
+| `POST` | `/api/employees/:id/balances/:year/transactions` | Nạp phép tồn cộng dồn (`CARRY_OVER`) / điều chỉnh (`ADJUSTMENT`) |
+| `GET` | `/api/leave-requests` | Danh sách đơn nghỉ (lọc theo trạng thái, loại nghỉ, nhân viên, khoảng ngày) |
+| `GET` | `/api/leave-requests/:id` | Chi tiết đơn nghỉ & giao dịch trừ phép |
+| `POST` | `/api/leave-requests` | Tạo đơn nghỉ mới |
+| `POST` / `PATCH` | `/api/leave-requests/:id/approve` | Duyệt đơn nghỉ |
+| `POST` / `PATCH` | `/api/leave-requests/:id/reject` | Từ chối đơn nghỉ |
