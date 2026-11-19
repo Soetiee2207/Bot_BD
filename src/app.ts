@@ -6,6 +6,7 @@ import { registerAuthRoutes } from './routes/auth.routes.js';
 import { registerEmployeeRoutes } from './routes/employee.routes.js';
 import { registerHealthRoutes } from './routes/health.routes.js';
 import { registerLeaveRequestRoutes } from './routes/leave-request.routes.js';
+import { registerReportsRoutes } from './routes/reports.routes.js';
 import { registerZaloGroupRoutes } from './routes/zalo-group.routes.js';
 import { registerZaloWebhookRoutes } from './routes/zalo-webhook.routes.js';
 import { AppError } from './shared/errors.js';
@@ -97,6 +98,7 @@ export async function buildApp(container: AppContainer): Promise<FastifyInstance
   registerAuthRoutes(app, container);
   registerEmployeeRoutes(app, container);
   registerLeaveRequestRoutes(app, container);
+  registerReportsRoutes(app, container);
   registerZaloGroupRoutes(app, container);
   registerZaloWebhookRoutes(app, container);
 

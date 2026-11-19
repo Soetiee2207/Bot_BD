@@ -1,5 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AppContainer } from '../container.js';
+import type { Employee, LeaveRequest } from '../domain/entities.js';
+import { formatApprovalDecisionMessage } from '../integrations/zalo/zalo.formatter.js';
 import { idParamSchema, parseOrThrow } from '../validators/common.js';
 import { presentLeaveRequest, presentTransaction } from './presenters.js';
 
@@ -44,6 +46,7 @@ export class LeaveRequestController {
     const { id } = parseOrThrow(idParamSchema, request.params);
     const result = this.container.services.approvals.approve(id, request.actor!);
     const emp = this.container.repositories.employees.findById(result.request.employeeId);
+    await this.notifyZaloDecisionIfApplicable(request, result.request, emp);
     return reply.code(200).send({
       data: {
         ...presentLeaveRequest(result.request, emp),
@@ -56,8 +59,40 @@ export class LeaveRequestController {
     const { id } = parseOrThrow(idParamSchema, request.params);
     const rejected = this.container.services.approvals.reject(id, request.body, request.actor!);
     const emp = this.container.repositories.employees.findById(rejected.employeeId);
+    await this.notifyZaloDecisionIfApplicable(request, rejected, emp);
     return reply.code(200).send({
       data: presentLeaveRequest(rejected, emp),
     });
   };
+
+  private async notifyZaloDecisionIfApplicable(
+    request: FastifyRequest,
+    leaveReq: LeaveRequest,
+    employee: Employee | null,
+  ): Promise<void> {
+    if (
+      this.container.config.zalo.mode === 'disabled' ||
+      leaveReq.source !== 'ZALO' ||
+      !leaveReq.zaloGroupId
+    ) {
+      return;
+    }
+    try {
+      const group = this.container.repositories.zaloGroups.findById(leaveReq.zaloGroupId);
+      if (!group) return;
+      const text = formatApprovalDecisionMessage(employee, leaveReq);
+      await this.container.integrations.zaloClient.sendMessage({
+        chat_id: group.zaloGroupId,
+        text,
+      });
+    } catch (err) {
+      request.log.warn(
+        {
+          leaveRequestId: leaveReq.id,
+          err: err instanceof Error ? err.message : String(err),
+        },
+        'Failed to send Zalo decision notification (decision already committed in SQLite)',
+      );
+    }
+  }
 }

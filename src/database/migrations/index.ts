@@ -3,6 +3,7 @@ import { inImmediateTransaction, type Db } from '../connection.js';
 import { MIGRATION_001_SQL } from './001_initial_schema.js';
 import { MIGRATION_002_SQL } from './002_zalo_inbox.js';
 import { MIGRATION_003_SQL } from './003_zalo_inbox_reply_flag.js';
+import { MIGRATION_004_SQL } from './004_weekly_reports.js';
 
 export interface Migration {
   version: number;
@@ -15,6 +16,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: 'initial_schema', sql: MIGRATION_001_SQL },
   { version: 2, name: 'zalo_inbox', sql: MIGRATION_002_SQL },
   { version: 3, name: 'zalo_inbox_reply_flag', sql: MIGRATION_003_SQL },
+  { version: 4, name: 'weekly_reports', sql: MIGRATION_004_SQL },
 ];
 
 export interface MigrationResult {

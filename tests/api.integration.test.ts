@@ -62,7 +62,7 @@ describe('Task 03 – REST API Foundation & Security Integration Tests', () => {
 
     const health = await app.inject({ method: 'GET', url: '/api/health' });
     expect(health.statusCode).toBe(200);
-    expect(health.json()).toMatchObject({ status: 'ok', database: 'connected', schemaVersion: 3 });
+    expect(health.json()).toMatchObject({ status: 'ok', database: 'connected', schemaVersion: 4 });
 
     const unauth = await app.inject({ method: 'GET', url: '/api/employees' });
     expect(unauth.statusCode).toBe(401);

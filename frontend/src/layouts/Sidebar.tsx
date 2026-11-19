@@ -1,0 +1,110 @@
+import { NavLink } from 'react-router-dom';
+import {
+  LayoutDashboard,
+  Users,
+  CheckSquare,
+  CalendarCheck,
+  FileText,
+  CalendarRange,
+} from 'lucide-react';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
+import { Separator } from '@/components/ui/separator';
+import { cn } from '@/lib/utils';
+import type { NavItem } from '@/types/navigation.types';
+
+export const NAV_ITEMS: NavItem[] = [
+  { id: 'overview', path: '/', label: 'Tổng quan', icon: LayoutDashboard },
+  { id: 'employees', path: '/employees', label: 'Nhân viên', icon: Users },
+  { id: 'leave-requests', path: '/leave-requests', label: 'Nghỉ phép', icon: CheckSquare },
+  { id: 'today-leaves', path: '/today-leaves', label: 'Tình hình hôm nay', icon: CalendarCheck },
+  { id: 'reports', path: '/reports', label: 'Báo cáo', icon: FileText },
+];
+
+export interface SidebarNavProps {
+  collapsed?: boolean;
+  onNavigate?: () => void;
+}
+
+export function SidebarContent({ collapsed = false, onNavigate }: SidebarNavProps) {
+  return (
+    <div className="flex h-full flex-col bg-background">
+      {/* Brand */}
+      <div
+        className={cn(
+          'flex h-14 items-center gap-2.5 px-4',
+          collapsed && 'justify-center px-2'
+        )}
+      >
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
+          <CalendarRange className="h-4 w-4" />
+        </div>
+        {!collapsed && (
+          <span className="truncate text-sm font-semibold tracking-tight text-foreground">
+            HR Leave
+          </span>
+        )}
+      </div>
+
+      <Separator />
+
+      {/* Navigation */}
+      <nav className="flex-1 space-y-1 p-2.5" aria-label="Điều hướng chính">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const link = (
+            <NavLink
+              key={item.id}
+              to={item.path}
+              end={item.path === '/'}
+              onClick={onNavigate}
+              className={({ isActive }) =>
+                cn(
+                  'flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors',
+                  isActive
+                    ? 'bg-primary/10 font-medium text-primary'
+                    : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                  collapsed && 'justify-center px-0'
+                )
+              }
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              {!collapsed && <span className="truncate">{item.label}</span>}
+            </NavLink>
+          );
+
+          if (collapsed) {
+            return (
+              <Tooltip key={item.id} delayDuration={150}>
+                <TooltipTrigger asChild>{link}</TooltipTrigger>
+                <TooltipContent side="right">{item.label}</TooltipContent>
+              </Tooltip>
+            );
+          }
+
+          return link;
+        })}
+      </nav>
+    </div>
+  );
+}
+
+export interface SidebarProps {
+  collapsed: boolean;
+}
+
+export function Sidebar({ collapsed }: SidebarProps) {
+  return (
+    <aside
+      className={cn(
+        'hidden md:flex shrink-0 flex-col border-r bg-background transition-[width] duration-200 sticky top-0 h-screen',
+        collapsed ? 'w-16' : 'w-60'
+      )}
+    >
+      <SidebarContent collapsed={collapsed} />
+    </aside>
+  );
+}

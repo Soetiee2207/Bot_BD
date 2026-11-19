@@ -1,4 +1,4 @@
-import type { Employee } from '../../domain/entities.js';
+import type { Employee, LeaveRequest } from '../../domain/entities.js';
 import {
   LEAVE_SESSION_LABELS,
   LEAVE_STATUS_LABELS,
@@ -52,4 +52,32 @@ export function formatLeaveCreatedReply(employee: Employee, result: CreateLeaveR
 
 export function formatZaloErrorReply(message: string): string {
   return truncateZaloText(`Không thể xử lý yêu cầu:\n${message}`);
+}
+
+export function formatApprovalDecisionMessage(
+  employee: Employee | null | undefined,
+  r: LeaveRequest,
+): string {
+  const dateText =
+    r.startDate === r.endDate
+      ? formatIsoDateVn(r.startDate)
+      : `${formatIsoDateVn(r.startDate)} - ${formatIsoDateVn(r.endDate)}`;
+  const durationText =
+    r.leaveType === 'WEEKLY'
+      ? `${r.durationUnits} buổi`
+      : `${unitsToDays(r.durationUnits)} ngày`;
+  const empText = employee ? `${employee.fullName} (${employee.employeeCode})` : r.employeeId;
+  const statusLabel = LEAVE_STATUS_LABELS[r.status];
+
+  const lines: string[] = [
+    `[KẾT QUẢ DUYỆT ĐƠN] ${LEAVE_TYPE_LABELS[r.leaveType]} - ${empText}`,
+    `• Thời gian: ${dateText} (${LEAVE_SESSION_LABELS[r.session]} - ${durationText})`,
+    `• Trạng thái: ${statusLabel}`,
+  ];
+
+  if (r.status === 'REJECTED' && r.rejectionReason) {
+    lines.push(`• Lý do từ chối: ${r.rejectionReason}`);
+  }
+
+  return truncateZaloText(lines.join('\n'));
 }

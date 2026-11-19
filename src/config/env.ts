@@ -35,6 +35,18 @@ const envSchema = z.object({
   ZALO_API_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
   ZALO_INBOX_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
   ZALO_INBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(60000).default(1000),
+
+  GOOGLE_SHEETS_ENABLED: booleanFromString.default(false),
+  GOOGLE_SHEETS_SPREADSHEET_ID: z.string().trim().optional(),
+  GOOGLE_SERVICE_ACCOUNT_EMAIL: z.string().trim().optional(),
+  GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: z.string().optional(),
+  GOOGLE_SHEETS_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(15000),
+  GOOGLE_SHEETS_SYNC_INTERVAL_MS: z.coerce.number().int().min(0).default(0),
+
+  WEEKLY_REPORT_ENABLED: booleanFromString.default(true),
+  WEEKLY_REPORT_STORAGE_DIR: z.string().trim().min(1).default('./data/reports'),
+  WEEKLY_REPORT_RETENTION_MONTHS: z.coerce.number().int().min(1).max(120).default(12),
+  WEEKLY_REPORT_SCHEDULER_POLL_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
 });
 
 export type ZaloMode = 'disabled' | 'polling' | 'webhook';
@@ -62,6 +74,20 @@ export interface AppConfig {
     apiTimeoutMs: number;
     inboxMaxAttempts: number;
     inboxPollIntervalMs: number;
+  };
+  googleSheets: {
+    enabled: boolean;
+    spreadsheetId: string | null;
+    serviceAccountEmail: string | null;
+    serviceAccountPrivateKey: string | null;
+    timeoutMs: number;
+    syncIntervalMs: number;
+  };
+  weeklyReport: {
+    enabled: boolean;
+    storageDir: string;
+    retentionMonths: number;
+    schedulerPollMs: number;
   };
 }
 
@@ -94,6 +120,25 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     }
   }
 
+  const gsSpreadsheetId =
+    env.GOOGLE_SHEETS_SPREADSHEET_ID && env.GOOGLE_SHEETS_SPREADSHEET_ID.length > 0
+      ? env.GOOGLE_SHEETS_SPREADSHEET_ID
+      : null;
+  const gsEmail =
+    env.GOOGLE_SERVICE_ACCOUNT_EMAIL && env.GOOGLE_SERVICE_ACCOUNT_EMAIL.length > 0
+      ? env.GOOGLE_SERVICE_ACCOUNT_EMAIL
+      : null;
+  const gsRawKey = env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY?.trim();
+  const gsPrivateKey = gsRawKey && gsRawKey.length > 0 ? gsRawKey.replace(/\\n/g, '\n') : null;
+
+  if (env.GOOGLE_SHEETS_ENABLED) {
+    if (!gsSpreadsheetId || !gsEmail || !gsPrivateKey) {
+      throw new Error(
+        'Invalid environment configuration: GOOGLE_SHEETS_SPREADSHEET_ID, GOOGLE_SERVICE_ACCOUNT_EMAIL, and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY are required when GOOGLE_SHEETS_ENABLED=true',
+      );
+    }
+  }
+
   return {
     nodeEnv: env.NODE_ENV,
     host: env.HOST,
@@ -117,6 +162,20 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       apiTimeoutMs: env.ZALO_API_TIMEOUT_MS,
       inboxMaxAttempts: env.ZALO_INBOX_MAX_ATTEMPTS,
       inboxPollIntervalMs: env.ZALO_INBOX_POLL_INTERVAL_MS,
+    },
+    googleSheets: {
+      enabled: env.GOOGLE_SHEETS_ENABLED,
+      spreadsheetId: gsSpreadsheetId,
+      serviceAccountEmail: gsEmail,
+      serviceAccountPrivateKey: gsPrivateKey,
+      timeoutMs: env.GOOGLE_SHEETS_TIMEOUT_MS,
+      syncIntervalMs: env.GOOGLE_SHEETS_SYNC_INTERVAL_MS,
+    },
+    weeklyReport: {
+      enabled: env.WEEKLY_REPORT_ENABLED,
+      storageDir: env.WEEKLY_REPORT_STORAGE_DIR,
+      retentionMonths: env.WEEKLY_REPORT_RETENTION_MONTHS,
+      schedulerPollMs: env.WEEKLY_REPORT_SCHEDULER_POLL_MS,
     },
   };
 }

@@ -5,12 +5,22 @@ import { ZaloEventRouter } from './integrations/zalo/zalo.event-router.js';
 import { ZaloInboxWorker } from './integrations/zalo/zalo.inbox-worker.js';
 import { ZaloPollingRunner } from './integrations/zalo/zalo.polling.js';
 import type { ZaloClientPort } from './integrations/zalo/zalo.types.js';
+import { GoogleSheetsClient } from './integrations/google-sheets/google-sheets.client.js';
+import { GoogleSheetsSyncRunner } from './integrations/google-sheets/google-sheets.runner.js';
+import { GoogleSheetsSyncService } from './integrations/google-sheets/google-sheets.sync.js';
+import {
+  GoogleSheetsApiError,
+  type GoogleSheetsClientPort,
+} from './integrations/google-sheets/google-sheets.types.js';
 import { AdminUserRepository, AuditLogRepository, SessionRepository } from './repositories/auth.repository.js';
 import { EmployeeRepository } from './repositories/employee.repository.js';
 import { LeaveBalanceRepository } from './repositories/leave-balance.repository.js';
 import { LeaveRequestRepository } from './repositories/leave-request.repository.js';
 import { ZaloGroupRepository } from './repositories/zalo-group.repository.js';
 import { ZaloInboxRepository } from './repositories/zalo-inbox.repository.js';
+import { WeeklyReportRepository } from './repositories/weekly-report.repository.js';
+import { WeeklyReportScheduler } from './integrations/weekly-reports/weekly-report.scheduler.js';
+import { WeeklyReportService } from './integrations/weekly-reports/weekly-report.service.js';
 import { systemClock, type Clock } from './shared/clock.js';
 import { AuditService } from './services/audit.service.js';
 import { AuthService } from './services/auth.service.js';
@@ -33,6 +43,7 @@ export interface AppContainer {
     auditLogs: AuditLogRepository;
     zaloGroups: ZaloGroupRepository;
     zaloInbox: ZaloInboxRepository;
+    weeklyReports: WeeklyReportRepository;
   };
   services: {
     audit: AuditService;
@@ -48,6 +59,25 @@ export interface AppContainer {
     zaloRouter: ZaloEventRouter;
     zaloWorker: ZaloInboxWorker;
     zaloPolling: ZaloPollingRunner | null;
+    googleSheetsClient: GoogleSheetsClientPort;
+    googleSheetsSync: GoogleSheetsSyncService;
+    googleSheetsRunner: GoogleSheetsSyncRunner | null;
+    weeklyReports: WeeklyReportService;
+    weeklyReportScheduler: WeeklyReportScheduler | null;
+  };
+}
+
+function createDisabledGoogleSheetsClient(): GoogleSheetsClientPort {
+  const fail = (): never => {
+    throw new GoogleSheetsApiError('Google Sheets integration is disabled (GOOGLE_SHEETS_ENABLED=false)', {
+      retryable: false,
+    });
+  };
+  return {
+    getSpreadsheetSheets: fail,
+    addSheets: fail,
+    clearRanges: fail,
+    batchUpdateValues: fail,
   };
 }
 
@@ -70,7 +100,7 @@ export function createContainer(
   db: Db,
   config: AppConfig,
   clock: Clock = systemClock,
-  deps?: { zaloClient?: ZaloClientPort },
+  deps?: { zaloClient?: ZaloClientPort; googleSheetsClient?: GoogleSheetsClientPort },
 ): AppContainer {
   const employeesRepo = new EmployeeRepository(db);
   const balancesRepo = new LeaveBalanceRepository(db);
@@ -80,6 +110,7 @@ export function createContainer(
   const auditLogsRepo = new AuditLogRepository(db);
   const zaloGroupsRepo = new ZaloGroupRepository(db);
   const zaloInboxRepo = new ZaloInboxRepository(db);
+  const weeklyReportsRepo = new WeeklyReportRepository(db);
 
   const audit = new AuditService(auditLogsRepo, clock);
   const auth = new AuthService(db, adminsRepo, sessionsRepo, audit, clock, config.sessionTtlMs);
@@ -133,6 +164,48 @@ export function createContainer(
         })
       : null;
 
+  const googleSheetsClient: GoogleSheetsClientPort =
+    deps?.googleSheetsClient ??
+    (config.googleSheets.enabled &&
+    config.googleSheets.serviceAccountEmail &&
+    config.googleSheets.serviceAccountPrivateKey
+      ? new GoogleSheetsClient({
+          serviceAccountEmail: config.googleSheets.serviceAccountEmail,
+          privateKey: config.googleSheets.serviceAccountPrivateKey,
+          timeoutMs: config.googleSheets.timeoutMs,
+        })
+      : createDisabledGoogleSheetsClient());
+
+  const googleSheetsSync = new GoogleSheetsSyncService(db, googleSheetsClient, audit, clock, {
+    enabled: config.googleSheets.enabled,
+    spreadsheetId: config.googleSheets.spreadsheetId,
+    businessTimezone: config.businessTimezone,
+  });
+
+  const googleSheetsRunner =
+    config.googleSheets.enabled && config.googleSheets.syncIntervalMs > 0
+      ? new GoogleSheetsSyncRunner(googleSheetsSync, config.googleSheets.syncIntervalMs)
+      : null;
+
+  const weeklyReports = new WeeklyReportService(
+    db,
+    weeklyReportsRepo,
+    employeesRepo,
+    leaveRequestsRepo,
+    audit,
+    clock,
+    {
+      enabled: config.weeklyReport.enabled,
+      storageDir: config.weeklyReport.storageDir,
+      retentionMonths: config.weeklyReport.retentionMonths,
+      businessTimezone: config.businessTimezone,
+    },
+  );
+
+  const weeklyReportScheduler = config.weeklyReport.enabled
+    ? new WeeklyReportScheduler(weeklyReports, config.weeklyReport.schedulerPollMs)
+    : null;
+
   return {
     db,
     config,
@@ -146,6 +219,7 @@ export function createContainer(
       auditLogs: auditLogsRepo,
       zaloGroups: zaloGroupsRepo,
       zaloInbox: zaloInboxRepo,
+      weeklyReports: weeklyReportsRepo,
     },
     services: {
       audit,
@@ -161,6 +235,11 @@ export function createContainer(
       zaloRouter,
       zaloWorker,
       zaloPolling,
+      googleSheetsClient,
+      googleSheetsSync,
+      googleSheetsRunner,
+      weeklyReports,
+      weeklyReportScheduler,
     },
   };
 }

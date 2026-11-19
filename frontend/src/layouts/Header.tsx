@@ -1,0 +1,121 @@
+import { useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { ChevronDown, LogOut, Menu, PanelLeft } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Separator } from '@/components/ui/separator';
+import { useAuth } from '@/hooks/use-auth';
+
+export interface HeaderProps {
+  onToggleDesktopSidebar: () => void;
+  onOpenMobileSidebar: () => void;
+}
+
+const PAGE_TITLES: Record<string, string> = {
+  '/': 'Tổng quan',
+  '/employees': 'Nhân viên',
+  '/leave-requests': 'Nghỉ phép',
+  '/today-leaves': 'Tình hình nghỉ',
+  '/reports': 'Báo cáo',
+};
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length >= 2) {
+    return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
+  }
+  return name.slice(0, 2).toUpperCase() || 'AD';
+}
+
+export function Header({ onToggleDesktopSidebar, onOpenMobileSidebar }: HeaderProps) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { user, logout } = useAuth();
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const pageTitle = PAGE_TITLES[location.pathname] ?? 'Không tìm thấy trang';
+  const displayName = user?.fullName || 'Quản trị viên';
+  const initials = getInitials(displayName);
+
+  const handleLogoutClick = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await logout();
+      navigate('/login', { replace: true });
+    } catch {
+      // Error toast is already surfaced by AuthContext
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  return (
+    <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between border-b bg-background px-4 md:px-6">
+      <div className="flex items-center gap-3">
+        {/* Mobile sheet trigger */}
+        <Button
+          variant="ghost"
+          size="icon"
+          className="md:hidden"
+          onClick={onOpenMobileSidebar}
+          aria-label="Mở menu điều hướng"
+        >
+          <Menu className="h-4 w-4" />
+        </Button>
+
+        {/* Desktop sidebar collapse toggle */}
+        <Button
+          variant="ghost"
+          size="icon"
+          className="hidden md:inline-flex text-muted-foreground"
+          onClick={onToggleDesktopSidebar}
+          aria-label="Thu gọn hoặc mở rộng thanh bên"
+        >
+          <PanelLeft className="h-4 w-4" />
+        </Button>
+
+        <Separator orientation="vertical" className="h-5" />
+
+        <h1 className="text-base font-semibold tracking-tight text-foreground">
+          {pageTitle}
+        </h1>
+      </div>
+
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" className="h-9 gap-2 px-2">
+            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
+              {initials}
+            </span>
+            <span className="hidden sm:inline-block text-sm font-medium text-foreground">
+              {displayName}
+            </span>
+            <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuLabel>
+            {user?.username ? `@${user.username}` : 'Tài khoản quản trị'}
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            disabled={loggingOut}
+            onClick={() => void handleLogoutClick()}
+            className="text-destructive focus:text-destructive"
+          >
+            <LogOut className="h-4 w-4" />
+            {loggingOut ? 'Đang đăng xuất...' : 'Đăng xuất'}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </header>
+  );
+}

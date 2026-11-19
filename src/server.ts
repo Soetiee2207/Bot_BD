@@ -34,6 +34,24 @@ async function start(): Promise<void> {
       'Zalo long-polling runner started (local/dev only)',
     );
   }
+  if (config.googleSheets.enabled && container.integrations.googleSheetsRunner) {
+    container.integrations.googleSheetsRunner.start();
+    logger.info(
+      { intervalMs: config.googleSheets.syncIntervalMs },
+      'Google Sheets auto-sync runner started',
+    );
+  }
+  if (config.weeklyReport.enabled && container.integrations.weeklyReportScheduler) {
+    container.integrations.weeklyReportScheduler.start();
+    logger.info(
+      {
+        storageDir: config.weeklyReport.storageDir,
+        retentionMonths: config.weeklyReport.retentionMonths,
+        pollMs: config.weeklyReport.schedulerPollMs,
+      },
+      'Weekly Excel report scheduler started (Friday 16:00 Asia/Ho_Chi_Minh)',
+    );
+  }
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -41,6 +59,8 @@ async function start(): Promise<void> {
     shuttingDown = true;
     logger.info({ signal }, 'Shutting down gracefully...');
     try {
+      container.integrations.weeklyReportScheduler?.stop();
+      container.integrations.googleSheetsRunner?.stop();
       await container.integrations.zaloPolling?.stop();
       await container.integrations.zaloWorker.stop();
       await app.close();

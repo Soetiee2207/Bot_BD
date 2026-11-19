@@ -1,0 +1,63 @@
+import type { LeaveSession, LeaveStatus, LeaveType } from './api.types';
+import type { LeaveTransaction } from './leave-balance.types';
+
+export type LeaveSource = 'ZALO' | 'ADMIN';
+
+export interface LeaveRequestEmployeeSummary {
+  id: string;
+  employeeCode: string;
+  fullName: string;
+  phone: string | null;
+}
+
+export interface LeaveRequest {
+  id: string;
+  employeeId: string;
+  employee?: LeaveRequestEmployeeSummary;
+  zaloGroupId: string | null;
+  source: LeaveSource;
+  sourceMessageId: string | null;
+  rawMessage: string | null;
+  leaveType: LeaveType;
+  leaveTypeLabel: string;
+  session: LeaveSession;
+  sessionLabel: string;
+  startDate: string;
+  endDate: string;
+  dayCount: number;
+  durationUnits: number;
+  durationSessions?: number;
+  durationDays?: number;
+  weekKey: string | null;
+  reason: string | null;
+  status: LeaveStatus;
+  statusLabel: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  rejectionReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LeaveRequestDetail extends LeaveRequest {
+  transactions: LeaveTransaction[];
+}
+
+export interface LeaveRequestListParams {
+  status?: LeaveStatus;
+  leaveType?: LeaveType;
+  employeeId?: string;
+  from?: string;
+  to?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface LeaveRequestListResponse {
+  data: LeaveRequest[];
+  meta: {
+    total: number;
+    page: number;
+    limit: number;
+  };
+}

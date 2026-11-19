@@ -1,0 +1,330 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { inImmediateTransaction, type Db } from '../../database/connection.js';
+import type { Employee, LeaveRequest } from '../../domain/entities.js';
+import type { EmployeeRepository } from '../../repositories/employee.repository.js';
+import type { LeaveRequestRepository } from '../../repositories/leave-request.repository.js';
+import type {
+  WeeklyReportRecord,
+  WeeklyReportRepository,
+} from '../../repositories/weekly-report.repository.js';
+import { AUDIT_ACTIONS, SYSTEM_ACTOR, type ActorContext, type AuditService } from '../../services/audit.service.js';
+import type { Clock } from '../../shared/clock.js';
+import { AppError, ConflictError, NotFoundError } from '../../shared/errors.js';
+import { newId } from '../../shared/ids.js';
+import {
+  getPreviousIsoWeekRange,
+  isWeeklyReportDue,
+  type IsoWeekRange,
+} from './weekly-report.calendar.js';
+import { buildWeeklyExcelBuffer, type WeeklyExcelInput } from './weekly-report.excel.js';
+
+const WEEK_KEY_RE = /^\d{4}-W\d{2}$/;
+
+export interface WeeklyReportPublicDto {
+  id: string;
+  weekKey: string;
+  weekStart: string;
+  weekEnd: string;
+  fileName: string;
+  status: WeeklyReportRecord['status'];
+  fileSizeBytes: number;
+  errorMessage: string | null;
+  generatedAt: string | null;
+  createdAt: string;
+}
+
+export function presentWeeklyReport(r: WeeklyReportRecord): WeeklyReportPublicDto {
+  return {
+    id: r.id,
+    weekKey: r.weekKey,
+    weekStart: r.weekStart,
+    weekEnd: r.weekEnd,
+    fileName: r.fileName,
+    status: r.status,
+    fileSizeBytes: r.fileSizeBytes,
+    errorMessage: r.errorMessage,
+    generatedAt: r.generatedAt,
+    createdAt: r.createdAt,
+  };
+}
+
+export interface WeeklyReportServiceOptions {
+  enabled: boolean;
+  storageDir: string;
+  retentionMonths: number;
+  businessTimezone: string;
+  excelBuilder?: (input: WeeklyExcelInput) => Promise<Buffer>;
+}
+
+export class WeeklyReportService {
+  private readonly resolvedStorageDir: string;
+  private readonly inFlightWeeks = new Set<string>();
+  private readonly excelBuilder: (input: WeeklyExcelInput) => Promise<Buffer>;
+
+  constructor(
+    private readonly db: Db,
+    private readonly reports: WeeklyReportRepository,
+    private readonly employees: EmployeeRepository,
+    private readonly leaveRequests: LeaveRequestRepository,
+    private readonly audit: AuditService,
+    private readonly clock: Clock,
+    private readonly options: WeeklyReportServiceOptions,
+  ) {
+    this.resolvedStorageDir = path.resolve(options.storageDir);
+    this.excelBuilder = options.excelBuilder ?? buildWeeklyExcelBuffer;
+  }
+
+  listReports(): WeeklyReportPublicDto[] {
+    return this.reports.listAll().map(presentWeeklyReport);
+  }
+
+  getReportById(id: string): WeeklyReportPublicDto {
+    const report = this.reports.findById(id);
+    if (!report) {
+      throw new NotFoundError('Không tìm thấy báo cáo tuần.', 'WEEKLY_REPORT_NOT_FOUND');
+    }
+    return presentWeeklyReport(report);
+  }
+
+  getDownloadableFile(id: string): { fileName: string; filePath: string; fileSizeBytes: number } {
+    const report = this.reports.findById(id);
+    if (!report) {
+      throw new NotFoundError('Không tìm thấy báo cáo tuần.', 'WEEKLY_REPORT_NOT_FOUND');
+    }
+    if (report.status !== 'COMPLETED') {
+      throw new ConflictError('Báo cáo chưa hoàn tất tạo file.', 'WEEKLY_REPORT_NOT_READY');
+    }
+
+    const resolvedPath = path.resolve(report.storagePath);
+    if (!this.isInsideStorageDir(resolvedPath)) {
+      throw new AppError('INVALID_REPORT_PATH', 'Đường dẫn file báo cáo không hợp lệ.', 500);
+    }
+    if (!fs.existsSync(resolvedPath)) {
+      throw new NotFoundError('File báo cáo không tồn tại trên máy chủ.', 'WEEKLY_REPORT_FILE_MISSING');
+    }
+
+    return {
+      fileName: report.fileName,
+      filePath: resolvedPath,
+      fileSizeBytes: report.fileSizeBytes,
+    };
+  }
+
+  async generateForWeek(
+    weekRange: IsoWeekRange,
+    ctx: ActorContext = SYSTEM_ACTOR,
+  ): Promise<WeeklyReportRecord> {
+    if (!WEEK_KEY_RE.test(weekRange.weekKey)) {
+      throw new AppError('INVALID_WEEK_KEY', `Tuần ISO không hợp lệ: ${weekRange.weekKey}`, 400);
+    }
+
+    const existing = this.reports.findByWeekKey(weekRange.weekKey);
+    if (
+      existing &&
+      existing.status === 'COMPLETED' &&
+      this.isInsideStorageDir(path.resolve(existing.storagePath)) &&
+      fs.existsSync(existing.storagePath)
+    ) {
+      return existing;
+    }
+
+    if (this.inFlightWeeks.has(weekRange.weekKey)) {
+      throw new ConflictError(
+        `Đang tạo báo cáo cho tuần ${weekRange.weekKey}.`,
+        'WEEKLY_REPORT_IN_PROGRESS',
+      );
+    }
+
+    this.inFlightWeeks.add(weekRange.weekKey);
+    const fileName = `Bao_cao_lich_nghi_${weekRange.weekKey}.xlsx`;
+    const finalPath = path.join(this.resolvedStorageDir, fileName);
+    const tmpPath = path.join(this.resolvedStorageDir, `.tmp-${weekRange.weekKey}-${newId()}.xlsx`);
+    const nowIso = this.clock.now().toISOString();
+
+    const record = inImmediateTransaction(this.db, () =>
+      this.reports.upsertGenerating({
+        id: existing?.id ?? newId(),
+        weekKey: weekRange.weekKey,
+        weekStart: weekRange.weekStart,
+        weekEnd: weekRange.weekEnd,
+        fileName,
+        storagePath: finalPath,
+        nowIso,
+      }),
+    );
+
+    try {
+      fs.mkdirSync(this.resolvedStorageDir, { recursive: true });
+
+      const allEmployees = this.fetchAllEmployees();
+      const weekRequests = this.fetchAllRequestsForRange(weekRange.weekStart, weekRange.weekEnd);
+      const adminNamesById = this.fetchAdminNames();
+
+      const generatedAtIso = this.clock.now().toISOString();
+      const buffer = await this.excelBuilder({
+        weekRange,
+        generatedAtIso,
+        timezone: this.options.businessTimezone,
+        employees: allEmployees,
+        requests: weekRequests,
+        adminNamesById,
+      });
+
+      fs.writeFileSync(tmpPath, buffer);
+      fs.renameSync(tmpPath, finalPath);
+      const stats = fs.statSync(finalPath);
+
+      const completed = inImmediateTransaction(this.db, () => {
+        const updated = this.reports.markCompleted(record.id, stats.size, generatedAtIso);
+        this.audit.record(
+          ctx,
+          AUDIT_ACTIONS.WEEKLY_REPORT_GENERATED,
+          { type: 'weekly_report', id: updated.id },
+          { weekKey: updated.weekKey, fileName: updated.fileName, fileSizeBytes: stats.size },
+        );
+        return updated;
+      });
+
+      return completed;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Lỗi không xác định khi tạo báo cáo Excel.';
+      const failIso = this.clock.now().toISOString();
+      inImmediateTransaction(this.db, () => {
+        this.reports.markFailed(record.id, msg, failIso);
+        this.audit.record(
+          ctx,
+          AUDIT_ACTIONS.WEEKLY_REPORT_FAILED,
+          { type: 'weekly_report', id: record.id },
+          { weekKey: weekRange.weekKey, error: msg },
+        );
+      });
+      throw err;
+    } finally {
+      this.inFlightWeeks.delete(weekRange.weekKey);
+      if (fs.existsSync(tmpPath)) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // Ignore temp cleanup failure
+        }
+      }
+    }
+  }
+
+  /**
+   * Checks whether current week is due (Fri >= 16:00, Sat, Sun in Asia/Ho_Chi_Minh)
+   * AND whether the previous ISO week was missed while server was offline.
+   */
+  async runScheduledCheck(): Promise<{
+    generated: WeeklyReportRecord[];
+    purgedCount: number;
+  }> {
+    if (!this.options.enabled) {
+      return { generated: [], purgedCount: 0 };
+    }
+
+    const now = this.clock.now();
+    const { due, currentWeek, parts } = isWeeklyReportDue(this.options.businessTimezone, now);
+    const generated: WeeklyReportRecord[] = [];
+
+    // 1. Catch up previous week if it has no completed report yet (e.g., server was off Fri-Sun)
+    const prevWeek = getPreviousIsoWeekRange(parts.isoDate);
+    if (this.needsGeneration(prevWeek.weekKey)) {
+      const prevReport = await this.generateForWeek(prevWeek, SYSTEM_ACTOR);
+      generated.push(prevReport);
+    }
+
+    // 2. Generate current week if Friday >= 16:00 or Saturday/Sunday in Vietnam timezone
+    if (due && this.needsGeneration(currentWeek.weekKey)) {
+      const currReport = await this.generateForWeek(currentWeek, SYSTEM_ACTOR);
+      generated.push(currReport);
+    }
+
+    // 3. Clean up expired reports older than retentionMonths
+    const purgedCount = this.cleanupExpiredReports(now);
+
+    return { generated, purgedCount };
+  }
+
+  cleanupExpiredReports(now: Date = this.clock.now()): number {
+    const cutoff = new Date(now.getTime());
+    cutoff.setUTCMonth(cutoff.getUTCMonth() - this.options.retentionMonths);
+    const expired = this.reports.findExpiredBefore(cutoff.toISOString());
+
+    let purged = 0;
+    for (const item of expired) {
+      const resolvedPath = path.resolve(item.storagePath);
+      if (this.isInsideStorageDir(resolvedPath) && fs.existsSync(resolvedPath)) {
+        try {
+          fs.unlinkSync(resolvedPath);
+        } catch {
+          continue;
+        }
+      }
+      this.reports.deleteById(item.id);
+      purged += 1;
+    }
+    return purged;
+  }
+
+  private needsGeneration(weekKey: string): boolean {
+    const existing = this.reports.findByWeekKey(weekKey);
+    if (!existing) return true;
+    if (existing.status !== 'COMPLETED') return true;
+    return !(
+      this.isInsideStorageDir(path.resolve(existing.storagePath)) &&
+      fs.existsSync(existing.storagePath)
+    );
+  }
+
+  private isInsideStorageDir(resolvedFilePath: string): boolean {
+    const prefix = this.resolvedStorageDir.endsWith(path.sep)
+      ? this.resolvedStorageDir
+      : `${this.resolvedStorageDir}${path.sep}`;
+    return resolvedFilePath.startsWith(prefix);
+  }
+
+  private fetchAllEmployees(): Employee[] {
+    const all: Employee[] = [];
+    const limit = 200;
+    let page = 1;
+    while (true) {
+      const res = this.employees.search({ limit, offset: (page - 1) * limit });
+      all.push(...res.items);
+      if (all.length >= res.total || res.items.length === 0) break;
+      page += 1;
+    }
+    return all;
+  }
+
+  private fetchAllRequestsForRange(from: string, to: string): LeaveRequest[] {
+    const all: LeaveRequest[] = [];
+    const limit = 200;
+    let page = 1;
+    while (true) {
+      const res = this.leaveRequests.list({
+        from,
+        to,
+        limit,
+        offset: (page - 1) * limit,
+      });
+      all.push(...res.items);
+      if (all.length >= res.total || res.items.length === 0) break;
+      page += 1;
+    }
+    return all;
+  }
+
+  private fetchAdminNames(): Map<string, string> {
+    const map = new Map<string, string>();
+    const rows = this.db.prepare('SELECT id, full_name FROM admin_users').all() as Array<{
+      id: string;
+      full_name: string;
+    }>;
+    for (const r of rows) {
+      map.set(r.id, r.full_name);
+    }
+    return map;
+  }
+}
