@@ -47,8 +47,38 @@ export const TYPES_REQUIRING_REASON: readonly LeaveType[] = ['ANNUAL', 'UNPAID',
 /** Statuses that "occupy" a date slot for overlap detection. */
 export const ACTIVE_STATUSES: readonly LeaveStatus[] = ['SUBMITTED', 'PENDING', 'APPROVED'];
 
-/** Weekly leave: at most one session (buổi) per person per ISO week. */
-export const WEEKLY_MAX_SESSIONS_PER_WEEK = 1;
+/** Weekly leave: at most 1 day (2 units / 2 sessions) per person per ISO week. */
+export const WEEKLY_MAX_UNITS_PER_WEEK = 2;
+
+/** Default company annual leave policy: 15 days/year, 2 days/month with monthly carry-over. */
+export const DEFAULT_ANNUAL_LIMIT_DAYS = 15;
+export const DEFAULT_MONTHLY_LIMIT_DAYS = 2;
+export const DEFAULT_OPENING_BALANCE_DAYS = 15;
+
+export function calculateAccruedAvailableUnits(
+  summary: {
+    annualLimitUnits: number;
+    monthlyLimitUnits: number;
+    creditedUnits: number;
+    carriedOverUnits: number;
+    usedAnnualUnits: number;
+    remainingAnnualUnits: number;
+  },
+  month: number,
+): number {
+  const remaining = Math.max(0, summary.remainingAnnualUnits);
+  if (summary.monthlyLimitUnits <= 0) {
+    return remaining;
+  }
+  const clampedMonth = Math.max(1, Math.min(12, Math.floor(month)));
+  const accruedBase = Math.min(summary.annualLimitUnits, clampedMonth * summary.monthlyLimitUnits);
+  const capThroughMonth = Math.min(
+    summary.creditedUnits,
+    accruedBase + summary.carriedOverUnits,
+  );
+  const availableByAccrual = Math.max(0, capThroughMonth - summary.usedAnnualUnits);
+  return Math.min(remaining, availableByAccrual);
+}
 
 export function unitsPerDayFor(session: LeaveSession): number {
   return session === 'FULL_DAY' ? 2 : 1;

@@ -1,11 +1,25 @@
+import { isoWeekKey, todayIn, yearOf } from '../../domain/calendar.js';
 import type { LeaveRequest, ZaloInboxEvent } from '../../domain/entities.js';
+import { WEEKLY_MAX_UNITS_PER_WEEK, durationUnits } from '../../domain/leave.js';
 import type { ZaloInboxRepository } from '../../repositories/zalo-inbox.repository.js';
 import type { EmployeeService } from '../../services/employee.service.js';
+import type { LeaveBalanceService } from '../../services/leave-balance.service.js';
 import type { CreateOutcome, LeaveRequestService } from '../../services/leave-request.service.js';
 import type { ZaloGroupService } from '../../services/zalo-group.service.js';
 import type { Clock } from '../../shared/clock.js';
 import { AppError } from '../../shared/errors.js';
-import { formatLeaveCreatedReply, formatZaloErrorReply } from './zalo.formatter.js';
+import {
+  formatLeaveCreatedReply,
+  formatZaloAmendReply,
+  formatZaloAnnualExhaustedReject,
+  formatZaloCancelReply,
+  formatZaloErrorReply,
+  formatZaloHelpReply,
+  formatZaloIntroReply,
+  formatZaloLookupReply,
+  formatZaloRegistrationReply,
+  type LeaveReplyContext,
+} from './zalo.formatter.js';
 import { parseZaloLeaveCommand } from './zalo.parser.js';
 import type { ZaloClientPort, ZaloWebhookEvent } from './zalo.types.js';
 
@@ -14,6 +28,7 @@ export interface ZaloEventRouterDeps {
   zaloGroups: ZaloGroupService;
   employees: EmployeeService;
   leaveRequests: LeaveRequestService;
+  balances?: LeaveBalanceService;
   inbox?: Pick<ZaloInboxRepository, 'markReplySent'>;
   clock: Clock;
   businessTimezone: string;
@@ -28,12 +43,20 @@ export interface ZaloRouteOutcome {
     | 'IGNORED_UNAUTHORIZED_GROUP'
     | 'IGNORED_NOT_A_COMMAND'
     | 'REPLIED_SYNTAX_ERROR'
+    | 'REPLIED_HELP'
+    | 'REPLIED_INTRO'
+    | 'REPLIED_LOOKUP'
+    | 'REPLIED_LOOKUP_ERROR'
+    | 'REPLIED_REGISTER_SUCCESS'
+    | 'REPLIED_REGISTER_ERROR'
     | 'REPLIED_UNLINKED_USER'
     | 'REPLIED_INACTIVE_EMPLOYEE'
     | 'REPLIED_EMPLOYEE_MISMATCH'
     | 'REPLIED_BUSINESS_ERROR'
     | 'DUPLICATE_LEAVE_REQUEST'
-    | 'LEAVE_CREATED';
+    | 'LEAVE_CREATED'
+    | 'LEAVE_AMENDED'
+    | 'LEAVE_CANCELLED';
   leaveRequestId?: string;
 }
 
@@ -96,8 +119,93 @@ export class ZaloEventRouter {
     }
 
     if (parsed.kind === 'INVALID_SYNTAX') {
-      await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloErrorReply(parsed.message));
+      await this.sendReplyAndTrack(
+        inboxEvent,
+        message.chat.id,
+        formatZaloErrorReply(parsed.message, true),
+      );
       return { action: 'REPLIED_SYNTAX_ERROR' };
+    }
+
+    if (parsed.kind === 'HELP') {
+      await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloHelpReply());
+      return { action: 'REPLIED_HELP' };
+    }
+
+    if (parsed.kind === 'INTRO') {
+      await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloIntroReply());
+      return { action: 'REPLIED_INTRO' };
+    }
+
+    if (parsed.kind === 'LOOKUP') {
+      const targetEmp = parsed.employeeCode
+        ? this.deps.employees.findByCode(parsed.employeeCode)
+        : this.deps.employees.findByZaloUserId(message.from.id);
+
+      if (!targetEmp) {
+        const msg = parsed.employeeCode
+          ? `Không tìm thấy nhân viên có mã ${parsed.employeeCode}.`
+          : 'Tài khoản Zalo chưa được liên kết. Vui lòng nhập "tracuu [Mã NV]" hoặc nhắn "dk [Mã NV] [Họ và Tên]".';
+        await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloErrorReply(msg));
+        return { action: 'REPLIED_LOOKUP_ERROR' };
+      }
+
+      const today = todayIn(this.deps.businessTimezone, this.deps.clock.now());
+      const year = yearOf(today);
+      const month = Number(today.slice(5, 7));
+      const weekKey = isoWeekKey(today);
+      const weeklyUsedUnits = this.deps.leaveRequests.getWeeklyUsedUnits(targetEmp.id, weekKey);
+      const annualSummary = this.deps.balances?.getSummary(targetEmp.id, year) ?? null;
+      const availableThroughMonthUnits =
+        this.deps.balances?.getAvailableUnitsForMonth(targetEmp.id, year, month) ?? null;
+      const pendingAnnualUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(
+        targetEmp.id,
+        year,
+      );
+      const pendingRequestCount = this.deps.leaveRequests.countPendingForEmployee(targetEmp.id);
+
+      await this.sendReplyAndTrack(
+        inboxEvent,
+        message.chat.id,
+        formatZaloLookupReply({
+          employee: targetEmp,
+          year,
+          month,
+          weekKey,
+          weeklyUsedUnits,
+          weeklyMaxUnits: WEEKLY_MAX_UNITS_PER_WEEK,
+          annualSummary,
+          availableThroughMonthUnits,
+          pendingAnnualUnits,
+          pendingRequestCount,
+        }),
+      );
+      return { action: 'REPLIED_LOOKUP' };
+    }
+
+    if (parsed.kind === 'REGISTER') {
+      try {
+        const reg = this.deps.employees.registerZaloUser(
+          {
+            employeeCode: parsed.employeeCode,
+            fullName: parsed.fullName,
+            zaloUserId: message.from.id,
+          },
+          { actorType: 'BOT', adminId: null, ipAddress: null },
+        );
+        await this.sendReplyAndTrack(
+          inboxEvent,
+          message.chat.id,
+          formatZaloRegistrationReply(reg.employee, reg.alreadyLinked),
+        );
+        return { action: 'REPLIED_REGISTER_SUCCESS' };
+      } catch (err) {
+        if (err instanceof AppError) {
+          await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloErrorReply(err.message));
+          return { action: 'REPLIED_REGISTER_ERROR' };
+        }
+        throw err;
+      }
     }
 
     const employee = this.deps.employees.findByZaloUserId(message.from.id);
@@ -106,7 +214,7 @@ export class ZaloEventRouter {
         inboxEvent,
         message.chat.id,
         formatZaloErrorReply(
-          'Tài khoản Zalo của bạn chưa được liên kết với hồ sơ nhân viên. Vui lòng liên hệ HCNS để cập nhật.',
+          'Tài khoản Zalo của bạn chưa được liên kết với hồ sơ nhân viên.\nVui lòng nhắn "dk [Mã NV] [Họ và Tên]" để đăng ký (hoặc nhắn "hd" để xem hướng dẫn).',
         ),
       );
       return { action: 'REPLIED_UNLINKED_USER' };
@@ -132,6 +240,99 @@ export class ZaloEventRouter {
       return { action: 'REPLIED_EMPLOYEE_MISMATCH' };
     }
 
+    if (parsed.kind === 'AMEND') {
+      try {
+        const amendResult = this.deps.leaveRequests.amendSchedule(
+          {
+            employeeCode: employee.employeeCode,
+            leaveType: parsed.leaveType,
+            oldStartDate: parsed.oldStartDate,
+            oldEndDate: parsed.oldEndDate,
+            oldSession: parsed.oldSession,
+            newStartDate: parsed.newStartDate,
+            newEndDate: parsed.newEndDate,
+            newSession: parsed.newSession,
+          },
+          { actorType: 'BOT', adminId: null, ipAddress: null },
+        );
+        await this.sendReplyAndTrack(
+          inboxEvent,
+          message.chat.id,
+          formatZaloAmendReply(employee, amendResult),
+        );
+        return { action: 'LEAVE_AMENDED', leaveRequestId: amendResult.updated.id };
+      } catch (err) {
+        if (err instanceof AppError) {
+          await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloErrorReply(err.message));
+          return { action: 'REPLIED_BUSINESS_ERROR' };
+        }
+        throw err;
+      }
+    }
+
+    if (parsed.kind === 'CANCEL') {
+      try {
+        const cancelResult = this.deps.leaveRequests.cancelRequest(
+          {
+            employeeCode: employee.employeeCode,
+            leaveType: parsed.leaveType,
+            startDate: parsed.startDate,
+            endDate: parsed.endDate,
+            session: parsed.session,
+          },
+          { actorType: 'BOT', adminId: null, ipAddress: null },
+        );
+        await this.sendReplyAndTrack(
+          inboxEvent,
+          message.chat.id,
+          formatZaloCancelReply(employee, cancelResult),
+        );
+        return { action: 'LEAVE_CANCELLED', leaveRequestId: cancelResult.cancelled.id };
+      } catch (err) {
+        if (err instanceof AppError) {
+          await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloErrorReply(err.message));
+          return { action: 'REPLIED_BUSINESS_ERROR' };
+        }
+        throw err;
+      }
+    }
+
+    if (parsed.leaveType === 'ANNUAL' && this.deps.balances) {
+      const reqYear = yearOf(parsed.endDate);
+      const reqMonth = Number(parsed.endDate.slice(5, 7));
+      const availableForMonth = this.deps.balances.getAvailableUnitsForMonth(
+        employee.id,
+        reqYear,
+        reqMonth,
+      );
+      if (availableForMonth !== null) {
+        const pendingUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(
+          employee.id,
+          reqYear,
+        );
+        const effectiveAvailable = Math.max(0, availableForMonth - pendingUnits);
+        const requestedUnits = durationUnits(parsed.startDate, parsed.endDate, parsed.session);
+        if (effectiveAvailable < requestedUnits) {
+          const weeklyExhausted =
+            this.deps.leaveRequests.getWeeklyUsedUnits(employee.id, isoWeekKey(parsed.startDate)) >=
+            WEEKLY_MAX_UNITS_PER_WEEK;
+          await this.sendReplyAndTrack(
+            inboxEvent,
+            message.chat.id,
+            formatZaloAnnualExhaustedReject(employee, {
+              startDate: parsed.startDate,
+              endDate: parsed.endDate,
+              session: parsed.session,
+              availableUnits: effectiveAvailable,
+              requestedUnits,
+              weeklyExhausted,
+            }),
+          );
+          return { action: 'REPLIED_BUSINESS_ERROR' };
+        }
+      }
+    }
+
     try {
       const result = this.deps.leaveRequests.create(
         {
@@ -149,13 +350,48 @@ export class ZaloEventRouter {
         { actorType: 'BOT', adminId: null, ipAddress: null },
       );
 
+      const buildContext = (req: LeaveRequest): LeaveReplyContext => {
+        if (req.leaveType === 'WEEKLY' && req.weekKey) {
+          const yr = yearOf(req.startDate);
+          const mo = Number(req.startDate.slice(5, 7));
+          const availableAnnual = this.deps.balances?.getAvailableUnitsForMonth(
+            employee.id,
+            yr,
+            mo,
+          );
+          return {
+            weeklyUsedUnits: this.deps.leaveRequests.getWeeklyUsedUnits(employee.id, req.weekKey),
+            weeklyMaxUnits: WEEKLY_MAX_UNITS_PER_WEEK,
+            annualRemainingUnits: availableAnnual ?? null,
+          };
+        }
+        if (req.leaveType === 'ANNUAL') {
+          const yr = yearOf(req.startDate);
+          const mo = Number(req.startDate.slice(5, 7));
+          const availableAnnual = this.deps.balances?.getAvailableUnitsForMonth(
+            employee.id,
+            yr,
+            mo,
+          );
+          return {
+            annualRemainingUnits: availableAnnual ?? null,
+            annualPendingUnits: this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, yr),
+          };
+        }
+        return {};
+      };
+
       if (result.outcome === 'DUPLICATE_MESSAGE') {
         if (!inboxEvent.replySent) {
           const inferredOutcome = this.inferOutcomeFromExisting(result.request);
           await this.sendReplyAndTrack(
             inboxEvent,
             message.chat.id,
-            formatLeaveCreatedReply(employee, { request: result.request, outcome: inferredOutcome }),
+            formatLeaveCreatedReply(
+              employee,
+              { request: result.request, outcome: inferredOutcome },
+              buildContext(result.request),
+            ),
           );
           return { action: 'LEAVE_CREATED', leaveRequestId: result.request.id };
         }
@@ -165,7 +401,7 @@ export class ZaloEventRouter {
       await this.sendReplyAndTrack(
         inboxEvent,
         message.chat.id,
-        formatLeaveCreatedReply(employee, result),
+        formatLeaveCreatedReply(employee, result, buildContext(result.request)),
       );
 
       return { action: 'LEAVE_CREATED', leaveRequestId: result.request.id };

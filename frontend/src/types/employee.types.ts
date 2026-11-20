@@ -4,6 +4,7 @@ export interface Employee {
   id: string;
   employeeCode: string;
   fullName: string;
+  department: string | null;
   phone: string | null;
   zaloUserId: string | null;
   isActive: boolean;
@@ -34,6 +35,7 @@ export interface EmployeeListResponse {
 export interface CreateEmployeePayload {
   employeeCode: string;
   fullName: string;
+  department?: string | null;
   phone?: string | null;
   zaloUserId?: string | null;
   isActive?: boolean;
@@ -42,6 +44,7 @@ export interface CreateEmployeePayload {
 export interface UpdateEmployeePayload {
   employeeCode?: string;
   fullName?: string;
+  department?: string | null;
   phone?: string | null;
   zaloUserId?: string | null;
   isActive?: boolean;

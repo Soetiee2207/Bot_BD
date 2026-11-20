@@ -247,11 +247,11 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
   it('E2E WEEKLY: approves 1st valid session, auto-rejects 2nd in same week, and rejects overlapping duplicate', async () => {
     const { container, emp1, sentMessages, sendWebhook } = await setupE2E();
 
-    // 1. Valid WEEKLY request with @Bot mention
+    // 1. Valid FULL_DAY WEEKLY request with @Bot mention (uses 2/2 units = 1 day)
     const res1 = await sendWebhook(
       makeWebhookEvent({
         messageId: 'e2e-w-1',
-        text: `@${TEST_BOT_NAME} /xnt NV001 20/11 Sáng`,
+        text: `@${TEST_BOT_NAME} xnt NV001 20/11`,
       }),
     );
     expect(res1.statusCode).toBe(200);
@@ -260,16 +260,16 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     const res2 = await sendWebhook(
       makeWebhookEvent({
         messageId: 'e2e-w-2',
-        text: '/xnt NV001 21/11 Chiều',
+        text: 'xnt NV001 21/11',
       }),
     );
     expect(res2.statusCode).toBe(200);
 
-    // 3. New message overlapping 20/11 Sáng (already APPROVED) -> conflict error reply
+    // 3. New message overlapping 20/11 (already APPROVED) -> conflict error reply
     const res3 = await sendWebhook(
       makeWebhookEvent({
         messageId: 'e2e-w-3',
-        text: '/xnt NV001 20/11 Sáng',
+        text: 'xnt NV001 20/11',
       }),
     );
     expect(res3.statusCode).toBe(200);
@@ -280,7 +280,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     expect(items.find((r) => r.sourceMessageId === 'e2e-w-2')?.status).toBe('REJECTED');
 
     const summary = container.services.balances.getSummary(emp1.id, 2026)!;
-    expect(summary.usedWeeklySessions).toBe(1);
+    expect(summary.usedWeeklySessions).toBe(2);
     expect(summary.remainingAnnualUnits).toBe(20); // WEEKLY never deducts annual leave
 
     expect(sentMessages).toHaveLength(3);
@@ -371,8 +371,8 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     const { container, sentMessages, sendWebhook } = await setupE2E();
 
     // 1. Bad syntax / missing reason / invalid date
-    await sendWebhook(makeWebhookEvent({ messageId: 'e2e-bad-1', text: '/xnp NV001 20/11 Sáng' }));
-    await sendWebhook(makeWebhookEvent({ messageId: 'e2e-bad-2', text: '/xnt NV001 31/02 Sáng' }));
+    await sendWebhook(makeWebhookEvent({ messageId: 'e2e-bad-1', text: 'xnp NV001 20/11 0,5 sáng' }));
+    await sendWebhook(makeWebhookEvent({ messageId: 'e2e-bad-2', text: 'xnt NV001 31/02' }));
     expect(sentMessages).toHaveLength(2);
     expect(sentMessages[0]!.text).toContain('Thiếu lý do');
     expect(sentMessages[1]!.text).toContain('không hợp lệ');
@@ -382,7 +382,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       makeWebhookEvent({
         messageId: 'e2e-unknown-user',
         userId: 'zalo-unknown-999',
-        text: '/xnt NV001 20/11 Sáng',
+        text: 'xnt NV001 20/11',
       }),
     );
     expect(sentMessages).toHaveLength(3);
@@ -393,7 +393,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       makeWebhookEvent({
         messageId: 'e2e-mismatch',
         userId: 'zalo-u-001', // belongs to NV001
-        text: '/xnt NV002 20/11 Sáng',
+        text: 'xnt NV002 20/11',
       }),
     );
     expect(sentMessages).toHaveLength(4);
@@ -404,21 +404,21 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       makeWebhookEvent({
         messageId: 'e2e-unreg-grp',
         groupId: 'zgr-never-registered',
-        text: '/xnt NV001 20/11 Sáng',
+        text: 'xnt NV001 20/11',
       }),
     );
     await sendWebhook(
       makeWebhookEvent({
         messageId: 'e2e-disabled-grp',
         groupId: 'zgr-hcns-disabled',
-        text: '/xnt NV001 20/11 Sáng',
+        text: 'xnt NV001 20/11',
       }),
     );
     expect(sentMessages).toHaveLength(4);
     expect(container.services.leaveRequests.list({ page: 1, limit: 20 }).total).toBe(0);
 
     // 5. Duplicate Webhook event with identical message_id -> only 1 leave request & 1 reply
-    const validEv = makeWebhookEvent({ messageId: 'e2e-dup-1', text: '/xnt NV001 20/11 Sáng' });
+    const validEv = makeWebhookEvent({ messageId: 'e2e-dup-1', text: 'xnt NV001 20/11' });
     await sendWebhook(validEv);
     await sendWebhook(validEv);
     expect(container.services.leaveRequests.list({ page: 1, limit: 20 }).total).toBe(1);
@@ -475,7 +475,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     // Part B: Polling -> Durable Inbox -> simulate process crash mid-PROCESSING -> real DB reopen & Worker restart recovery
     const pollEvent = makeWebhookEvent({
       messageId: 'e2e-poll-restart-1',
-      text: '/xnt NV001 23/11 Sáng',
+      text: 'xnt NV001 23/11',
     });
     const e2eB = await setupE2E({
       mode: 'polling',

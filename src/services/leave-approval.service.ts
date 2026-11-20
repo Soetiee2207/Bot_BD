@@ -1,7 +1,7 @@
 import { inImmediateTransaction, type Db } from '../database/connection.js';
 import type { LeaveRequest, LeaveTransaction } from '../domain/entities.js';
 import {
-  WEEKLY_MAX_SESSIONS_PER_WEEK,
+  WEEKLY_MAX_UNITS_PER_WEEK,
   durationUnitsByYear,
   sessionsOverlap,
 } from '../domain/leave.js';
@@ -58,18 +58,16 @@ export class LeaveApprovalService {
         }
       }
 
-      // Confirmed rule #1: if a past-dated WEEKLY request was queued as PENDING,
-      // approving it must check the 1-session/week limit BEFORE updating status
-      // so we return a clean BusinessRuleError (422) rather than hitting the
-      // partial unique index uq_leave_requests_weekly_approved with a raw SQLite error.
+      // Check the 1-day (2-unit)/week limit BEFORE updating status so we return
+      // a clean BusinessRuleError (422) rather than hitting the DB trigger.
       if (current.leaveType === 'WEEKLY' && current.weekKey) {
-        const approvedInWeek = this.requests.countApprovedWeekly(
+        const usedUnitsInWeek = this.requests.sumApprovedWeeklyUnits(
           current.employeeId,
           current.weekKey,
         );
-        if (approvedInWeek >= WEEKLY_MAX_SESSIONS_PER_WEEK) {
+        if (usedUnitsInWeek + current.durationUnits > WEEKLY_MAX_UNITS_PER_WEEK) {
           throw new BusinessRuleError(
-            `Nhân viên đã sử dụng đủ ${WEEKLY_MAX_SESSIONS_PER_WEEK} buổi nghỉ tuần trong tuần ${current.weekKey}.`,
+            `Nhân viên đã sử dụng hết hạn mức nghỉ tuần trong tuần ${current.weekKey} (tối đa 1 ngày / ${WEEKLY_MAX_UNITS_PER_WEEK} buổi mỗi tuần).`,
             'WEEKLY_LIMIT_EXCEEDED',
             { weekKey: current.weekKey },
           );
@@ -114,6 +112,27 @@ export class LeaveApprovalService {
       if (current.leaveType === 'ANNUAL') {
         const perYear = durationUnitsByYear(current.startDate, current.endDate, current.session);
         for (const [year, units] of perYear) {
+          const yearEndIso = `${year}-12-31`;
+          const segmentEnd = current.endDate <= yearEndIso ? current.endDate : yearEndIso;
+          const segmentMonth = Number(segmentEnd.slice(5, 7));
+          const availableForMonth = this.balances.getAvailableUnitsForMonth(
+            current.employeeId,
+            year,
+            segmentMonth,
+          );
+          if (availableForMonth !== null && availableForMonth < units) {
+            throw new BusinessRuleError(
+              `Số dư phép năm không đủ (tích lũy đến tháng ${segmentMonth}/${year} còn ${availableForMonth / 2} ngày, cần ${units / 2} ngày).`,
+              'INSUFFICIENT_ANNUAL_BALANCE',
+              {
+                year,
+                month: segmentMonth,
+                availableDays: availableForMonth / 2,
+                requestedDays: units / 2,
+              },
+            );
+          }
+
           const tx = this.balances.post(
             current.employeeId,
             year,

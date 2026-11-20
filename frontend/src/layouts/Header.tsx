@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { ChevronDown, LogOut, Menu, PanelLeft } from 'lucide-react';
+import { ChevronDown, KeyRound, LogOut, Menu, PanelLeft } from 'lucide-react';
+import { ChangePasswordDialog } from '@/components/auth/change-password-dialog';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -39,6 +40,7 @@ export function Header({ onToggleDesktopSidebar, onOpenMobileSidebar }: HeaderPr
   const navigate = useNavigate();
   const { user, logout } = useAuth();
   const [loggingOut, setLoggingOut] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
 
   const pageTitle = PAGE_TITLES[location.pathname] ?? 'Không tìm thấy trang';
   const displayName = user?.fullName || 'Quản trị viên';
@@ -106,6 +108,11 @@ export function Header({ onToggleDesktopSidebar, onOpenMobileSidebar }: HeaderPr
             {user?.username ? `@${user.username}` : 'Tài khoản quản trị'}
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => setChangePasswordOpen(true)}>
+            <KeyRound className="h-4 w-4" />
+            Đổi mật khẩu
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
           <DropdownMenuItem
             disabled={loggingOut}
             onClick={() => void handleLogoutClick()}
@@ -116,6 +123,11 @@ export function Header({ onToggleDesktopSidebar, onOpenMobileSidebar }: HeaderPr
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <ChangePasswordDialog
+        open={changePasswordOpen}
+        onOpenChange={setChangePasswordOpen}
+      />
     </header>
   );
 }

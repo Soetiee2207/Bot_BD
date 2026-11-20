@@ -49,4 +49,20 @@ export class AuthController {
       },
     });
   };
+
+  changePassword = async (request: FastifyRequest, reply: FastifyReply) => {
+    const auth = request.auth!;
+    await this.container.services.auth.changePassword(
+      auth.admin.id,
+      request.body,
+      request.actor!,
+    );
+    clearAuthCookies(reply, this.container.config);
+    return reply.code(200).send({
+      data: {
+        changed: true,
+        requiresRelogin: true,
+      },
+    });
+  };
 }

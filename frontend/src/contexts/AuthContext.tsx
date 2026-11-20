@@ -13,7 +13,7 @@ import {
   setUnauthorizedHandler,
 } from '@/services/api.client';
 import { authService } from '@/services/auth.service';
-import type { AdminUser, AuthStatus, LoginRequest } from '@/types/auth.types';
+import type { AdminUser, AuthStatus, ChangePasswordRequest, LoginRequest } from '@/types/auth.types';
 
 export interface AuthContextValue {
   user: AdminUser | null;
@@ -21,6 +21,7 @@ export interface AuthContextValue {
   sessionError: string | null;
   login: (credentials: LoginRequest) => Promise<void>;
   logout: () => Promise<void>;
+  changePassword: (payload: ChangePasswordRequest) => Promise<void>;
   refreshSession: () => Promise<void>;
 }
 
@@ -95,6 +96,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [clearAuthState]);
 
+  const changePassword = useCallback(
+    async (payload: ChangePasswordRequest) => {
+      const result = await authService.changePassword(payload);
+      if (result.requiresRelogin) {
+        clearAuthState();
+      }
+    },
+    [clearAuthState]
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
@@ -102,9 +113,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sessionError,
       login,
       logout,
+      changePassword,
       refreshSession,
     }),
-    [user, status, sessionError, login, logout, refreshSession]
+    [user, status, sessionError, login, logout, changePassword, refreshSession]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

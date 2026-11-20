@@ -146,3 +146,27 @@ Bộ kiểm thử bao gồm 3 tệp test tại `tests/`:
 | `POST` | `/api/leave-requests` | Tạo đơn nghỉ mới |
 | `POST` / `PATCH` | `/api/leave-requests/:id/approve` | Duyệt đơn nghỉ |
 | `POST` / `PATCH` | `/api/leave-requests/:id/reject` | Từ chối đơn nghỉ |
+
+---
+
+## Chạy bằng Docker Compose (Local Deployment)
+
+Hệ thống hỗ trợ đóng gói 2 container (`backend` + `frontend` Nginx reverse proxy) trên Docker Compose:
+
+```bash
+# 1. Build và khởi động hệ thống ở chế độ nền
+docker compose up -d --build --wait
+
+# 2. Khởi tạo tài khoản quản lý HCNS (chỉ cần chạy 1 lần khi DB chưa có admin)
+docker compose exec backend node dist/scripts/admin-init.js --username hcns_admin --full-name "Trưởng phòng HCNS"
+
+# 3. Kiểm tra trạng thái & logs
+docker compose ps
+docker compose logs -f
+```
+
+- **Truy cập Admin Dashboard:** `http://localhost:8080`
+- **Dữ liệu bền vững (SQLite & Weekly Excel Reports):** Mount trực tiếp tại `./data` (`/app/data` trong container).
+- **Dừng hệ thống:** `docker compose down`
+
+Xem tài liệu chi tiết tại [docs/tasks/task-06-2-docker-packaging.md](docs/tasks/task-06-2-docker-packaging.md).

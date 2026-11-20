@@ -43,6 +43,7 @@ export type LeaveBalanceTransactionInput = z.infer<typeof leaveBalanceTransactio
 export const employeeCreateSchema = z.object({
   employeeCode: employeeCodeSchema,
   fullName: z.string().trim().min(1, 'Họ tên là bắt buộc.').max(150),
+  department: z.string().trim().max(100, 'Phòng ban tối đa 100 ký tự.').nullish(),
   phone: phoneSchema.nullish(),
   zaloUserId: zaloUserIdSchema.nullish(),
   isActive: z.boolean().optional(),
@@ -54,6 +55,7 @@ export const employeeUpdateSchema = z
   .object({
     employeeCode: employeeCodeSchema.optional(),
     fullName: z.string().trim().min(1).max(150).optional(),
+    department: z.string().trim().max(100, 'Phòng ban tối đa 100 ký tự.').nullable().optional(),
     phone: phoneSchema.nullable().optional(),
     zaloUserId: zaloUserIdSchema.nullable().optional(),
     isActive: z.boolean().optional(),

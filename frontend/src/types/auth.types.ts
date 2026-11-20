@@ -12,6 +12,17 @@ export interface LoginRequest {
   password: string;
 }
 
+export interface ChangePasswordRequest {
+  currentPassword: string;
+  newPassword: string;
+  confirmNewPassword: string;
+}
+
+export interface ChangePasswordResult {
+  changed: boolean;
+  requiresRelogin: boolean;
+}
+
 export interface AuthSessionData {
   user: AdminUser;
   csrfToken: string;

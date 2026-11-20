@@ -170,6 +170,11 @@ export function EmployeeDetailDialog({
                 </div>
                 <Separator />
                 <div className="flex items-center justify-between">
+                  <span className="text-xs text-muted-foreground">Phòng ban</span>
+                  <span className="font-medium">{employee.department || '—'}</span>
+                </div>
+                <Separator />
+                <div className="flex items-center justify-between">
                   <span className="text-xs text-muted-foreground">Số điện thoại</span>
                   <span>{employee.phone || '—'}</span>
                 </div>

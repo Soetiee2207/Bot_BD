@@ -119,6 +119,133 @@ export class LeaveRequestRepository {
     return row.c;
   }
 
+  sumApprovedWeeklyUnits(employeeId: string, weekKey: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(duration_units), 0) AS total FROM leave_requests
+         WHERE employee_id = ? AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ?`,
+      )
+      .get(employeeId, weekKey) as { total: number };
+    return row.total;
+  }
+
+  sumApprovedWeeklyUnitsExcluding(employeeId: string, weekKey: string, excludeId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(duration_units), 0) AS total FROM leave_requests
+         WHERE employee_id = ? AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ? AND id <> ?`,
+      )
+      .get(employeeId, weekKey, excludeId) as { total: number };
+    return row.total;
+  }
+
+  sumPendingAnnualUnitsForYear(employeeId: string, year: number): number {
+    const yearStart = `${year}-01-01`;
+    const yearEnd = `${year}-12-31`;
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(
+           (CAST(julianday(MIN(end_date, ?)) - julianday(MAX(start_date, ?)) AS INTEGER) + 1)
+           * (CASE session WHEN 'FULL_DAY' THEN 2 ELSE 1 END)
+         ), 0) AS total
+         FROM leave_requests
+         WHERE employee_id = ?
+           AND leave_type = 'ANNUAL'
+           AND status IN ('SUBMITTED', 'PENDING')
+           AND start_date <= ?
+           AND end_date >= ?`,
+      )
+      .get(yearEnd, yearStart, employeeId, yearEnd, yearStart) as { total: number };
+    return row.total;
+  }
+
+  countPendingForEmployee(employeeId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM leave_requests
+         WHERE employee_id = ? AND status IN ('SUBMITTED', 'PENDING')`,
+      )
+      .get(employeeId) as { c: number };
+    return row.c;
+  }
+
+  countApprovedWeeklyExcluding(employeeId: string, weekKey: string, excludeId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM leave_requests
+         WHERE employee_id = ? AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ? AND id <> ?`,
+      )
+      .get(employeeId, weekKey, excludeId) as { c: number };
+    return row.c;
+  }
+
+  findAmendCandidate(
+    employeeId: string,
+    leaveType: LeaveType,
+    startDate: string,
+    endDate: string,
+    session: LeaveSession,
+  ): LeaveRequest | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM leave_requests
+         WHERE employee_id = ? AND leave_type = ? AND start_date = ? AND end_date = ? AND session = ?
+           AND status IN ('SUBMITTED', 'PENDING', 'APPROVED')
+         ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'SUBMITTED' THEN 1 ELSE 2 END, created_at DESC
+         LIMIT 1`,
+      )
+      .get(employeeId, leaveType, startDate, endDate, session) as LeaveRequestRow | undefined;
+    return row ? map(row) : null;
+  }
+
+  findCancelCandidates(
+    employeeId: string,
+    leaveType: LeaveType,
+    startDate: string,
+    endDate: string,
+    session: LeaveSession | null,
+  ): LeaveRequest[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM leave_requests
+         WHERE employee_id = ? AND leave_type = ? AND start_date = ? AND end_date = ?
+           AND status IN ('SUBMITTED', 'PENDING', 'APPROVED')
+           ${session ? 'AND session = ?' : ''}
+         ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'SUBMITTED' THEN 1 ELSE 2 END, created_at DESC`,
+      )
+      .all(
+        ...(session
+          ? [employeeId, leaveType, startDate, endDate, session]
+          : [employeeId, leaveType, startDate, endDate]),
+      ) as LeaveRequestRow[];
+    return rows.map(map);
+  }
+
+  updateSchedule(params: {
+    id: string;
+    startDate: string;
+    endDate: string;
+    session: LeaveSession;
+    dayCount: number;
+    durationUnits: number;
+    weekKey: string | null;
+    updatedAt: string;
+  }): void {
+    this.db
+      .prepare(
+        `UPDATE leave_requests
+         SET start_date = @startDate,
+             end_date = @endDate,
+             session = @session,
+             day_count = @dayCount,
+             duration_units = @durationUnits,
+             week_key = @weekKey,
+             updated_at = @updatedAt
+         WHERE id = @id`,
+      )
+      .run(params);
+  }
+
   /**
    * Conditional status transition. Returns true only if the row was still in
    * `expectedStatus` (optimistic guard against double processing).

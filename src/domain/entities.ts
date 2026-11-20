@@ -4,6 +4,7 @@ export interface Employee {
   id: string;
   employeeCode: string;
   fullName: string;
+  department: string | null;
   phone: string | null;
   zaloUserId: string | null;
   isActive: boolean;

@@ -285,7 +285,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       payload: makeGroupTextEvent({
         messageId: 'msg-unlink-1',
         userId: 'zalo-stranger',
-        text: '/xnt NV001 20/11 Sáng',
+        text: 'xnt NV001 20/11',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -303,7 +303,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       payload: makeGroupTextEvent({
         messageId: 'msg-mismatch-1',
         userId: 'zalo-user-01',
-        text: '/xnt NV999 20/11 Sáng',
+        text: 'xnt NV999 20/11',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -344,13 +344,13 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-weekly-1',
-        text: '@Bot quản lý lịch nghỉ /xnt NV001 20/11 Sáng',
+        text: '@Bot quản lý lịch nghỉ /xnt NV001 20/11',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
 
-    // 2. WEEKLY second session in same week -> auto REJECTED
+    // 2. WEEKLY second request in same week -> auto REJECTED
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -359,7 +359,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-weekly-2',
-        text: '/xnt NV001 21/11 Chiều',
+        text: 'xnt NV001 21/11',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -389,7 +389,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-weekly-past',
-        text: '/xnt NV001 10/11 Sáng',
+        text: 'xnt NV001 10/11',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -419,7 +419,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
     // Annual balance remains untouched (5 days = 10 units) until HCNS approves
     const summary = container.services.balances.getSummary(emp1.id, 2026)!;
     expect(summary.remainingAnnualUnits).toBe(10);
-    expect(summary.usedWeeklySessions).toBe(1);
+    expect(summary.usedWeeklySessions).toBe(2);
 
     expect(sentMessages).toHaveLength(4);
     expect(sentMessages[0]!.text).toContain('Được chấp thuận');
@@ -706,7 +706,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       sourceMessageId: 'msg-post-send-crash',
       zaloChatId: 'zgr-hcns-01',
       zaloUserId: 'zalo-user-01',
-      payload: makeGroupTextEvent({ messageId: 'msg-post-send-crash', text: '/xnt NV001 20/11 Sáng' }),
+      payload: makeGroupTextEvent({ messageId: 'msg-post-send-crash', text: 'xnt NV001 20/11' }),
       maxAttempts: 3,
       nowIso: clock.now().toISOString(),
     }).event;
@@ -760,5 +760,519 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
     } finally {
       ctx.cleanup();
     }
+  });
+
+  it('handles /hd help and /dk self-registration (matching code + name, conflict checks, and subsequent /xnt)', async () => {
+    const { container, adminActor, sentMessages } = await setupIntegration();
+    const { zaloInbox } = container.repositories;
+    const { zaloWorker } = container.integrations;
+
+    // Employee created without zaloUserId
+    container.services.employees.create(
+      { employeeCode: '3012', fullName: 'Nguyễn Nhật Minh' },
+      adminActor,
+    );
+
+    // 1. /hd returns help guide
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-hd-1',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-new-user',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-hd-1',
+        userId: 'zalo-new-user',
+        text: '/hd',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 2. /dk with wrong fullName is rejected
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-dk-mismatch',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-new-user',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-dk-mismatch',
+        userId: 'zalo-new-user',
+        text: '/dk 3012 Trần Văn Sai',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 3. /dk with matching code + name (case-insensitive & extra spaces) succeeds
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-dk-ok',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-new-user',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-dk-ok',
+        userId: 'zalo-new-user',
+        text: '/dk 3012  nguyễn   nhật   minh ',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 4. Another Zalo user trying to claim already-linked 3012 is rejected
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-dk-conflict',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-other-user',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-dk-conflict',
+        userId: 'zalo-other-user',
+        text: '/dk 3012 Nguyễn Nhật Minh',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 5. Newly linked user can immediately submit /xnt
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-xnt-after-dk',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-new-user',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-xnt-after-dk',
+        userId: 'zalo-new-user',
+        text: 'xnt 3012 20/11',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+
+    expect(sentMessages).toHaveLength(5);
+    expect(sentMessages[0]!.text).toContain('HƯỚNG DẪN CÚ PHÁP');
+    expect(sentMessages[0]!.text).toContain('dk [Mã NV] [Họ và Tên]');
+    expect(sentMessages[1]!.text).toContain('không khớp');
+    expect(sentMessages[2]!.text).toContain('Đăng ký liên kết Zalo thành công');
+    expect(sentMessages[3]!.text).toContain('đã được liên kết với một tài khoản Zalo khác');
+    expect(sentMessages[4]!.text).toContain('Nguyễn Nhật Minh (3012)');
+    expect(sentMessages[4]!.text).toContain('Được chấp thuận');
+
+    const linked = container.services.employees.findByCode('3012');
+    expect(linked?.zaloUserId).toBe('zalo-new-user');
+  });
+
+  it('handles /dc schedule amendment for PENDING requests and auto-approved WEEKLY, while blocking approved ANNUAL', async () => {
+    const { container, adminActor, emp1, sentMessages } = await setupIntegration();
+    const { zaloInbox } = container.repositories;
+    const { zaloWorker } = container.integrations;
+
+    // 1. Create PENDING ANNUAL without specifying session (defaults to FULL_DAY)
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-xnp-fullday',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-xnp-fullday',
+        text: '/xnp NV001 25/11 Lý do: Việc cá nhân',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 2. Amend PENDING ANNUAL from 25/11 FULL_DAY -> 26/11-27/11 FULL_DAY
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-dc-annual',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-dc-annual',
+        text: '/dc NV001 xnp 25/11 - 26/11-27/11',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 3. Create auto-approved WEEKLY on 20/11 FULL_DAY, then amend to 21/11 FULL_DAY
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-xnt-1',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-xnt-1',
+        text: 'xnt NV001 20/11',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-dc-weekly',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-dc-weekly',
+        text: 'dc NV001 xnt 20/11 - 21/11',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+
+    const list1 = container.services.leaveRequests.list({ employeeId: emp1.id, page: 1, limit: 20 });
+    const annualReq = list1.items.find((r) => r.leaveType === 'ANNUAL')!;
+    expect(annualReq.startDate).toBe('2026-11-26');
+    expect(annualReq.endDate).toBe('2026-11-27');
+    expect(annualReq.session).toBe('FULL_DAY');
+    expect(annualReq.dayCount).toBe(2);
+    expect(annualReq.durationUnits).toBe(4);
+    expect(annualReq.status).toBe('PENDING');
+
+    const weeklyReq = list1.items.find((r) => r.leaveType === 'WEEKLY')!;
+    expect(weeklyReq.startDate).toBe('2026-11-21');
+    expect(weeklyReq.session).toBe('FULL_DAY');
+    expect(weeklyReq.status).toBe('APPROVED');
+
+    expect(sentMessages[1]!.text).toContain('[ĐÍNH CHÍNH NGÀY NGHỈ]');
+    expect(sentMessages[3]!.text).toContain('[ĐÍNH CHÍNH NGÀY NGHỈ]');
+
+    // 4. Approve the ANNUAL request, then verify /dc cannot amend an APPROVED ANNUAL request
+    container.services.approvals.approve(annualReq.id, adminActor);
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-dc-approved-annual',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-dc-approved-annual',
+        text: '/dc NV001 xnp 26/11-27/11 - 28/11',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+    expect(sentMessages.at(-1)!.text).toContain('đã được HCNS duyệt');
+  });
+
+  it('handles /tracuu lookup, near-exhaustion balance warnings, and status icons (✅, ➖, ⚠️)', async () => {
+    const { container, sentMessages } = await setupIntegration();
+    const { zaloInbox } = container.repositories;
+    const { zaloWorker } = container.integrations;
+
+    // NV001 starts with 5 days (10 units) annual balance in 2026 (from setupIntegration).
+    // 1. Submit 1 full-day weekly leave -> ✅ and warning "đã hết hạn mức nghỉ tuần"
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-icon-w1',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-icon-w1',
+        text: 'xnt NV001 20/11',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 2. Submit 4-day annual leave (leaves only 1 day = 2 units remaining -> suýt soát!)
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-warn-annual',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-warn-annual',
+        text: 'xnp NV001 23/11-26/11 Lý do: Nghỉ phép dài ngày',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 3. Submit invalid syntax -> ⚠️ Sai cú pháp
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-warn-syntax',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-warn-syntax',
+        text: 'xnp NV001',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 4. Submit 2nd FULL_DAY weekly leave (exceeds 2 units/week) -> ➖ Bị từ chối
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-reject-weekly',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-reject-weekly',
+        text: 'xnt NV001 21/11',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 5. tracuu NV001 -> shows weekly + annual + pending + near-exhaustion warnings
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-tracuu-1',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-tracuu-1',
+        text: 'tracuu NV001',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+
+    expect(sentMessages).toHaveLength(5);
+    expect(sentMessages[0]!.text).toContain('✅');
+    expect(sentMessages[0]!.text).toContain('đã dùng hết hạn mức nghỉ tuần');
+    expect(sentMessages[1]!.text).toContain('⚠️ Cảnh báo suýt soát');
+    expect(sentMessages[2]!.text).toContain('⚠️ Sai cú pháp');
+    expect(sentMessages[3]!.text).toContain('➖');
+    expect(sentMessages[3]!.text).toContain('Bị từ chối');
+
+    const lookupText = sentMessages[4]!.text;
+    expect(lookupText).toContain('📊 TRA CỨU QUỸ NGHỈ');
+    expect(lookupText).toContain('2/2 buổi');
+    expect(lookupText).toContain('Đang chờ duyệt: 4 ngày (8 buổi)');
+    expect(lookupText).toContain('Dự kiến còn sau duyệt: 1 ngày (2 buổi)');
+    expect(lookupText).toContain('⚠️ Cảnh báo suýt soát');
+  });
+
+  it('rejects /xnp and /xnt with clear member name + /xnol instruction when weekly & annual balances are exhausted', async () => {
+    const { container, adminActor, sentMessages } = await setupIntegration();
+    const { zaloInbox } = container.repositories;
+    const { zaloWorker } = container.integrations;
+
+    // Create employee with 0 opening annual balance (exhausted annual leave)
+    container.services.employees.create(
+      {
+        employeeCode: 'NV_HET',
+        fullName: 'Trần Hết Phép',
+        department: 'HCNS',
+        zaloUserId: 'zalo-user-het',
+        leaveBalance: { year: 2026, annualLimitDays: 15, monthlyLimitDays: 2, openingBalanceDays: 0 },
+      },
+      adminActor,
+    );
+
+    // 1. Use up weekly leave (1 full day)
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-het-w1',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-het',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-het-w1',
+        userId: 'zalo-user-het',
+        text: '/xnt NV_HET 20/11',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 2. Try xnt again -> rejected + warns both weekly & annual exhausted, must use xnol
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-het-w2',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-het',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-het-w2',
+        userId: 'zalo-user-het',
+        text: 'xnt NV_HET 21/11',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 3. Try xnp -> rejected with ➖, names member, warns only unpaid leave (xnol) possible
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-het-xnp',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-het',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-het-xnp',
+        userId: 'zalo-user-het',
+        text: 'xnp NV_HET 22/11 Lý do: Việc riêng',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+
+    expect(sentMessages).toHaveLength(3);
+
+    const w2Msg = sentMessages[1]!.text;
+    expect(w2Msg).toContain('➖ Bị từ chối');
+    expect(w2Msg).toContain('Trần Hết Phép (NV_HET)');
+    expect(w2Msg).toContain('hết cả nghỉ tuần lẫn phép năm');
+    expect(w2Msg).toContain('xnol NV_HET');
+
+    const xnpMsg = sentMessages[2]!.text;
+    expect(xnpMsg).toContain('➖ [Bị từ chối]');
+    expect(xnpMsg).toContain('Trần Hết Phép (NV_HET)');
+    expect(xnpMsg).toContain('hết cả nghỉ tuần và quỹ phép năm');
+    expect(xnpMsg).toContain('xnol NV_HET');
+  });
+
+  it('handles huy command: immediately accepts cancellation, frees weekly quota, and restores approved annual balance', async () => {
+    const { container, adminActor, emp1, sentMessages } = await setupIntegration();
+    const { zaloInbox } = container.repositories;
+    const { zaloWorker } = container.integrations;
+
+    // 1. Submit WEEKLY 20/11 (auto-approved), then huy NV001 xnt 20/11 -> weekly quota freed!
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-huy-w1',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({ messageId: 'msg-huy-w1', text: 'xnt NV001 20/11' }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    await zaloWorker.drainAvailable();
+
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-huy-w1-cancel',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({ messageId: 'msg-huy-w1-cancel', text: 'huy NV001 xnt 20/11' }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    await zaloWorker.drainAvailable();
+
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-huy-w2',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({ messageId: 'msg-huy-w2', text: 'xnt NV001 21/11' }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 2. Submit ANNUAL 25/11 0,5 sáng, approve it, then cancel via huy -> annual balance restored!
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-huy-a1',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-huy-a1',
+        text: 'xnp NV001 25/11 0,5 sáng Lý do: Khám bệnh',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+
+    const annualReq = container.services.leaveRequests
+      .list({ employeeId: emp1.id, page: 1, limit: 20 })
+      .items.find((r) => r.leaveType === 'ANNUAL')!;
+    container.services.approvals.approve(annualReq.id, adminActor);
+    expect(container.services.balances.getSummary(emp1.id, 2026)!.remainingAnnualUnits).toBe(9);
+
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-huy-a1-cancel',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-huy-a1-cancel',
+        text: 'huy NV001 xnp 25/11',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+
+    // Weekly 21/11 should be APPROVED because 20/11 was cancelled
+    const allItems = container.services.leaveRequests.list({ employeeId: emp1.id, page: 1, limit: 20 }).items;
+    expect(allItems.find((r) => r.sourceMessageId === 'msg-huy-w1')?.status).toBe('REJECTED');
+    expect(allItems.find((r) => r.sourceMessageId === 'msg-huy-w2')?.status).toBe('APPROVED');
+    expect(allItems.find((r) => r.sourceMessageId === 'msg-huy-a1')?.status).toBe('REJECTED');
+
+    // Annual balance restored back to 10 units
+    expect(container.services.balances.getSummary(emp1.id, 2026)!.remainingAnnualUnits).toBe(10);
+
+    expect(sentMessages[1]!.text).toContain('[ĐÃ HỦY BUỔI NGHỈ]');
+    expect(sentMessages[1]!.text).toContain('Hủy đơn được chấp thuận ngay');
+    expect(sentMessages[4]!.text).toContain('Đã hoàn lại 0.5 ngày (1 buổi)');
+  });
+
+  it('handles intro command for unlinked newcomers with step-by-step registration and usage guide', async () => {
+    const { container, sentMessages } = await setupIntegration();
+    const { zaloInbox } = container.repositories;
+    const { zaloWorker } = container.integrations;
+
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-intro-newcomer',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-newcomer-999',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-intro-newcomer',
+        userId: 'zalo-newcomer-999',
+        text: 'intro',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0]!.text).toContain('BƯỚC 1');
+    expect(sentMessages[0]!.text).toContain('dk [Mã NV] [Họ và Tên]');
+    expect(sentMessages[0]!.text).toContain('BƯỚC 2');
+    expect(sentMessages[0]!.text).toContain('BƯỚC 3');
+    expect(sentMessages[0]!.text).toContain('BƯỚC 4');
   });
 });

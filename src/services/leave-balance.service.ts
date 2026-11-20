@@ -1,6 +1,6 @@
 import { inImmediateTransaction, type Db } from '../database/connection.js';
 import type { LeaveBalanceSummary, LeaveTransaction, LeaveTransactionType } from '../domain/entities.js';
-import { daysToUnits } from '../domain/leave.js';
+import { calculateAccruedAvailableUnits, daysToUnits } from '../domain/leave.js';
 import type { LeaveBalanceRepository } from '../repositories/leave-balance.repository.js';
 import type { EmployeeRepository } from '../repositories/employee.repository.js';
 import type { Clock } from '../shared/clock.js';
@@ -161,6 +161,12 @@ export class LeaveBalanceService {
 
   getSummary(employeeId: string, year: number): LeaveBalanceSummary | null {
     return this.balances.findSummary(employeeId, year);
+  }
+
+  getAvailableUnitsForMonth(employeeId: string, year: number, month: number): number | null {
+    const summary = this.balances.findSummary(employeeId, year);
+    if (!summary) return null;
+    return calculateAccruedAvailableUnits(summary, month);
   }
 
   listSummaries(employeeId: string): LeaveBalanceSummary[] {

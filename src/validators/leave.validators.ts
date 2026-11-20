@@ -35,13 +35,6 @@ export const leaveRequestCreateSchema = z
       if (end !== v.startDate) {
         ctx.addIssue({ code: 'custom', path: ['endDate'], message: 'Nghỉ tuần chỉ được đăng ký cho một ngày.' });
       }
-      if (v.session === 'FULL_DAY') {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['session'],
-          message: 'Nghỉ tuần tối đa 1 buổi/tuần, chỉ chọn Sáng hoặc Chiều.',
-        });
-      }
     }
   });
 export type LeaveRequestCreateInput = z.input<typeof leaveRequestCreateSchema>;

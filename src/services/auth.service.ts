@@ -11,7 +11,7 @@ import {
 import type { Clock } from '../shared/clock.js';
 import { ConflictError, ForbiddenError, UnauthorizedError, ValidationError } from '../shared/errors.js';
 import { newId, randomToken, sha256Hex } from '../shared/ids.js';
-import { loginSchema } from '../validators/auth.validators.js';
+import { changePasswordSchema, loginSchema } from '../validators/auth.validators.js';
 import { parseOrThrow } from '../validators/common.js';
 import { AUDIT_ACTIONS, SYSTEM_ACTOR, type ActorContext, type AuditService } from './audit.service.js';
 
@@ -212,6 +212,53 @@ export class AuthService {
       this.audit.record(ctx, AUDIT_ACTIONS.AUTH_LOGOUT, { type: 'admin_user', id: existing.adminId }, {
         sessionId,
       });
+    });
+  }
+
+  /**
+   * Changes the authenticated admin's password after verifying the current
+   * password with Argon2id, then invalidates all active sessions for this admin.
+   */
+  async changePassword(
+    adminId: string,
+    rawInput: unknown,
+    ctx: ActorContext,
+  ): Promise<void> {
+    const input = parseOrThrow(changePasswordSchema, rawInput);
+    const admin = this.admins.findById(adminId);
+    if (!admin) {
+      throw new UnauthorizedError();
+    }
+
+    const currentOk = await verifyPassword(admin.passwordHash, input.currentPassword);
+    if (!currentOk) {
+      throw new ValidationError(
+        'Mật khẩu hiện tại không đúng.',
+        undefined,
+        'INVALID_CURRENT_PASSWORD',
+      );
+    }
+
+    if (safeEqualStrings(input.currentPassword, input.newPassword)) {
+      throw new ValidationError(
+        'Mật khẩu mới không được trùng với mật khẩu hiện tại.',
+        undefined,
+        'SAME_PASSWORD',
+      );
+    }
+
+    const newHash = await hashPassword(input.newPassword);
+    const now = this.clock.now().toISOString();
+
+    inImmediateTransaction(this.db, () => {
+      this.admins.updatePassword(admin.id, newHash, now);
+      this.sessions.deleteForAdmin(admin.id);
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.ADMIN_PASSWORD_CHANGED,
+        { type: 'admin_user', id: admin.id },
+        { username: admin.username, sessionsInvalidated: true },
+      );
     });
   }
 }

@@ -5,6 +5,7 @@ interface EmployeeRow {
   id: string;
   employee_code: string;
   full_name: string;
+  department: string | null;
   phone: string | null;
   zalo_user_id: string | null;
   is_active: number;
@@ -17,6 +18,7 @@ function map(row: EmployeeRow): Employee {
     id: row.id,
     employeeCode: row.employee_code,
     fullName: row.full_name,
+    department: row.department,
     phone: row.phone,
     zaloUserId: row.zalo_user_id,
     isActive: row.is_active === 1,
@@ -38,8 +40,8 @@ export class EmployeeRepository {
   insert(e: Employee): void {
     this.db
       .prepare(
-        `INSERT INTO employees (id, employee_code, full_name, phone, zalo_user_id, is_active, created_at, updated_at)
-         VALUES (@id, @employeeCode, @fullName, @phone, @zaloUserId, @isActive, @createdAt, @updatedAt)`,
+        `INSERT INTO employees (id, employee_code, full_name, department, phone, zalo_user_id, is_active, created_at, updated_at)
+         VALUES (@id, @employeeCode, @fullName, @department, @phone, @zaloUserId, @isActive, @createdAt, @updatedAt)`,
       )
       .run({ ...e, isActive: e.isActive ? 1 : 0 });
   }
@@ -47,7 +49,7 @@ export class EmployeeRepository {
   update(e: Employee): void {
     this.db
       .prepare(
-        `UPDATE employees SET employee_code = @employeeCode, full_name = @fullName, phone = @phone,
+        `UPDATE employees SET employee_code = @employeeCode, full_name = @fullName, department = @department, phone = @phone,
            zalo_user_id = @zaloUserId, is_active = @isActive, updated_at = @updatedAt
          WHERE id = @id`,
       )
@@ -78,7 +80,7 @@ export class EmployeeRepository {
     const params: Record<string, unknown> = { limit: q.limit, offset: q.offset };
     if (q.search) {
       where.push(
-        `(employee_code LIKE @like ESCAPE '\\' OR full_name LIKE @like ESCAPE '\\' OR phone LIKE @like ESCAPE '\\' OR zalo_user_id LIKE @like ESCAPE '\\')`,
+        `(employee_code LIKE @like ESCAPE '\\' OR full_name LIKE @like ESCAPE '\\' OR department LIKE @like ESCAPE '\\' OR phone LIKE @like ESCAPE '\\' OR zalo_user_id LIKE @like ESCAPE '\\')`,
       );
       params.like = `%${q.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     }

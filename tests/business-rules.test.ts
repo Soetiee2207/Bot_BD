@@ -123,7 +123,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(first.outcome).toBe('WEEKLY_AUTO_APPROVED');
     expect(first.request.status).toBe('APPROVED');
 
-    // Second weekly leave in the same week (Saturday 2026-11-21 Afternoon): REJECTED
+    // Second half-day weekly leave in the same week (Saturday 2026-11-21 Afternoon): APPROVED (total 2 units = 1 day)
     const second = leaveRequests.create(
       {
         employeeCode: 'NV003',
@@ -133,9 +133,22 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       },
       ctx.adminActor,
     );
-    expect(second.outcome).toBe('WEEKLY_AUTO_REJECTED');
-    expect(second.request.status).toBe('REJECTED');
-    expect(second.request.rejectionReason).toContain('2026-W47');
+    expect(second.outcome).toBe('WEEKLY_AUTO_APPROVED');
+    expect(second.request.status).toBe('APPROVED');
+
+    // Third weekly leave in the same week (Sunday 2026-11-22 Morning): REJECTED (exceeds 1 day = 2 units)
+    const third = leaveRequests.create(
+      {
+        employeeCode: 'NV003',
+        leaveType: 'WEEKLY',
+        session: 'MORNING',
+        startDate: '2026-11-22',
+      },
+      ctx.adminActor,
+    );
+    expect(third.outcome).toBe('WEEKLY_AUTO_REJECTED');
+    expect(third.request.status).toBe('REJECTED');
+    expect(third.request.rejectionReason).toContain('2026-W47');
 
     // Next week (Monday 2026-11-23 -> 2026-W48): APPROVED again
     const nextWeek = leaveRequests.create(
@@ -174,7 +187,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
             {
               employeeCode: 'NV004',
               leaveType: 'WEEKLY',
-              session: 'MORNING',
+              session: 'FULL_DAY',
               startDate: '2026-11-20',
             },
             ctx!.adminActor,
@@ -185,7 +198,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
             {
               employeeCode: 'NV004',
               leaveType: 'WEEKLY',
-              session: 'AFTERNOON',
+              session: 'FULL_DAY',
               startDate: '2026-11-21',
             },
             ctx!.adminActor,
@@ -196,7 +209,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       const statuses = [r1.request.status, r2.request.status].sort();
       expect(statuses).toEqual(['APPROVED', 'REJECTED']);
 
-      // Furthermore, verify the DB partial unique index directly blocks a 2nd APPROVED row
+      // Furthermore, verify the DB trigger directly blocks exceeding 2 units/week
       const emp = ctx.container.services.employees.findByCode('NV004')!;
       expect(() =>
         ctx!.container.db
@@ -211,7 +224,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
                NULL, '2026-11-18T00:00:00Z', NULL, '2026-11-18T00:00:00Z', '2026-11-18T00:00:00Z')`,
           )
           .run(emp.id),
-      ).toThrow(/UNIQUE constraint failed/);
+      ).toThrow(/WEEKLY_LIMIT_EXCEEDED/);
     } finally {
       db2.close();
       ctx.cleanup();
@@ -576,7 +589,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     );
     balances.createYear(
       emp.id,
-      { year: 2027, annualLimitDays: 12, monthlyLimitDays: 1, openingBalanceDays: 5 },
+      { year: 2027, annualLimitDays: 15, monthlyLimitDays: 2, openingBalanceDays: 5 },
       ctx.adminActor,
     );
 
@@ -771,7 +784,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       {
         employeeCode: 'NV016',
         leaveType: 'WEEKLY',
-        session: 'MORNING',
+        session: 'FULL_DAY',
         startDate: '2026-11-16',
       },
       ctx.adminActor,
@@ -788,15 +801,65 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(pastMon.request.status).toBe('PENDING');
     expect(pastTue.request.status).toBe('PENDING');
 
-    // 2. HCNS approves Monday's weekly leave -> succeeds (1st weekly session in 2026-W47)
+    // 2. HCNS approves Monday's full-day weekly leave -> succeeds (uses 2/2 units in 2026-W47)
     const approvedMon = approvals.approve(pastMon.request.id, ctx.adminActor);
     expect(approvedMon.request.status).toBe('APPROVED');
 
     // 3. HCNS tries to approve Tuesday's weekly leave in the same week -> rejected with WEEKLY_LIMIT_EXCEEDED
     expect(() => approvals.approve(pastTue.request.id, ctx!.adminActor)).toThrow(
-      /Đã sử dụng đủ 1 buổi nghỉ tuần|nhân viên đã sử dụng đủ 1 buổi nghỉ tuần/i,
+      /đã sử dụng hết hạn mức nghỉ tuần/i,
     );
     // Request remains PENDING so HCNS can reject it with an explanation
     expect(leaveRequests.getById(pastTue.request.id).status).toBe('PENDING');
+  });
+
+  it('17. Tự động khởi tạo quỹ phép mặc định (15 ngày/năm, 2 ngày/tháng, cộng dồn tháng sau) và trường phòng ban', async () => {
+    ctx = await createTestContext({ clock: fixedClock('2026-02-05T02:00:00.000Z') });
+    const { employees, balances, leaveRequests, approvals } = ctx.container.services;
+
+    // Create employee without explicit leaveBalance -> auto-creates 15d/yr, 2d/mo, 15 opening
+    const emp = employees.create(
+      { employeeCode: 'NV017', fullName: 'Lê Thị Phép Mới', department: 'HCNS' },
+      ctx.adminActor,
+    );
+    expect(emp.department).toBe('HCNS');
+
+    const summary = balances.getSummary(emp.id, 2026)!;
+    expect(summary).not.toBeNull();
+    expect(summary.annualLimitUnits).toBe(30); // 15 days
+    expect(summary.monthlyLimitUnits).toBe(4); // 2 days/month
+    expect(summary.remainingAnnualUnits).toBe(30);
+
+    // Month 1 (Jan 2026): max 2 days (4 units). 3 days in Jan fails!
+    const jan3Days = leaveRequests.create(
+      {
+        employeeCode: 'NV017',
+        leaveType: 'ANNUAL',
+        session: 'FULL_DAY',
+        startDate: '2026-01-10',
+        endDate: '2026-01-12',
+        reason: 'Test vượt hạn mức tháng 1',
+      },
+      ctx.adminActor,
+    );
+    expect(() => approvals.approve(jan3Days.request.id, ctx!.adminActor)).toThrow(
+      /Số dư phép năm không đủ/,
+    );
+
+    // Month 2 (Feb 2026): 0 used in Jan -> carried over 2 days + Feb 2 days = 4 days available!
+    const feb4Days = leaveRequests.create(
+      {
+        employeeCode: 'NV017',
+        leaveType: 'ANNUAL',
+        session: 'FULL_DAY',
+        startDate: '2026-02-10',
+        endDate: '2026-02-13',
+        reason: 'Cộng dồn tháng 1 + tháng 2',
+      },
+      ctx.adminActor,
+    );
+    const approvedFeb = approvals.approve(feb4Days.request.id, ctx.adminActor);
+    expect(approvedFeb.request.status).toBe('APPROVED');
+    expect(balances.getSummary(emp.id, 2026)!.remainingAnnualUnits).toBe(22); // 15 - 4 = 11 days (22 units)
   });
 });

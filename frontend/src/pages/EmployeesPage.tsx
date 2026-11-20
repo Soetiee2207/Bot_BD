@@ -196,6 +196,7 @@ export function EmployeesPage() {
                 <TableRow className="hover:bg-transparent">
                   <TableHead>Mã nhân viên</TableHead>
                   <TableHead>Họ và tên</TableHead>
+                  <TableHead>Phòng ban</TableHead>
                   <TableHead>Zalo User ID</TableHead>
                   <TableHead>Trạng thái</TableHead>
                   <TableHead className="text-right">Thao tác</TableHead>
@@ -206,6 +207,7 @@ export function EmployeesPage() {
                   <TableRow key={emp.id}>
                     <TableCell className="font-medium">{emp.employeeCode}</TableCell>
                     <TableCell>{emp.fullName}</TableCell>
+                    <TableCell>{emp.department || '—'}</TableCell>
                     <TableCell className="font-mono text-xs text-muted-foreground">
                       {emp.zaloUserId || '—'}
                     </TableCell>

@@ -24,4 +24,17 @@ export function registerAuthRoutes(app: FastifyInstance, container: AppContainer
 
   app.post('/api/auth/logout', { preHandler: [requireAdmin] }, controller.logout);
   app.get('/api/auth/me', { preHandler: [requireAdmin] }, controller.me);
+  app.post(
+    '/api/auth/change-password',
+    {
+      preHandler: [requireAdmin],
+      config: {
+        rateLimit: {
+          max: Math.max(container.config.loginRateLimitMax, 10),
+          timeWindow: container.config.loginRateLimitWindowMs,
+        },
+      },
+    },
+    controller.changePassword,
+  );
 }

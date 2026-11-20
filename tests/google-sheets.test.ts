@@ -165,12 +165,11 @@ describe('Task 05.6.2 – Google Sheets Integration', () => {
 
     // Seed 1 employee, balance 2026, and 1 approved annual leave
     const emp = ctx.container.services.employees.create(
-      { employeeCode: 'NV501', fullName: 'Nguyễn Văn Đồng Bộ' },
-      SYSTEM_ACTOR,
-    );
-    ctx.container.services.balances.createYear(
-      emp.id,
-      { year: 2026, annualLimitDays: 12, monthlyLimitDays: 1, openingBalanceDays: 10 },
+      {
+        employeeCode: 'NV501',
+        fullName: 'Nguyễn Văn Đồng Bộ',
+        leaveBalance: { year: 2026, annualLimitDays: 12, monthlyLimitDays: 1, openingBalanceDays: 10 },
+      },
       SYSTEM_ACTOR,
     );
     const req = ctx.container.services.leaveRequests.create(

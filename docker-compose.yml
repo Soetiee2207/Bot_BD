@@ -1,0 +1,56 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bot-hrmb-backend
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      HOST: "0.0.0.0"
+      PORT: "3000"
+      COOKIE_SECURE: "false"
+      TRUST_PROXY: "true"
+      ZALO_MODE: polling
+      ZALO_BOT_TOKEN: ${ZALO_BOT_TOKEN}
+      ZALO_BOT_NAME: ${ZALO_BOT_NAME}
+      GOOGLE_SHEETS_ENABLED: "false"
+      DATABASE_PATH: /app/data/hrmb.db
+      WEEKLY_REPORT_STORAGE_DIR: /app/data/reports
+    volumes:
+      - ./data:/app/data
+    networks:
+      - hrmb-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: bot-hrmb-frontend
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - hrmb-network
+
+networks:
+  hrmb-network:
+    driver: bridge

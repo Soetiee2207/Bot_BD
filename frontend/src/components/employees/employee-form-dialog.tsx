@@ -41,6 +41,7 @@ export function EmployeeFormDialog({
 
   const [employeeCode, setEmployeeCode] = useState('');
   const [fullName, setFullName] = useState('');
+  const [department, setDepartment] = useState('');
   const [phone, setPhone] = useState('');
   const [zaloUserId, setZaloUserId] = useState('');
   const [isActive, setIsActive] = useState(true);
@@ -52,12 +53,14 @@ export function EmployeeFormDialog({
     if (employee) {
       setEmployeeCode(employee.employeeCode);
       setFullName(employee.fullName);
+      setDepartment(employee.department ?? '');
       setPhone(employee.phone ?? '');
       setZaloUserId(employee.zaloUserId ?? '');
       setIsActive(employee.isActive);
     } else {
       setEmployeeCode('');
       setFullName('');
+      setDepartment('');
       setPhone('');
       setZaloUserId('');
       setIsActive(true);
@@ -68,6 +71,7 @@ export function EmployeeFormDialog({
   const validate = (): string | null => {
     const code = employeeCode.trim();
     const name = fullName.trim();
+    const dept = department.trim();
     const phoneVal = phone.trim();
     const zaloVal = zaloUserId.trim();
 
@@ -85,6 +89,9 @@ export function EmployeeFormDialog({
     }
     if (name.length > 150) {
       return 'Họ và tên tối đa 150 ký tự.';
+    }
+    if (dept.length > 100) {
+      return 'Phòng ban tối đa 100 ký tự.';
     }
     if (phoneVal && !PHONE_REGEX.test(phoneVal)) {
       return 'Số điện thoại không hợp lệ.';
@@ -105,6 +112,7 @@ export function EmployeeFormDialog({
 
     const code = employeeCode.trim();
     const name = fullName.trim();
+    const dept = department.trim();
     const phoneVal = phone.trim();
     const zaloVal = zaloUserId.trim();
 
@@ -117,6 +125,7 @@ export function EmployeeFormDialog({
         saved = await employeeService.update(employee.id, {
           employeeCode: code,
           fullName: name,
+          department: dept ? dept : null,
           phone: phoneVal ? phoneVal : null,
           zaloUserId: zaloVal ? zaloVal : null,
           isActive,
@@ -126,6 +135,7 @@ export function EmployeeFormDialog({
         saved = await employeeService.create({
           employeeCode: code,
           fullName: name,
+          department: dept ? dept : null,
           phone: phoneVal ? phoneVal : null,
           zaloUserId: zaloVal ? zaloVal : null,
         });
@@ -185,6 +195,19 @@ export function EmployeeFormDialog({
               placeholder="Nguyễn Văn A"
               disabled={submitting}
               required
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="department" className="block text-xs font-medium text-foreground">
+              Phòng ban
+            </label>
+            <Input
+              id="department"
+              value={department}
+              onChange={(e) => setDepartment(e.target.value)}
+              placeholder="Ví dụ: HCNS"
+              disabled={submitting}
             />
           </div>
 

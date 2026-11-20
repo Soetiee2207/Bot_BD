@@ -65,12 +65,11 @@ describe('Task 05.8 – Automated Weekly Excel Report', () => {
     ctx = await createTestContext({ clock });
 
     const emp = ctx.container.services.employees.create(
-      { employeeCode: 'NV901', fullName: 'Nguyễn Thị Báo Cáo' },
-      ctx.adminActor,
-    );
-    ctx.container.services.balances.createYear(
-      emp.id,
-      { year: 2026, annualLimitDays: 12, monthlyLimitDays: 1, openingBalanceDays: 10 },
+      {
+        employeeCode: 'NV901',
+        fullName: 'Nguyễn Thị Báo Cáo',
+        leaveBalance: { year: 2026, annualLimitDays: 12, monthlyLimitDays: 1, openingBalanceDays: 10 },
+      },
       ctx.adminActor,
     );
 

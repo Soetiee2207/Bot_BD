@@ -116,10 +116,18 @@ export function createContainer(
   const auth = new AuthService(db, adminsRepo, sessionsRepo, audit, clock, config.sessionTtlMs);
   const balances = new LeaveBalanceService(db, balancesRepo, employeesRepo, audit, clock);
   const employees = new EmployeeService(db, employeesRepo, balances, audit, clock);
-  const leaveRequests = new LeaveRequestService(db, leaveRequestsRepo, employees, audit, clock, {
-    maxRangeDays: config.maxLeaveRangeDays,
-    businessTimezone: config.businessTimezone,
-  });
+  const leaveRequests = new LeaveRequestService(
+    db,
+    leaveRequestsRepo,
+    employees,
+    audit,
+    clock,
+    {
+      maxRangeDays: config.maxLeaveRangeDays,
+      businessTimezone: config.businessTimezone,
+    },
+    balances,
+  );
   const approvals = new LeaveApprovalService(
     db,
     leaveRequestsRepo,
@@ -145,6 +153,7 @@ export function createContainer(
     zaloGroups,
     employees,
     leaveRequests,
+    balances,
     inbox: zaloInboxRepo,
     clock,
     businessTimezone: config.businessTimezone,

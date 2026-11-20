@@ -1,0 +1,48 @@
+# Git & Docker
+.git
+.gitignore
+.dockerignore
+docker-compose*.yml
+Dockerfile*
+
+# Dependencies & Build outputs
+node_modules
+frontend/node_modules
+dist
+frontend/dist
+coverage
+*.tsbuildinfo
+npm-debug.log*
+
+# Environment & Secrets (keep .env.example for reference)
+.env
+.env.*
+!.env.example
+!frontend/.env.example
+*.pem
+*.key
+credentials*.json
+service-account*.json
+
+# Runtime Data & Logs
+data
+logs
+*.log
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Non-runtime directories
+tests
+scripts
+docs
+
+# IDE & OS
+.vscode
+.idea
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
