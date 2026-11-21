@@ -1,5 +1,10 @@
 services:
   backend:
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     build:
       context: .
       dockerfile: Dockerfile
@@ -38,6 +43,11 @@ services:
       start_period: 15s
 
   frontend:
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     build:
       context: ./frontend
       dockerfile: Dockerfile
