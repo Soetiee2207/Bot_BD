@@ -6,8 +6,10 @@ import {
   Pencil,
   Plus,
   Search,
+  Trash2,
   Users,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -31,6 +33,8 @@ import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { EmployeeDetailDialog } from '@/components/employees/employee-detail-dialog';
 import { EmployeeFormDialog } from '@/components/employees/employee-form-dialog';
+import { useAuth } from '@/hooks/use-auth';
+import { adminUserService } from '@/services/admin-user.service';
 import { normalizeApiError } from '@/services/api.client';
 import { employeeService } from '@/services/employee.service';
 import type { Employee, EmployeeListParams } from '@/types/employee.types';
@@ -38,12 +42,19 @@ import type { Employee, EmployeeListParams } from '@/types/employee.types';
 const PAGE_LIMIT = 20;
 
 export function EmployeesPage() {
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [departments, setDepartments] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState<string>('all');
+  const [positions, setPositions] = useState<string[]>([]);
+  const [positionFilter, setPositionFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'true' | 'false'>('all');
 
   const [loading, setLoading] = useState(true);
@@ -64,6 +75,31 @@ export function EmployeesPage() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    void adminUserService
+      .listDepartments()
+      .then(setDepartments)
+      .catch(() => {});
+  }, [isSuperAdmin]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const deptParam =
+      isSuperAdmin && departmentFilter !== 'all' ? departmentFilter : undefined;
+    void adminUserService
+      .listPositions(deptParam)
+      .then((list) => {
+        if (!cancelled) setPositions(list);
+      })
+      .catch(() => {
+        if (!cancelled) setPositions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSuperAdmin, departmentFilter]);
+
   const fetchEmployees = useCallback(async () => {
     setLoading(true);
     setErrorMessage(null);
@@ -74,6 +110,12 @@ export function EmployeesPage() {
       };
       if (debouncedSearch) {
         params.search = debouncedSearch;
+      }
+      if (isSuperAdmin && departmentFilter !== 'all') {
+        params.department = departmentFilter;
+      }
+      if (positionFilter !== 'all') {
+        params.position = positionFilter;
       }
       if (statusFilter !== 'all') {
         params.isActive = statusFilter;
@@ -87,7 +129,7 @@ export function EmployeesPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, debouncedSearch, statusFilter]);
+  }, [page, debouncedSearch, isSuperAdmin, departmentFilter, positionFilter, statusFilter]);
 
   useEffect(() => {
     void fetchEmployees();
@@ -106,6 +148,34 @@ export function EmployeesPage() {
   const handleOpenDetail = (employeeId: string) => {
     setDetailEmployeeId(employeeId);
     setDetailOpen(true);
+  };
+
+  const handleToggleCanRegisterZalo = async (emp: Employee) => {
+    const nextVal = !emp.canRegisterZalo;
+    try {
+      const updated = await employeeService.update(emp.id, { canRegisterZalo: nextVal });
+      setEmployees((prev) => prev.map((item) => (item.id === emp.id ? { ...item, ...updated } : item)));
+      toast.success(
+        nextVal
+          ? `Đã cấp quyền dk cho ${emp.fullName}.`
+          : `Đã gỡ quyền dk của ${emp.fullName}.`,
+      );
+    } catch (error) {
+      toast.error(normalizeApiError(error).message);
+    }
+  };
+
+  const handleDeleteEmployee = async (emp: Employee) => {
+    if (!window.confirm(`Xác nhận xóa nhân viên "${emp.employeeCode} - ${emp.fullName}"?`)) {
+      return;
+    }
+    try {
+      await employeeService.delete(emp.id);
+      toast.success(`Đã xóa nhân viên ${emp.employeeCode} - ${emp.fullName}.`);
+      await fetchEmployees();
+    } catch (error) {
+      toast.error(normalizeApiError(error).message);
+    }
   };
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
@@ -127,6 +197,55 @@ export function EmployeesPage() {
               aria-label="Tìm kiếm nhân viên"
             />
           </div>
+
+          {isSuperAdmin && departments.length > 1 ? (
+            <Select
+              value={departmentFilter}
+              onValueChange={(val) => {
+                setDepartmentFilter(val);
+                setPositionFilter('all');
+                setPage(1);
+              }}
+            >
+              <SelectTrigger className="w-full sm:w-44" aria-label="Lọc theo phòng ban">
+                <SelectValue placeholder="Phòng ban" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Tất cả phòng ban</SelectItem>
+                {departments.map((d) => (
+                  <SelectItem key={d} value={d}>
+                    {d}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            (user?.department || departments[0]) && (
+              <Badge variant="secondary" className="h-9 px-3 text-xs">
+                Phòng ban: {user?.department ?? departments[0]}
+              </Badge>
+            )
+          )}
+
+          <Select
+            value={positionFilter}
+            onValueChange={(val) => {
+              setPositionFilter(val);
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="w-full sm:w-48" aria-label="Lọc theo chức vụ">
+              <SelectValue placeholder="Chức vụ" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tất cả chức vụ</SelectItem>
+              {positions.map((pos) => (
+                <SelectItem key={pos} value={pos}>
+                  {pos}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
           <Select
             value={statusFilter}
@@ -176,13 +295,13 @@ export function EmployeesPage() {
               className="border-0 py-12"
               icon={<Users className="h-5 w-5" />}
               title={
-                debouncedSearch || statusFilter !== 'all'
+                debouncedSearch || positionFilter !== 'all' || statusFilter !== 'all'
                   ? 'Không tìm thấy nhân viên phù hợp'
                   : 'Chưa có nhân viên nào'
               }
               description={
-                debouncedSearch || statusFilter !== 'all'
-                  ? 'Thử thay đổi từ khóa tìm kiếm hoặc bộ lọc trạng thái.'
+                debouncedSearch || positionFilter !== 'all' || statusFilter !== 'all'
+                  ? 'Thử thay đổi từ khóa tìm kiếm hoặc bộ lọc chức vụ, trạng thái.'
                   : 'Nhấn "Thêm nhân viên" để tạo hồ sơ nhân viên đầu tiên.'
               }
             />
@@ -196,7 +315,10 @@ export function EmployeesPage() {
                 <TableRow className="hover:bg-transparent">
                   <TableHead>Mã nhân viên</TableHead>
                   <TableHead>Họ và tên</TableHead>
-                  <TableHead>Phòng ban</TableHead>
+                  <TableHead>Tổ</TableHead>
+                  <TableHead>Chức vụ</TableHead>
+                  <TableHead>dk</TableHead>
+                  <TableHead>Giờ nghỉ bù</TableHead>
                   <TableHead>Zalo User ID</TableHead>
                   <TableHead>Trạng thái</TableHead>
                   <TableHead className="text-right">Thao tác</TableHead>
@@ -207,7 +329,29 @@ export function EmployeesPage() {
                   <TableRow key={emp.id}>
                     <TableCell className="font-medium">{emp.employeeCode}</TableCell>
                     <TableCell>{emp.fullName}</TableCell>
-                    <TableCell>{emp.department || '—'}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{emp.teamName || '—'}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{emp.position || '—'}</TableCell>
+                    <TableCell>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={emp.canRegisterZalo}
+                          onChange={() => void handleToggleCanRegisterZalo(emp)}
+                          aria-label={`Cho phép định danh ${emp.fullName}`}
+                        />
+                        <span className={emp.canRegisterZalo ? 'font-medium text-primary' : 'text-muted-foreground'}>
+                          {emp.canRegisterZalo ? 'dk' : 'Không'}
+                        </span>
+                      </label>
+                    </TableCell>
+                    <TableCell className="text-xs font-medium">
+                      {emp.compHoursAvailable ?? 0}h
+                      {(emp.compHoursPending ?? 0) > 0 && (
+                        <span className="ml-1 text-[11px] text-muted-foreground">
+                          (chờ {emp.compHoursPending}h)
+                        </span>
+                      )}
+                    </TableCell>
                     <TableCell className="font-mono text-xs text-muted-foreground">
                       {emp.zaloUserId || '—'}
                     </TableCell>
@@ -235,6 +379,16 @@ export function EmployeesPage() {
                         >
                           <Pencil className="h-3.5 w-3.5" />
                           Sửa
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          onClick={() => void handleDeleteEmployee(emp)}
+                          aria-label={`Xóa ${emp.fullName}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Xóa
                         </Button>
                       </div>
                     </TableCell>

@@ -13,6 +13,8 @@ import { parseOrThrow } from '../validators/common.js';
 import { leaveRejectSchema } from '../validators/leave.validators.js';
 import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.service.js';
 import type { LeaveBalanceService } from './leave-balance.service.js';
+import type { OvertimeService } from './overtime.service.js';
+import type { WorkScheduleService } from './work-schedule.service.js';
 
 export interface ApprovalResult {
   request: LeaveRequest;
@@ -20,7 +22,7 @@ export interface ApprovalResult {
 }
 
 /**
- * Approval and rejection of PENDING leave requests by the HCNS manager.
+ * Approval and rejection of PENDING leave requests by authorized managers.
  *
  * Atomicity guarantee: status transition, annual-leave ledger deduction and
  * audit log all happen inside one `BEGIN IMMEDIATE` transaction. If any step
@@ -36,12 +38,14 @@ export class LeaveApprovalService {
     private readonly audit: AuditService,
     private readonly clock: Clock,
     private readonly employees?: EmployeeRepository,
+    private readonly workSchedules?: Pick<WorkScheduleService, 'scheduleLeaveSync'>,
+    private readonly overtime?: OvertimeService,
   ) {}
 
   approve(requestId: string, ctx: ActorContext): ApprovalResult {
     const adminId = this.requireAdmin(ctx);
 
-    return inImmediateTransaction(this.db, () => {
+    const result = inImmediateTransaction(this.db, () => {
       const current = this.requests.findById(requestId);
       if (!current) {
         throw new NotFoundError('Không tìm thấy đơn nghỉ.', 'LEAVE_REQUEST_NOT_FOUND');
@@ -146,6 +150,10 @@ export class LeaveApprovalService {
         }
       }
 
+      if (current.leaveType === 'COMPENSATORY' && this.overtime) {
+        this.overtime.deductOnLeaveApproval(current, ctx);
+      }
+
       const approved = this.requests.findById(current.id)!;
       this.audit.record(
         ctx,
@@ -169,6 +177,9 @@ export class LeaveApprovalService {
 
       return { request: approved, transactions };
     });
+
+    this.workSchedules?.scheduleLeaveSync(result.request);
+    return result;
   }
 
   reject(requestId: string, rawInput: unknown, ctx: ActorContext): LeaveRequest {
@@ -224,7 +235,7 @@ export class LeaveApprovalService {
 
   private requireAdmin(ctx: ActorContext): string {
     if (ctx.actorType !== 'ADMIN' || !ctx.adminId) {
-      throw new ForbiddenError('Chỉ tài khoản quản lý HCNS mới được duyệt đơn.');
+      throw new ForbiddenError('Chỉ tài khoản quản lý Bảo Dưỡng mới được duyệt đơn.');
     }
     return ctx.adminId;
   }

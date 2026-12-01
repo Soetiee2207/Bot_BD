@@ -60,3 +60,11 @@ export function PublicOnlyRoute() {
 
   return <Outlet />;
 }
+
+export function SuperAdminRoute() {
+  const { user } = useAuth();
+  if (!user || user.role !== 'SUPER_ADMIN') {
+    return <Navigate to="/" replace />;
+  }
+  return <Outlet />;
+}

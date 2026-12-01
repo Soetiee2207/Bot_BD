@@ -1,6 +1,9 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppContainer } from '../container.js';
+import { sameDepartment } from '../domain/department.js';
+import { assertDepartmentAccess, getDepartmentScope } from '../security/http-auth.js';
+import { ForbiddenError } from '../shared/errors.js';
 import { idParamSchema, parseOrThrow, yearSchema } from '../validators/common.js';
 import {
   presentBalanceSummary,
@@ -17,9 +20,18 @@ export class EmployeeController {
   constructor(private readonly container: AppContainer) {}
 
   list = async (request: FastifyRequest, reply: FastifyReply) => {
-    const { items, total, page, limit } = this.container.services.employees.search(request.query);
+    const scope = getDepartmentScope(request);
+    const rawQuery =
+      scope && typeof request.query === 'object' && request.query !== null
+        ? { ...(request.query as Record<string, unknown>), department: scope }
+        : scope
+          ? { department: scope }
+          : request.query;
+
+    const { items, total, page, limit } = this.container.services.employees.search(rawQuery);
+    const compMap = this.container.services.overtime.getBalancesMap(items.map((e) => e.id));
     const enriched = items.map((e) =>
-      presentEmployee(e, this.container.services.balances.listSummaries(e.id)),
+      presentEmployee(e, this.container.services.balances.listSummaries(e.id), undefined, compMap.get(e.id)),
     );
     return reply.code(200).send({
       data: enriched,
@@ -30,15 +42,32 @@ export class EmployeeController {
   detail = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
     const employee = this.container.services.employees.getById(id);
+    assertDepartmentAccess(request, employee.department);
     const balances = this.container.services.balances.listSummaries(id);
     const transactions = this.container.services.balances.listTransactions(id);
+    const compHours = this.container.services.overtime.getBalance(id);
+    const zaloLinks = this.container.services.employees.listZaloLinksByEmployee(id);
     return reply.code(200).send({
-      data: presentEmployee(employee, balances, transactions),
+      data: presentEmployee(employee, balances, transactions, compHours, zaloLinks),
     });
   };
 
   create = async (request: FastifyRequest, reply: FastifyReply) => {
-    const employee = this.container.services.employees.create(request.body, request.actor!);
+    const scope = getDepartmentScope(request);
+    let body = request.body;
+    if (scope) {
+      const obj =
+        typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+      const requestedDept = typeof obj.department === 'string' ? obj.department.trim() : undefined;
+      if (requestedDept && !sameDepartment(requestedDept, scope)) {
+        throw new ForbiddenError(
+          'Trưởng phòng chỉ được phép tạo nhân viên thuộc phòng ban của mình.',
+          'DEPARTMENT_FORBIDDEN',
+        );
+      }
+      body = { ...obj, department: scope };
+    }
+    const employee = this.container.services.employees.create(body, request.actor!);
     const balances = this.container.services.balances.listSummaries(employee.id);
     const transactions = this.container.services.balances.listTransactions(employee.id);
     return reply.code(201).send({
@@ -48,6 +77,23 @@ export class EmployeeController {
 
   update = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
+    const existing = this.container.services.employees.getById(id);
+    assertDepartmentAccess(request, existing.department);
+
+    const scope = getDepartmentScope(request);
+    if (scope && typeof request.body === 'object' && request.body !== null) {
+      const obj = request.body as Record<string, unknown>;
+      if (obj.department !== undefined) {
+        const nextDept = typeof obj.department === 'string' ? obj.department : null;
+        if (!sameDepartment(nextDept, scope)) {
+          throw new ForbiddenError(
+            'Trưởng phòng không được phép chuyển nhân viên sang phòng ban khác.',
+            'DEPARTMENT_FORBIDDEN',
+          );
+        }
+      }
+    }
+
     const employee = this.container.services.employees.update(id, request.body, request.actor!);
     const balances = this.container.services.balances.listSummaries(id);
     return reply.code(200).send({
@@ -55,8 +101,18 @@ export class EmployeeController {
     });
   };
 
+  remove = async (request: FastifyRequest, reply: FastifyReply) => {
+    const { id } = parseOrThrow(idParamSchema, request.params);
+    const existing = this.container.services.employees.getById(id);
+    assertDepartmentAccess(request, existing.department);
+    this.container.services.employees.delete(id, request.actor!);
+    return reply.code(200).send({ ok: true });
+  };
+
   createBalanceYear = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
+    const existing = this.container.services.employees.getById(id);
+    assertDepartmentAccess(request, existing.department);
     const summary = this.container.services.balances.createYear(id, request.body, request.actor!);
     return reply.code(201).send({
       data: presentBalanceSummary(summary),
@@ -65,6 +121,8 @@ export class EmployeeController {
 
   updateBalanceLimits = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id, year } = parseOrThrow(empYearParamSchema, request.params);
+    const existing = this.container.services.employees.getById(id);
+    assertDepartmentAccess(request, existing.department);
     const summary = this.container.services.balances.updateLimits(
       id,
       year,
@@ -78,6 +136,8 @@ export class EmployeeController {
 
   postBalanceTransaction = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id, year } = parseOrThrow(empYearParamSchema, request.params);
+    const existing = this.container.services.employees.getById(id);
+    assertDepartmentAccess(request, existing.department);
     const { transaction, summary } = this.container.services.balances.postManualTransaction(
       id,
       year,

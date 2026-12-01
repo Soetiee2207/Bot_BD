@@ -1,26 +1,59 @@
 import { isoWeekKey, todayIn, yearOf } from '../../domain/calendar.js';
-import type { LeaveRequest, ZaloInboxEvent } from '../../domain/entities.js';
-import { WEEKLY_MAX_UNITS_PER_WEEK, durationUnits } from '../../domain/leave.js';
+import { sameDepartment } from '../../domain/department.js';
+import {
+  WORK_REPORT_TEAM_LABELS,
+  type Employee,
+  type LeaveRequest,
+  type ZaloBot,
+  type ZaloGroup,
+  type ZaloInboxEvent,
+} from '../../domain/entities.js';
+import {
+  LEAVE_SESSION_LABELS,
+  LEAVE_TYPE_LABELS,
+  WEEKLY_MAX_UNITS_PER_WEEK,
+  durationUnits,
+  formatCompHoursNumber,
+  unitsToDays,
+} from '../../domain/leave.js';
 import type { ZaloInboxRepository } from '../../repositories/zalo-inbox.repository.js';
 import type { EmployeeService } from '../../services/employee.service.js';
 import type { LeaveBalanceService } from '../../services/leave-balance.service.js';
 import type { CreateOutcome, LeaveRequestService } from '../../services/leave-request.service.js';
+import type { OvertimeService } from '../../services/overtime.service.js';
+import { inferTeamKeyFromText, type WorkReportService } from '../../services/work-report.service.js';
 import type { ZaloGroupService } from '../../services/zalo-group.service.js';
 import type { Clock } from '../../shared/clock.js';
 import { AppError } from '../../shared/errors.js';
+import type { ZaloBotManager } from './zalo.bot-manager.js';
 import {
   formatLeaveCreatedReply,
   formatZaloAmendReply,
   formatZaloAnnualExhaustedReject,
+  formatZaloBatchReply,
   formatZaloCancelReply,
+  formatZaloDepartmentMismatchReply,
   formatZaloErrorReply,
+  formatZaloGroupRegisteredReply,
   formatZaloHelpReply,
   formatZaloIntroReply,
   formatZaloLookupReply,
   formatZaloRegistrationReply,
+  formatZaloUnlinkedUserReply,
+  type BotFormatterContext,
   type LeaveReplyContext,
 } from './zalo.formatter.js';
-import { parseZaloLeaveCommand } from './zalo.parser.js';
+import {
+  parseZaloLeaveCommand,
+  parseZaloMultiLineMessage,
+  type ParsedZaloAmendCommand,
+  type ParsedZaloCancelCommand,
+  type ParsedZaloLeaveCommand,
+  type ParsedZaloLookupCommand,
+  type ParsedZaloRegisterCommand,
+  type ZaloParseResult,
+} from './zalo.parser.js';
+import type { BotTemplateRenderer } from './zalo.templates.js';
 import type { ZaloClientPort, ZaloWebhookEvent } from './zalo.types.js';
 
 export interface ZaloEventRouterDeps {
@@ -29,10 +62,15 @@ export interface ZaloEventRouterDeps {
   employees: EmployeeService;
   leaveRequests: LeaveRequestService;
   balances?: LeaveBalanceService;
+  overtime?: OvertimeService;
+  workReports?: WorkReportService;
   inbox?: Pick<ZaloInboxRepository, 'markReplySent'>;
   clock: Clock;
   businessTimezone: string;
   botNames: string[];
+  autoRegisterGroups?: boolean;
+  botManager?: ZaloBotManager;
+  templateRenderer?: BotTemplateRenderer;
 }
 
 export interface ZaloRouteOutcome {
@@ -42,6 +80,7 @@ export interface ZaloRouteOutcome {
     | 'IGNORED_PRIVATE_CHAT'
     | 'IGNORED_UNAUTHORIZED_GROUP'
     | 'IGNORED_NOT_A_COMMAND'
+    | 'REPLIED_GROUP_REGISTERED'
     | 'REPLIED_SYNTAX_ERROR'
     | 'REPLIED_HELP'
     | 'REPLIED_INTRO'
@@ -56,21 +95,63 @@ export interface ZaloRouteOutcome {
     | 'DUPLICATE_LEAVE_REQUEST'
     | 'LEAVE_CREATED'
     | 'LEAVE_AMENDED'
-    | 'LEAVE_CANCELLED';
+    | 'LEAVE_CANCELLED'
+    | 'OVERTIME_RECORDED'
+    | 'WORK_REPORT_SAVED'
+    | 'DAILY_PLAN_SAVED';
   leaveRequestId?: string;
 }
 
 export class ZaloEventRouter {
   constructor(private readonly deps: ZaloEventRouterDeps) {}
 
+  setBotManager(botManager: ZaloBotManager): void {
+    this.deps.botManager = botManager;
+  }
+
   private async sendReplyAndTrack(
+    client: ZaloClientPort,
     inboxEvent: ZaloInboxEvent,
     chatId: string,
     text: string,
   ): Promise<void> {
     if (inboxEvent.replySent) return;
-    await this.deps.zaloClient.sendMessage({ chat_id: chatId, text });
+    await client.sendMessage({ chat_id: chatId, text });
     this.deps.inbox?.markReplySent(inboxEvent.id, this.deps.clock.now().toISOString());
+  }
+
+  private resolveBotContext(inboxEvent: ZaloInboxEvent): {
+    bot: ZaloBot | null;
+    client: ZaloClientPort;
+    botNames: string[];
+    autoRegisterGroups: boolean;
+    botCtx?: BotFormatterContext;
+  } {
+    const manager = this.deps.botManager;
+    const renderer = this.deps.templateRenderer;
+
+    let bot: ZaloBot | null = null;
+    if (manager) {
+      bot = inboxEvent.botId
+        ? manager.getBot(inboxEvent.botId)
+        : manager.getDefaultBot();
+    }
+
+    const client =
+      bot && manager
+        ? manager.getClient(bot.id)
+        : this.deps.zaloClient;
+    const botNames = bot
+      ? bot.botName
+        ? [bot.botName]
+        : []
+      : this.deps.botNames;
+    const autoRegisterGroups = bot
+      ? bot.autoRegisterGroups
+      : Boolean(this.deps.autoRegisterGroups);
+    const botCtx = bot && renderer ? { bot, renderer } : undefined;
+
+    return { bot, client, botNames, autoRegisterGroups, botCtx };
   }
 
   private inferOutcomeFromExisting(request: LeaveRequest): CreateOutcome {
@@ -103,71 +184,401 @@ export class ZaloEventRouter {
       return { action: 'IGNORED_PRIVATE_CHAT' };
     }
 
-    const group = this.deps.zaloGroups.findActiveByZaloGroupId(message.chat.id);
+    const { bot, client, botNames, autoRegisterGroups, botCtx } =
+      this.resolveBotContext(inboxEvent);
+
+    let group = this.deps.zaloGroups.findActiveByZaloGroupId(message.chat.id);
+    let newlyRegisteredGroup = false;
+    if (!group && autoRegisterGroups) {
+      const ensured = this.deps.zaloGroups.ensureAutoRegistered(
+        message.chat.id,
+        {
+          actorType: 'BOT',
+          adminId: null,
+          ipAddress: null,
+        },
+        bot?.id ?? null,
+      );
+      if (ensured) {
+        group = ensured.group;
+        newlyRegisteredGroup = ensured.created;
+      }
+    }
     if (!group) {
       return { action: 'IGNORED_UNAUTHORIZED_GROUP' };
     }
+    if (bot && group.botId && group.botId !== bot.id) {
+      return { action: 'IGNORED_UNAUTHORIZED_GROUP' };
+    }
 
-    const parsed = parseZaloLeaveCommand(message.text ?? '', {
-      botNames: this.deps.botNames,
+    const multi = parseZaloMultiLineMessage(message.text ?? '', {
+      botNames,
       businessTimezone: this.deps.businessTimezone,
       now: this.deps.clock.now(),
     });
 
-    if (parsed.kind === 'NOT_A_COMMAND') {
+    if (multi.kind === 'NOT_A_COMMAND') {
+      if (newlyRegisteredGroup) {
+        await this.sendReplyAndTrack(
+          client,
+          inboxEvent,
+          message.chat.id,
+          formatZaloGroupRegisteredReply(botCtx),
+        );
+        return { action: 'REPLIED_GROUP_REGISTERED' };
+      }
       return { action: 'IGNORED_NOT_A_COMMAND' };
     }
 
+    if (multi.kind === 'BATCH') {
+      return this.handleBatchCommands({
+        items: multi.items,
+        inboxEvent,
+        zaloUserId: message.from.id,
+        chatId: message.chat.id,
+        messageId: message.message_id,
+        group,
+        bot,
+        client,
+        botCtx,
+      });
+    }
+
+    const parsed = multi.result;
+
     if (parsed.kind === 'INVALID_SYNTAX') {
       await this.sendReplyAndTrack(
+        client,
         inboxEvent,
         message.chat.id,
-        formatZaloErrorReply(parsed.message, true),
+        formatZaloErrorReply(parsed.message, true, botCtx),
       );
       return { action: 'REPLIED_SYNTAX_ERROR' };
     }
 
     if (parsed.kind === 'HELP') {
-      await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloHelpReply());
+      await this.sendReplyAndTrack(client, inboxEvent, message.chat.id, formatZaloHelpReply(botCtx));
       return { action: 'REPLIED_HELP' };
     }
 
     if (parsed.kind === 'INTRO') {
-      await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloIntroReply());
+      await this.sendReplyAndTrack(client, inboxEvent, message.chat.id, formatZaloIntroReply(botCtx));
       return { action: 'REPLIED_INTRO' };
     }
 
     if (parsed.kind === 'LOOKUP') {
-      const targetEmp = parsed.employeeCode
-        ? this.deps.employees.findByCode(parsed.employeeCode)
-        : this.deps.employees.findByZaloUserId(message.from.id);
+      return this.handleLookupCommand({
+        parsed,
+        senderZaloUserId: message.from.id,
+        chatId: message.chat.id,
+        inboxEvent,
+        bot,
+        client,
+        botCtx,
+      });
+    }
 
-      if (!targetEmp) {
-        const msg = parsed.employeeCode
-          ? `Không tìm thấy nhân viên có mã ${parsed.employeeCode}.`
-          : 'Tài khoản Zalo chưa được liên kết. Vui lòng nhập "tracuu [Mã NV]" hoặc nhắn "dk [Mã NV] [Họ và Tên]".';
-        await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloErrorReply(msg));
-        return { action: 'REPLIED_LOOKUP_ERROR' };
+    if (parsed.kind === 'REGISTER') {
+      return this.handleRegisterCommand({
+        parsed,
+        senderZaloUserId: message.from.id,
+        chatId: message.chat.id,
+        inboxEvent,
+        bot,
+        client,
+        botCtx,
+      });
+    }
+
+    const senderCheck = await this.resolveAuthorizedSender({
+      zaloUserId: message.from.id,
+      chatId: message.chat.id,
+      inboxEvent,
+      bot,
+      client,
+      botCtx,
+    });
+    if ('outcome' in senderCheck) {
+      return senderCheck.outcome;
+    }
+    const senderEmployee = senderCheck.senderEmployee;
+
+    if (parsed.kind === 'OVERTIME') {
+      if (group.groupType === 'WORK_REPORT') {
+        await this.sendReplyAndTrack(
+          client,
+          inboxEvent,
+          message.chat.id,
+          formatZaloErrorReply(
+            'Nhóm Làm Việc chỉ nhận báo cáo/kế hoạch công việc (baocaongay, baocaongaybs, kehoachngay). Vui lòng nhắn lệnh tăng ca tại Nhóm Lịch Nghỉ.',
+            false,
+            botCtx,
+          ),
+        );
+        return { action: 'REPLIED_BUSINESS_ERROR' };
       }
+      return this.handleOvertimeCommand({
+        parsed,
+        senderEmployee,
+        inboxEvent,
+        chatId: message.chat.id,
+        messageId: message.message_id,
+        client,
+        botCtx,
+      });
+    }
 
-      const today = todayIn(this.deps.businessTimezone, this.deps.clock.now());
-      const year = yearOf(today);
-      const month = Number(today.slice(5, 7));
-      const weekKey = isoWeekKey(today);
-      const weeklyUsedUnits = this.deps.leaveRequests.getWeeklyUsedUnits(targetEmp.id, weekKey);
-      const annualSummary = this.deps.balances?.getSummary(targetEmp.id, year) ?? null;
-      const availableThroughMonthUnits =
-        this.deps.balances?.getAvailableUnitsForMonth(targetEmp.id, year, month) ?? null;
-      const pendingAnnualUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(
-        targetEmp.id,
-        year,
-      );
-      const pendingRequestCount = this.deps.leaveRequests.countPendingForEmployee(targetEmp.id);
+    if (parsed.kind === 'WORK_REPORT') {
+      if (group.groupType === 'LEAVE') {
+        await this.sendReplyAndTrack(
+          client,
+          inboxEvent,
+          message.chat.id,
+          formatZaloErrorReply(
+            'Nhóm Lịch Nghỉ không nhận báo cáo công việc (baocaongay / baocaongaybs). Vui lòng nhắn tại Nhóm Làm Việc.',
+            false,
+            botCtx,
+          ),
+        );
+        return { action: 'REPLIED_BUSINESS_ERROR' };
+      }
+      return this.handleWorkReportCommand({
+        parsed,
+        senderEmployee,
+        inboxEvent,
+        chatId: message.chat.id,
+        messageId: message.message_id,
+        client,
+        botCtx,
+      });
+    }
 
+    if (parsed.kind === 'DAILY_PLAN') {
+      if (group.groupType === 'LEAVE') {
+        await this.sendReplyAndTrack(
+          client,
+          inboxEvent,
+          message.chat.id,
+          formatZaloErrorReply(
+            'Nhóm Lịch Nghỉ không nhận kế hoạch công việc (kehoachngay). Vui lòng nhắn tại Nhóm Làm Việc.',
+            false,
+            botCtx,
+          ),
+        );
+        return { action: 'REPLIED_BUSINESS_ERROR' };
+      }
+      return this.handleDailyPlanCommand({
+        parsed,
+        senderEmployee,
+        inboxEvent,
+        chatId: message.chat.id,
+        messageId: message.message_id,
+        client,
+        botCtx,
+      });
+    }
+
+    if (group.groupType === 'WORK_REPORT') {
       await this.sendReplyAndTrack(
+        client,
         inboxEvent,
         message.chat.id,
-        formatZaloLookupReply({
+        formatZaloErrorReply(
+          'Nhóm Làm Việc chỉ nhận lệnh baocaongay / baocaongaybs / kehoachngay. Vui lòng nhắn đơn xin nghỉ tại Nhóm Lịch Nghỉ.',
+          false,
+          botCtx,
+        ),
+      );
+      return { action: 'REPLIED_BUSINESS_ERROR' };
+    }
+
+    if (parsed.kind === 'COMP_LEAVE') {
+      return this.handleCompLeaveCommand({
+        parsed,
+        senderEmployee,
+        inboxEvent,
+        chatId: message.chat.id,
+        messageId: message.message_id,
+        rawText: message.text ?? '',
+        group,
+        bot,
+        client,
+        botCtx,
+      });
+    }
+
+    const resolvedEmployee = this.deps.employees.resolveEmployeeByRef(parsed.employeeRef, {
+      senderTeamName: senderEmployee.teamName,
+    });
+    if (resolvedEmployee.status !== 'MATCHED') {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        message.chat.id,
+        formatZaloErrorReply(resolvedEmployee.message, false, botCtx),
+      );
+      return { action: 'REPLIED_BUSINESS_ERROR' };
+    }
+    const employee = resolvedEmployee.employee;
+
+    if (!employee.isActive) {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        message.chat.id,
+        formatZaloErrorReply(
+          `Nhân viên ${employee.employeeCode} đang ngừng hoạt động.`,
+          false,
+          botCtx,
+        ),
+      );
+      return { action: 'REPLIED_INACTIVE_EMPLOYEE' };
+    }
+
+    if (bot?.restrictToDepartment && !sameDepartment(employee.department, bot.department)) {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        message.chat.id,
+        formatZaloDepartmentMismatchReply(employee, botCtx),
+      );
+      return { action: 'REPLIED_BUSINESS_ERROR' };
+    }
+
+    if (parsed.kind === 'AMEND') {
+      return this.handleAmendCommand({
+        parsed,
+        employee,
+        inboxEvent,
+        chatId: message.chat.id,
+        client,
+        botCtx,
+      });
+    }
+
+    if (parsed.kind === 'CANCEL') {
+      return this.handleCancelCommand({
+        parsed,
+        employee,
+        inboxEvent,
+        chatId: message.chat.id,
+        client,
+        botCtx,
+      });
+    }
+
+    return this.handleSingleLeaveCommand({
+      parsed,
+      employee,
+      inboxEvent,
+      chatId: message.chat.id,
+      messageId: message.message_id,
+      rawText: message.text ?? null,
+      group,
+      bot,
+      client,
+      botCtx,
+    });
+  }
+
+  private async resolveAuthorizedSender(params: {
+    zaloUserId: string;
+    chatId: string;
+    inboxEvent: ZaloInboxEvent;
+    bot: ZaloBot | null;
+    client: ZaloClientPort;
+    botCtx?: BotFormatterContext;
+  }): Promise<{ senderEmployee: Employee } | { outcome: ZaloRouteOutcome }> {
+    const { zaloUserId, chatId, inboxEvent, bot, client, botCtx } = params;
+    const senderEmployee = this.deps.employees.findByZaloUserId(zaloUserId, bot?.id ?? null);
+    if (!senderEmployee) {
+      await this.sendReplyAndTrack(client, inboxEvent, chatId, formatZaloUnlinkedUserReply(botCtx));
+      return { outcome: { action: 'REPLIED_UNLINKED_USER' } };
+    }
+    if (!senderEmployee.isActive) {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloErrorReply(
+          `Tài khoản ${senderEmployee.employeeCode} đang ngừng hoạt động.`,
+          false,
+          botCtx,
+        ),
+      );
+      return { outcome: { action: 'REPLIED_INACTIVE_EMPLOYEE' } };
+    }
+    if (!senderEmployee.canRegisterZalo) {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloErrorReply(
+          'Chỉ Tổ trưởng được cấp quyền định danh mới được gửi lệnh trên nhóm.',
+          false,
+          botCtx,
+        ),
+      );
+      return { outcome: { action: 'REPLIED_BUSINESS_ERROR' } };
+    }
+    return { senderEmployee };
+  }
+
+  private async handleLookupCommand(params: {
+    parsed: ParsedZaloLookupCommand;
+    senderZaloUserId: string;
+    chatId: string;
+    inboxEvent: ZaloInboxEvent;
+    bot: ZaloBot | null;
+    client: ZaloClientPort;
+    botCtx?: BotFormatterContext;
+  }): Promise<ZaloRouteOutcome> {
+    const { parsed, senderZaloUserId, chatId, inboxEvent, bot, client, botCtx } = params;
+    const senderForContext = this.deps.employees.findByZaloUserId(senderZaloUserId, bot?.id ?? null);
+    let targetEmp: Employee | null = null;
+    if (parsed.employeeRef) {
+      const resolved = this.deps.employees.resolveEmployeeByRef(parsed.employeeRef, {
+        senderTeamName: senderForContext?.teamName ?? null,
+      });
+      if (resolved.status !== 'MATCHED') {
+        await this.sendReplyAndTrack(
+          client,
+          inboxEvent,
+          chatId,
+          formatZaloErrorReply(resolved.message, false, botCtx),
+        );
+        return { action: 'REPLIED_LOOKUP_ERROR' };
+      }
+      targetEmp = resolved.employee;
+    } else {
+      targetEmp = senderForContext;
+    }
+
+    if (!targetEmp) {
+      const msg =
+        'Tài khoản Zalo chưa được liên kết. Vui lòng nhập "tracuu [Họ và Tên]" hoặc nhắn "dk [Họ và Tên]".';
+      await this.sendReplyAndTrack(client, inboxEvent, chatId, formatZaloErrorReply(msg, false, botCtx));
+      return { action: 'REPLIED_LOOKUP_ERROR' };
+    }
+
+    const today = todayIn(this.deps.businessTimezone, this.deps.clock.now());
+    const year = yearOf(today);
+    const month = Number(today.slice(5, 7));
+    const weekKey = isoWeekKey(today);
+    const weeklyUsedUnits = this.deps.leaveRequests.getWeeklyUsedUnits(targetEmp.id, weekKey);
+    const annualSummary = this.deps.balances?.getSummary(targetEmp.id, year) ?? null;
+    const availableThroughMonthUnits =
+      this.deps.balances?.getAvailableUnitsForMonth(targetEmp.id, year, month) ?? null;
+    const pendingAnnualUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(targetEmp.id, year);
+    const pendingRequestCount = this.deps.leaveRequests.countPendingForEmployee(targetEmp.id);
+    const compHoursSummary = this.deps.overtime?.getBalance(targetEmp.id) ?? null;
+
+    await this.sendReplyAndTrack(
+      client,
+      inboxEvent,
+      chatId,
+      formatZaloLookupReply(
+        {
           employee: targetEmp,
           year,
           month,
@@ -178,125 +589,154 @@ export class ZaloEventRouter {
           availableThroughMonthUnits,
           pendingAnnualUnits,
           pendingRequestCount,
-        }),
+          compHoursSummary,
+        },
+        botCtx,
+      ),
+    );
+    return { action: 'REPLIED_LOOKUP' };
+  }
+
+  private async handleRegisterCommand(params: {
+    parsed: ParsedZaloRegisterCommand;
+    senderZaloUserId: string;
+    chatId: string;
+    inboxEvent: ZaloInboxEvent;
+    bot: ZaloBot | null;
+    client: ZaloClientPort;
+    botCtx?: BotFormatterContext;
+  }): Promise<ZaloRouteOutcome> {
+    const { parsed, senderZaloUserId, chatId, inboxEvent, bot, client, botCtx } = params;
+    try {
+      const reg = this.deps.employees.registerZaloUser(
+        {
+          employeeCode: parsed.employeeCode,
+          fullName: parsed.fullName,
+          zaloUserId: senderZaloUserId,
+          botId: bot?.id ?? null,
+          isDefaultBot: bot?.isDefault ?? true,
+        },
+        { actorType: 'BOT', adminId: null, ipAddress: null },
       );
-      return { action: 'REPLIED_LOOKUP' };
-    }
-
-    if (parsed.kind === 'REGISTER') {
-      try {
-        const reg = this.deps.employees.registerZaloUser(
-          {
-            employeeCode: parsed.employeeCode,
-            fullName: parsed.fullName,
-            zaloUserId: message.from.id,
-          },
-          { actorType: 'BOT', adminId: null, ipAddress: null },
-        );
-        await this.sendReplyAndTrack(
-          inboxEvent,
-          message.chat.id,
-          formatZaloRegistrationReply(reg.employee, reg.alreadyLinked),
-        );
-        return { action: 'REPLIED_REGISTER_SUCCESS' };
-      } catch (err) {
-        if (err instanceof AppError) {
-          await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloErrorReply(err.message));
-          return { action: 'REPLIED_REGISTER_ERROR' };
-        }
-        throw err;
-      }
-    }
-
-    const employee = this.deps.employees.findByZaloUserId(message.from.id);
-    if (!employee) {
       await this.sendReplyAndTrack(
+        client,
         inboxEvent,
-        message.chat.id,
-        formatZaloErrorReply(
-          'Tài khoản Zalo của bạn chưa được liên kết với hồ sơ nhân viên.\nVui lòng nhắn "dk [Mã NV] [Họ và Tên]" để đăng ký (hoặc nhắn "hd" để xem hướng dẫn).',
-        ),
+        chatId,
+        formatZaloRegistrationReply(reg.employee, reg.alreadyLinked, botCtx),
       );
-      return { action: 'REPLIED_UNLINKED_USER' };
-    }
-
-    if (!employee.isActive) {
-      await this.sendReplyAndTrack(
-        inboxEvent,
-        message.chat.id,
-        formatZaloErrorReply(`Nhân viên ${employee.employeeCode} đang ở trạng thái không hoạt động.`),
-      );
-      return { action: 'REPLIED_INACTIVE_EMPLOYEE' };
-    }
-
-    if (employee.employeeCode.toLowerCase() !== parsed.employeeCode.toLowerCase()) {
-      await this.sendReplyAndTrack(
-        inboxEvent,
-        message.chat.id,
-        formatZaloErrorReply(
-          `Mã nhân viên "${parsed.employeeCode}" không khớp với tài khoản Zalo đang gửi đơn (${employee.employeeCode}).`,
-        ),
-      );
-      return { action: 'REPLIED_EMPLOYEE_MISMATCH' };
-    }
-
-    if (parsed.kind === 'AMEND') {
-      try {
-        const amendResult = this.deps.leaveRequests.amendSchedule(
-          {
-            employeeCode: employee.employeeCode,
-            leaveType: parsed.leaveType,
-            oldStartDate: parsed.oldStartDate,
-            oldEndDate: parsed.oldEndDate,
-            oldSession: parsed.oldSession,
-            newStartDate: parsed.newStartDate,
-            newEndDate: parsed.newEndDate,
-            newSession: parsed.newSession,
-          },
-          { actorType: 'BOT', adminId: null, ipAddress: null },
-        );
+      return { action: 'REPLIED_REGISTER_SUCCESS' };
+    } catch (err) {
+      if (err instanceof AppError) {
         await this.sendReplyAndTrack(
+          client,
           inboxEvent,
-          message.chat.id,
-          formatZaloAmendReply(employee, amendResult),
+          chatId,
+          formatZaloErrorReply(err.message, false, botCtx),
         );
-        return { action: 'LEAVE_AMENDED', leaveRequestId: amendResult.updated.id };
-      } catch (err) {
-        if (err instanceof AppError) {
-          await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloErrorReply(err.message));
-          return { action: 'REPLIED_BUSINESS_ERROR' };
-        }
-        throw err;
+        return { action: 'REPLIED_REGISTER_ERROR' };
       }
+      throw err;
     }
+  }
 
-    if (parsed.kind === 'CANCEL') {
-      try {
-        const cancelResult = this.deps.leaveRequests.cancelRequest(
-          {
-            employeeCode: employee.employeeCode,
-            leaveType: parsed.leaveType,
-            startDate: parsed.startDate,
-            endDate: parsed.endDate,
-            session: parsed.session,
-          },
-          { actorType: 'BOT', adminId: null, ipAddress: null },
-        );
+  private async handleAmendCommand(params: {
+    parsed: ParsedZaloAmendCommand;
+    employee: Employee;
+    inboxEvent: ZaloInboxEvent;
+    chatId: string;
+    client: ZaloClientPort;
+    botCtx?: BotFormatterContext;
+  }): Promise<ZaloRouteOutcome> {
+    const { parsed, employee, inboxEvent, chatId, client, botCtx } = params;
+    try {
+      const amendResult = this.deps.leaveRequests.amendSchedule(
+        {
+          employeeCode: employee.employeeCode,
+          leaveType: parsed.leaveType,
+          oldStartDate: parsed.oldStartDate,
+          oldEndDate: parsed.oldEndDate,
+          oldSession: parsed.oldSession,
+          newStartDate: parsed.newStartDate,
+          newEndDate: parsed.newEndDate,
+          newSession: parsed.newSession,
+        },
+        { actorType: 'BOT', adminId: null, ipAddress: null },
+      );
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloAmendReply(employee, amendResult, botCtx),
+      );
+      return { action: 'LEAVE_AMENDED', leaveRequestId: amendResult.updated.id };
+    } catch (err) {
+      if (err instanceof AppError) {
         await this.sendReplyAndTrack(
+          client,
           inboxEvent,
-          message.chat.id,
-          formatZaloCancelReply(employee, cancelResult),
+          chatId,
+          formatZaloErrorReply(err.message, false, botCtx),
         );
-        return { action: 'LEAVE_CANCELLED', leaveRequestId: cancelResult.cancelled.id };
-      } catch (err) {
-        if (err instanceof AppError) {
-          await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloErrorReply(err.message));
-          return { action: 'REPLIED_BUSINESS_ERROR' };
-        }
-        throw err;
+        return { action: 'REPLIED_BUSINESS_ERROR' };
       }
+      throw err;
     }
+  }
 
+  private async handleCancelCommand(params: {
+    parsed: ParsedZaloCancelCommand;
+    employee: Employee;
+    inboxEvent: ZaloInboxEvent;
+    chatId: string;
+    client: ZaloClientPort;
+    botCtx?: BotFormatterContext;
+  }): Promise<ZaloRouteOutcome> {
+    const { parsed, employee, inboxEvent, chatId, client, botCtx } = params;
+    try {
+      const cancelResult = this.deps.leaveRequests.cancelRequest(
+        {
+          employeeCode: employee.employeeCode,
+          leaveType: parsed.leaveType,
+          startDate: parsed.startDate,
+          endDate: parsed.endDate,
+          session: parsed.session,
+        },
+        { actorType: 'BOT', adminId: null, ipAddress: null },
+      );
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloCancelReply(employee, cancelResult, botCtx),
+      );
+      return { action: 'LEAVE_CANCELLED', leaveRequestId: cancelResult.cancelled.id };
+    } catch (err) {
+      if (err instanceof AppError) {
+        await this.sendReplyAndTrack(
+          client,
+          inboxEvent,
+          chatId,
+          formatZaloErrorReply(err.message, false, botCtx),
+        );
+        return { action: 'REPLIED_BUSINESS_ERROR' };
+      }
+      throw err;
+    }
+  }
+
+  private async handleSingleLeaveCommand(params: {
+    parsed: ParsedZaloLeaveCommand;
+    employee: Employee;
+    inboxEvent: ZaloInboxEvent;
+    chatId: string;
+    messageId: string;
+    rawText: string | null;
+    group: ZaloGroup;
+    bot: ZaloBot | null;
+    client: ZaloClientPort;
+    botCtx?: BotFormatterContext;
+  }): Promise<ZaloRouteOutcome> {
+    const { parsed, employee, inboxEvent, chatId, messageId, rawText, group, bot, client, botCtx } = params;
     if (parsed.leaveType === 'ANNUAL' && this.deps.balances) {
       const reqYear = yearOf(parsed.endDate);
       const reqMonth = Number(parsed.endDate.slice(5, 7));
@@ -306,10 +746,7 @@ export class ZaloEventRouter {
         reqMonth,
       );
       if (availableForMonth !== null) {
-        const pendingUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(
-          employee.id,
-          reqYear,
-        );
+        const pendingUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
         const effectiveAvailable = Math.max(0, availableForMonth - pendingUnits);
         const requestedUnits = durationUnits(parsed.startDate, parsed.endDate, parsed.session);
         if (effectiveAvailable < requestedUnits) {
@@ -317,16 +754,21 @@ export class ZaloEventRouter {
             this.deps.leaveRequests.getWeeklyUsedUnits(employee.id, isoWeekKey(parsed.startDate)) >=
             WEEKLY_MAX_UNITS_PER_WEEK;
           await this.sendReplyAndTrack(
+            client,
             inboxEvent,
-            message.chat.id,
-            formatZaloAnnualExhaustedReject(employee, {
-              startDate: parsed.startDate,
-              endDate: parsed.endDate,
-              session: parsed.session,
-              availableUnits: effectiveAvailable,
-              requestedUnits,
-              weeklyExhausted,
-            }),
+            chatId,
+            formatZaloAnnualExhaustedReject(
+              employee,
+              {
+                startDate: parsed.startDate,
+                endDate: parsed.endDate,
+                session: parsed.session,
+                availableUnits: effectiveAvailable,
+                requestedUnits,
+                weeklyExhausted,
+              },
+              botCtx,
+            ),
           );
           return { action: 'REPLIED_BUSINESS_ERROR' };
         }
@@ -343,9 +785,10 @@ export class ZaloEventRouter {
           endDate: parsed.endDate,
           reason: parsed.reason,
           source: 'ZALO',
-          sourceMessageId: message.message_id,
-          rawMessage: message.text ?? null,
+          sourceMessageId: messageId,
+          rawMessage: rawText,
           zaloGroupId: group.id,
+          zaloBotId: bot?.id ?? null,
         },
         { actorType: 'BOT', adminId: null, ipAddress: null },
       );
@@ -354,11 +797,7 @@ export class ZaloEventRouter {
         if (req.leaveType === 'WEEKLY' && req.weekKey) {
           const yr = yearOf(req.startDate);
           const mo = Number(req.startDate.slice(5, 7));
-          const availableAnnual = this.deps.balances?.getAvailableUnitsForMonth(
-            employee.id,
-            yr,
-            mo,
-          );
+          const availableAnnual = this.deps.balances?.getAvailableUnitsForMonth(employee.id, yr, mo);
           return {
             weeklyUsedUnits: this.deps.leaveRequests.getWeeklyUsedUnits(employee.id, req.weekKey),
             weeklyMaxUnits: WEEKLY_MAX_UNITS_PER_WEEK,
@@ -368,11 +807,7 @@ export class ZaloEventRouter {
         if (req.leaveType === 'ANNUAL') {
           const yr = yearOf(req.startDate);
           const mo = Number(req.startDate.slice(5, 7));
-          const availableAnnual = this.deps.balances?.getAvailableUnitsForMonth(
-            employee.id,
-            yr,
-            mo,
-          );
+          const availableAnnual = this.deps.balances?.getAvailableUnitsForMonth(employee.id, yr, mo);
           return {
             annualRemainingUnits: availableAnnual ?? null,
             annualPendingUnits: this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, yr),
@@ -385,12 +820,14 @@ export class ZaloEventRouter {
         if (!inboxEvent.replySent) {
           const inferredOutcome = this.inferOutcomeFromExisting(result.request);
           await this.sendReplyAndTrack(
+            client,
             inboxEvent,
-            message.chat.id,
+            chatId,
             formatLeaveCreatedReply(
               employee,
               { request: result.request, outcome: inferredOutcome },
               buildContext(result.request),
+              botCtx,
             ),
           );
           return { action: 'LEAVE_CREATED', leaveRequestId: result.request.id };
@@ -399,18 +836,725 @@ export class ZaloEventRouter {
       }
 
       await this.sendReplyAndTrack(
+        client,
         inboxEvent,
-        message.chat.id,
-        formatLeaveCreatedReply(employee, result, buildContext(result.request)),
+        chatId,
+        formatLeaveCreatedReply(employee, result, buildContext(result.request), botCtx),
       );
 
       return { action: 'LEAVE_CREATED', leaveRequestId: result.request.id };
     } catch (err) {
       if (err instanceof AppError) {
-        await this.sendReplyAndTrack(inboxEvent, message.chat.id, formatZaloErrorReply(err.message));
+        await this.sendReplyAndTrack(
+          client,
+          inboxEvent,
+          chatId,
+          formatZaloErrorReply(err.message, false, botCtx),
+        );
         return { action: 'REPLIED_BUSINESS_ERROR' };
       }
       throw err;
     }
+  }
+
+  private async handleBatchCommands(params: {
+    items: Array<{ lineNumber: number; rawLine: string; parsed: ZaloParseResult }>;
+    inboxEvent: ZaloInboxEvent;
+    zaloUserId: string;
+    chatId: string;
+    messageId: string;
+    group: ZaloGroup;
+    bot: ZaloBot | null;
+    client: ZaloClientPort;
+    botCtx?: BotFormatterContext;
+  }): Promise<ZaloRouteOutcome> {
+    const { items, inboxEvent, zaloUserId, chatId, messageId, group, bot, client, botCtx } = params;
+
+    const senderCheck = await this.resolveAuthorizedSender({
+      zaloUserId,
+      chatId,
+      inboxEvent,
+      bot,
+      client,
+      botCtx,
+    });
+    if ('outcome' in senderCheck) {
+      return senderCheck.outcome;
+    }
+    const senderEmployee = senderCheck.senderEmployee;
+    if (group.groupType === 'WORK_REPORT') {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloErrorReply(
+          'Nhóm Làm Việc chỉ nhận lệnh baocaongay / baocaongaybs / kehoachngay. Vui lòng nhắn đơn xin nghỉ tại Nhóm Lịch Nghỉ.',
+          false,
+          botCtx,
+        ),
+      );
+      return { action: 'REPLIED_BUSINESS_ERROR' };
+    }
+
+    const summaryLines: string[] = [];
+    let firstLeaveRequestId: string | undefined;
+    let createdCount = 0;
+    let duplicateCount = 0;
+
+    for (const item of items) {
+      const { lineNumber, rawLine, parsed } = item;
+      if (parsed.kind === 'NOT_A_COMMAND') {
+        summaryLines.push(`❌ Dòng ${lineNumber}: Không nhận diện được lệnh ("${rawLine.slice(0, 40)}")`);
+        continue;
+      }
+      if (parsed.kind === 'INVALID_SYNTAX') {
+        const firstLineErr = parsed.message.split('\n')[0] ?? 'Sai cú pháp.';
+        summaryLines.push(`❌ Dòng ${lineNumber} (${parsed.command}): ${firstLineErr}`);
+        continue;
+      }
+      if (parsed.kind === 'HELP' || parsed.kind === 'INTRO' || parsed.kind === 'REGISTER' || parsed.kind === 'LOOKUP') {
+        summaryLines.push(`ℹ️ Dòng ${lineNumber}: Vui lòng gửi riêng lệnh "${parsed.command}".`);
+        continue;
+      }
+
+      const lineSourceId = `${messageId}#L${lineNumber}`;
+
+      if (parsed.kind === 'OVERTIME') {
+        const otRes = this.executeOvertimeLines(parsed, senderEmployee, lineSourceId);
+        summaryLines.push(...otRes.lines);
+        if (otRes.succeededCount > 0) createdCount++;
+        continue;
+      }
+
+      if (parsed.kind === 'COMP_LEAVE') {
+        const compRes = this.executeCompLeaveLines({
+          parsed,
+          senderEmployee,
+          rawLine,
+          group,
+          bot,
+          baseSourceId: lineSourceId,
+        });
+        summaryLines.push(...compRes.lines);
+        if (compRes.firstLeaveRequestId && !firstLeaveRequestId) {
+          firstLeaveRequestId = compRes.firstLeaveRequestId;
+        }
+        createdCount += compRes.createdCount;
+        continue;
+      }
+
+      if (parsed.kind === 'WORK_REPORT' || parsed.kind === 'DAILY_PLAN') {
+        summaryLines.push(`ℹ️ Dòng ${lineNumber}: Vui lòng gửi riêng lệnh "${parsed.command}".`);
+        continue;
+      }
+
+      const resolvedTarget = this.deps.employees.resolveEmployeeByRef(parsed.employeeRef, {
+        senderTeamName: senderEmployee.teamName,
+      });
+      if (resolvedTarget.status !== 'MATCHED') {
+        summaryLines.push(`❌ Dòng ${lineNumber}: ${resolvedTarget.message}`);
+        continue;
+      }
+      const target = resolvedTarget.employee;
+      if (!target.isActive) {
+        summaryLines.push(`❌ Dòng ${lineNumber}: NV ${target.employeeCode} đang ngừng hoạt động`);
+        continue;
+      }
+      if (bot?.restrictToDepartment && !sameDepartment(target.department, bot.department)) {
+        summaryLines.push(`❌ Dòng ${lineNumber}: NV ${target.employeeCode} không thuộc phòng ${bot.department}`);
+        continue;
+      }
+
+      const lineOutcome = this.executeSingleActionInBatch({
+        lineNumber,
+        rawLine,
+        parsed,
+        employee: target,
+        group,
+        bot,
+        lineSourceId,
+      });
+      summaryLines.push(lineOutcome.summaryLine);
+      if (lineOutcome.leaveRequestId && !firstLeaveRequestId) {
+        firstLeaveRequestId = lineOutcome.leaveRequestId;
+      }
+      if (lineOutcome.created) createdCount++;
+      if (lineOutcome.duplicate) duplicateCount++;
+    }
+
+    if (duplicateCount === items.length && inboxEvent.replySent) {
+      return { action: 'DUPLICATE_LEAVE_REQUEST', leaveRequestId: firstLeaveRequestId };
+    }
+
+    await this.sendReplyAndTrack(client, inboxEvent, chatId, formatZaloBatchReply(summaryLines));
+    return createdCount > 0
+      ? { action: 'LEAVE_CREATED', leaveRequestId: firstLeaveRequestId }
+      : { action: 'REPLIED_BUSINESS_ERROR', leaveRequestId: firstLeaveRequestId };
+  }
+
+  private executeSingleActionInBatch(params: {
+    lineNumber: number;
+    rawLine: string;
+    parsed: Exclude<
+      ZaloParseResult,
+      | { kind: 'NOT_A_COMMAND' }
+      | { kind: 'INVALID_SYNTAX' }
+      | { kind: 'HELP' }
+      | { kind: 'INTRO' }
+      | { kind: 'LOOKUP' }
+      | { kind: 'REGISTER' }
+      | { kind: 'OVERTIME' }
+      | { kind: 'COMP_LEAVE' }
+      | { kind: 'WORK_REPORT' }
+      | { kind: 'DAILY_PLAN' }
+    >;
+    employee: Employee;
+    group: ZaloGroup;
+    bot: ZaloBot | null;
+    lineSourceId: string;
+  }): { summaryLine: string; leaveRequestId?: string; created?: boolean; duplicate?: boolean } {
+    const { lineNumber, rawLine, parsed, employee, group, bot, lineSourceId } = params;
+    const actor = { actorType: 'BOT' as const, adminId: null, ipAddress: null };
+    const formatDateShort = (s: string, e: string) =>
+      s === e ? `${s.slice(8, 10)}/${s.slice(5, 7)}` : `${s.slice(8, 10)}/${s.slice(5, 7)}-${e.slice(8, 10)}/${e.slice(5, 7)}`;
+
+    try {
+      if (parsed.kind === 'AMEND') {
+        const res = this.deps.leaveRequests.amendSchedule(
+          {
+            employeeCode: employee.employeeCode,
+            leaveType: parsed.leaveType,
+            oldStartDate: parsed.oldStartDate,
+            oldEndDate: parsed.oldEndDate,
+            oldSession: parsed.oldSession,
+            newStartDate: parsed.newStartDate,
+            newEndDate: parsed.newEndDate,
+            newSession: parsed.newSession,
+          },
+          actor,
+        );
+        const dt = formatDateShort(res.updated.startDate, res.updated.endDate);
+        return {
+          summaryLine: `✅ ${employee.employeeCode} - ${employee.fullName} | Đính chính ${LEAVE_TYPE_LABELS[res.updated.leaveType]} → ${dt}`,
+          leaveRequestId: res.updated.id,
+          created: true,
+        };
+      }
+
+      if (parsed.kind === 'CANCEL') {
+        const res = this.deps.leaveRequests.cancelRequest(
+          {
+            employeeCode: employee.employeeCode,
+            leaveType: parsed.leaveType,
+            startDate: parsed.startDate,
+            endDate: parsed.endDate,
+            session: parsed.session,
+          },
+          actor,
+        );
+        const dt = formatDateShort(res.cancelled.startDate, res.cancelled.endDate);
+        return {
+          summaryLine: `✅ ${employee.employeeCode} - ${employee.fullName} | Đã hủy ${LEAVE_TYPE_LABELS[res.cancelled.leaveType]} ${dt}`,
+          leaveRequestId: res.cancelled.id,
+          created: true,
+        };
+      }
+
+      if (parsed.leaveType === 'ANNUAL' && this.deps.balances) {
+        const reqYear = yearOf(parsed.endDate);
+        const reqMonth = Number(parsed.endDate.slice(5, 7));
+        const availableForMonth = this.deps.balances.getAvailableUnitsForMonth(
+          employee.id,
+          reqYear,
+          reqMonth,
+        );
+        if (availableForMonth !== null) {
+          const pendingUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
+          const effectiveAvailable = Math.max(0, availableForMonth - pendingUnits);
+          const requestedUnits = durationUnits(parsed.startDate, parsed.endDate, parsed.session);
+          if (effectiveAvailable < requestedUnits) {
+            return {
+              summaryLine: `❌ ${employee.employeeCode} - ${employee.fullName} | Không đủ phép năm (còn ${unitsToDays(effectiveAvailable)} ngày, xin ${unitsToDays(requestedUnits)} ngày)`,
+            };
+          }
+        }
+      }
+
+      const result = this.deps.leaveRequests.create(
+        {
+          employeeCode: employee.employeeCode,
+          leaveType: parsed.leaveType,
+          session: parsed.session,
+          startDate: parsed.startDate,
+          endDate: parsed.endDate,
+          reason: parsed.reason,
+          source: 'ZALO',
+          sourceMessageId: lineSourceId,
+          rawMessage: rawLine,
+          zaloGroupId: group.id,
+          zaloBotId: bot?.id ?? null,
+        },
+        actor,
+      );
+
+      const dt = formatDateShort(result.request.startDate, result.request.endDate);
+      const sessionSuffix =
+        result.request.session === 'FULL_DAY' ? '' : ` (${LEAVE_SESSION_LABELS[result.request.session]})`;
+      const reasonSuffix = result.request.reason ? ` (${result.request.reason})` : '';
+
+      if (result.outcome === 'WEEKLY_AUTO_REJECTED') {
+        return {
+          summaryLine: `❌ ${employee.employeeCode} - ${employee.fullName} | ${result.request.rejectionReason ?? 'Hết hạn mức nghỉ tuần'}`,
+          leaveRequestId: result.request.id,
+        };
+      }
+
+      const statusText = result.request.status === 'APPROVED' ? 'Đã duyệt' : 'Chờ duyệt';
+      return {
+        summaryLine: `✅ ${employee.employeeCode} - ${employee.fullName} | ${LEAVE_TYPE_LABELS[result.request.leaveType]} ${dt}${sessionSuffix}${reasonSuffix} (${statusText})`,
+        leaveRequestId: result.request.id,
+        created: result.outcome !== 'DUPLICATE_MESSAGE',
+        duplicate: result.outcome === 'DUPLICATE_MESSAGE',
+      };
+    } catch (err) {
+      if (err instanceof AppError) {
+        return { summaryLine: `❌ Dòng ${lineNumber} (${employee.employeeCode}): ${err.message}` };
+      }
+      throw err;
+    }
+  }
+
+  private executeOvertimeLines(
+    parsed: Extract<ZaloParseResult, { kind: 'OVERTIME' }>,
+    senderEmployee: Employee,
+    sourceMessageId: string,
+  ): { lines: string[]; succeededCount: number } {
+    if (!this.deps.overtime) {
+      return { lines: ['❌ Hệ thống chưa kích hoạt tính năng tăng ca.'], succeededCount: 0 };
+    }
+
+    const lines: string[] = [];
+    const matchedCodes: string[] = [];
+    const seenIds = new Set<string>();
+
+    for (const ref of parsed.employeeRefs) {
+      const resolved = this.deps.employees.resolveEmployeeByRef(ref, {
+        senderTeamName: senderEmployee.teamName,
+      });
+      if (resolved.status !== 'MATCHED') {
+        lines.push(resolved.message);
+        continue;
+      }
+      const emp = resolved.employee;
+      if (seenIds.has(emp.id)) continue;
+      seenIds.add(emp.id);
+      if (!emp.isActive) {
+        lines.push(`❌ ${emp.employeeCode} - ${emp.fullName} | Đang ngừng hoạt động.`);
+        continue;
+      }
+      matchedCodes.push(emp.employeeCode);
+    }
+
+    let succeededCount = 0;
+    if (matchedCodes.length > 0) {
+      const batch = this.deps.overtime.recordBatch(
+        {
+          employeeCodes: matchedCodes,
+          workDate: parsed.workDate,
+          hours: parsed.hours,
+          workDescription: parsed.workDescription,
+          recordedByEmployeeId: senderEmployee.id,
+          source: 'ZALO',
+          sourceMessageId,
+        },
+        { actorType: 'BOT', adminId: null, ipAddress: null },
+      );
+
+      const dateDdMm = `${parsed.workDate.slice(8, 10)}/${parsed.workDate.slice(5, 7)}`;
+      const successLines: string[] = [];
+      for (const s of batch.succeeded) {
+        succeededCount += 1;
+        successLines.push(
+          `✅ ${s.employee.employeeCode} - ${s.employee.fullName} | Tăng ca ${dateDdMm}: +${formatCompHoursNumber(s.record.hours)}h (Quỹ: ${formatCompHoursNumber(s.balance.availableHours)}h)`,
+        );
+      }
+      for (const f of batch.failed) {
+        successLines.push(`❌ ${f.employeeCode} | ${f.reason}`);
+      }
+      lines.unshift(...successLines);
+    }
+
+    return { lines, succeededCount };
+  }
+
+  private executeCompLeaveLines(params: {
+    parsed: Extract<ZaloParseResult, { kind: 'COMP_LEAVE' }>;
+    senderEmployee: Employee;
+    rawLine: string;
+    group: ZaloGroup;
+    bot: ZaloBot | null;
+    baseSourceId: string;
+  }): { lines: string[]; firstLeaveRequestId?: string; createdCount: number } {
+    const { parsed, senderEmployee, rawLine, group, bot, baseSourceId } = params;
+    const actor = { actorType: 'BOT' as const, adminId: null, ipAddress: null };
+    const dateDdMm = `${parsed.startDate.slice(8, 10)}/${parsed.startDate.slice(5, 7)}`;
+    const hrsLabel = formatCompHoursNumber(parsed.compHours);
+    const lines: string[] = [];
+    let firstLeaveRequestId: string | undefined;
+    let createdCount = 0;
+    const seenIds = new Set<string>();
+
+    for (const ref of parsed.employeeRefs) {
+      const resolved = this.deps.employees.resolveEmployeeByRef(ref, {
+        senderTeamName: senderEmployee.teamName,
+      });
+      if (resolved.status !== 'MATCHED') {
+        lines.push(resolved.message);
+        continue;
+      }
+      const target = resolved.employee;
+      if (seenIds.has(target.id)) continue;
+      seenIds.add(target.id);
+
+      if (!target.isActive) {
+        lines.push(`❌ ${target.employeeCode} - ${target.fullName} | Đang ngừng hoạt động.`);
+        continue;
+      }
+      if (bot?.restrictToDepartment && !sameDepartment(target.department, bot.department)) {
+        lines.push(`❌ ${target.employeeCode} - ${target.fullName} | Không thuộc phòng ${bot.department}.`);
+        continue;
+      }
+
+      const itemSourceId =
+        parsed.employeeRefs.length === 1 ? baseSourceId : `${baseSourceId}#${target.employeeCode}`;
+      try {
+        const res = this.deps.leaveRequests.create(
+          {
+            employeeCode: target.employeeCode,
+            leaveType: 'COMPENSATORY',
+            session: parsed.session,
+            startDate: parsed.startDate,
+            endDate: parsed.endDate,
+            compHours: parsed.compHours,
+            reason: parsed.reason,
+            source: 'ZALO',
+            sourceMessageId: itemSourceId,
+            rawMessage: rawLine,
+            zaloGroupId: group.id,
+            zaloBotId: bot?.id ?? null,
+          },
+          actor,
+        );
+        if (!firstLeaveRequestId) firstLeaveRequestId = res.request.id;
+        if (res.outcome !== 'DUPLICATE_MESSAGE') createdCount++;
+        lines.push(
+          `✅ ${target.employeeCode} - ${target.fullName} | Nghỉ bù ${hrsLabel}h ngày ${dateDdMm} (NB-${hrsLabel} - Chờ duyệt)`,
+        );
+      } catch (err) {
+        if (err instanceof AppError) {
+          lines.push(`❌ ${target.employeeCode} - ${target.fullName} | ${err.message}`);
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    return { lines, firstLeaveRequestId, createdCount };
+  }
+
+  private async handleOvertimeCommand(params: {
+    parsed: Extract<ZaloParseResult, { kind: 'OVERTIME' }>;
+    senderEmployee: Employee;
+    inboxEvent: ZaloInboxEvent;
+    chatId: string;
+    messageId: string;
+    client: ZaloClientPort;
+    botCtx?: BotFormatterContext;
+  }): Promise<ZaloRouteOutcome> {
+    const { parsed, senderEmployee, inboxEvent, chatId, messageId, client, botCtx } = params;
+    if (!this.deps.overtime) {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloErrorReply('Hệ thống chưa kích hoạt tính năng tăng ca.', false, botCtx),
+      );
+      return { action: 'REPLIED_BUSINESS_ERROR' };
+    }
+
+    const res = this.executeOvertimeLines(parsed, senderEmployee, messageId);
+    const dateDdMm = `${parsed.workDate.slice(8, 10)}/${parsed.workDate.slice(5, 7)}`;
+    await this.sendReplyAndTrack(
+      client,
+      inboxEvent,
+      chatId,
+      formatZaloBatchReply(res.lines, `⏱️ TĂNG CA NGÀY ${dateDdMm} (${parsed.workDescription})`),
+    );
+    return res.succeededCount > 0
+      ? { action: 'OVERTIME_RECORDED' }
+      : { action: 'REPLIED_BUSINESS_ERROR' };
+  }
+
+  private async handleCompLeaveCommand(params: {
+    parsed: Extract<ZaloParseResult, { kind: 'COMP_LEAVE' }>;
+    senderEmployee: Employee;
+    inboxEvent: ZaloInboxEvent;
+    chatId: string;
+    messageId: string;
+    rawText: string;
+    group: ZaloGroup;
+    bot: ZaloBot | null;
+    client: ZaloClientPort;
+    botCtx?: BotFormatterContext;
+  }): Promise<ZaloRouteOutcome> {
+    const { parsed, senderEmployee, inboxEvent, chatId, messageId, rawText, group, bot, client } = params;
+    const res = this.executeCompLeaveLines({
+      parsed,
+      senderEmployee,
+      rawLine: rawText,
+      group,
+      bot,
+      baseSourceId: messageId,
+    });
+    await this.sendReplyAndTrack(
+      client,
+      inboxEvent,
+      chatId,
+      formatZaloBatchReply(res.lines, '📋 KẾT QUẢ NGHỈ BÙ'),
+    );
+    return res.createdCount > 0
+      ? { action: 'LEAVE_CREATED', leaveRequestId: res.firstLeaveRequestId }
+      : { action: 'REPLIED_BUSINESS_ERROR', leaveRequestId: res.firstLeaveRequestId };
+  }
+
+  private async handleWorkReportCommand(params: {
+    parsed: Extract<ZaloParseResult, { kind: 'WORK_REPORT' }>;
+    senderEmployee: Employee;
+    inboxEvent: ZaloInboxEvent;
+    chatId: string;
+    messageId: string;
+    client: ZaloClientPort;
+    botCtx?: BotFormatterContext;
+  }): Promise<ZaloRouteOutcome> {
+    const { parsed, senderEmployee, inboxEvent, chatId, messageId, client, botCtx } = params;
+    if (!this.deps.workReports) {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloErrorReply('Hệ thống chưa kích hoạt tính năng báo cáo công việc.', false, botCtx),
+      );
+      return { action: 'REPLIED_BUSINESS_ERROR' };
+    }
+
+    const teamKey =
+      inferTeamKeyFromText(parsed.teamHint) ??
+      inferTeamKeyFromText(senderEmployee.teamName) ??
+      inferTeamKeyFromText(senderEmployee.position);
+
+    if (!teamKey) {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloErrorReply(
+          'Không xác định được Tổ. Vui lòng cập nhật Tổ cho người gửi hoặc ghi rõ: baocaongay Tổ Máy / Tổ Cảnh quan / Tổ Phun tưới.',
+          true,
+          botCtx,
+        ),
+      );
+      return { action: 'REPLIED_SYNTAX_ERROR' };
+    }
+
+    const resolvedPerItem: Employee[][] = [];
+    const resolveErrors: string[] = [];
+
+    parsed.doneItems.forEach((item, idx) => {
+      const resolvedEmps: Employee[] = [];
+      for (const ref of item.employeeRefs) {
+        const res = this.deps.employees.resolveEmployeeByRef(ref, {
+          senderTeamName: senderEmployee.teamName,
+        });
+        if (res.status !== 'MATCHED') {
+          resolveErrors.push(`Dòng ${idx + 1}: ${res.message}`);
+        } else if (!resolvedEmps.some((e) => e.id === res.employee.id)) {
+          resolvedEmps.push(res.employee);
+        }
+      }
+      resolvedPerItem.push(resolvedEmps);
+    });
+
+    if (resolveErrors.length > 0) {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloErrorReply(
+          `Không thể lưu báo cáo vì có tên nhân viên chưa nhận dạng được hoặc bị trùng:\n\n${resolveErrors.join('\n\n')}`,
+          false,
+          botCtx,
+        ),
+      );
+      return { action: 'REPLIED_BUSINESS_ERROR' };
+    }
+
+    const formattedDoneItems = parsed.doneItems.map((item, idx) => {
+      const resolvedEmps = resolvedPerItem[idx] ?? [];
+      const codePrefix =
+        resolvedEmps.length > 0
+          ? `[${resolvedEmps.map((e) => `${e.fullName} (${e.employeeCode})`).join(', ')}] `
+          : '';
+      const timeSuffix = item.timeRange ? ` (${item.timeRange})` : '';
+      return {
+        content: `${codePrefix}${item.content}${timeSuffix}`,
+        completionPct: item.completionPct,
+        adjustmentNote: item.adjustmentNote,
+      };
+    });
+
+    const res = await this.deps.workReports.submitReportFromZalo(
+      {
+        reportDate: parsed.reportDate,
+        teamKey,
+        isSupplement: parsed.isSupplement,
+        doneItems: formattedDoneItems,
+        nextPlanItems: parsed.nextPlanItems,
+        submittedByEmployeeId: senderEmployee.id,
+        sourceMessageId: messageId,
+      },
+      { actorType: 'BOT', adminId: null, ipAddress: null },
+    );
+
+    const dateDdMm = `${res.reportDate.slice(8, 10)}/${res.reportDate.slice(5, 7)}`;
+    const teamLabel = WORK_REPORT_TEAM_LABELS[res.teamKey];
+    const headerTitle = parsed.isSupplement
+      ? `✅ Đã ghi nhận Báo cáo bổ sung ngày ${dateDdMm} — ${teamLabel}`
+      : `✅ Đã ghi nhận Báo cáo ngày ${dateDdMm} — ${teamLabel}`;
+    const replyLines: string[] = [headerTitle];
+    if (parsed.doneItems.length > 0) {
+      replyLines.push(
+        parsed.isSupplement
+          ? `📋 Công việc bổ sung đã thêm (${parsed.doneItems.length} mục):`
+          : `📋 Công việc đã ghi nhận (${parsed.doneItems.length} mục):`,
+      );
+      parsed.doneItems.forEach((item, idx) => {
+        const resolvedEmps = resolvedPerItem[idx] ?? [];
+        const who =
+          resolvedEmps.length > 0
+            ? `[${resolvedEmps.map((e) => `${e.employeeCode} (${e.fullName})`).join(', ')}] `
+            : '';
+        const meta: string[] = [];
+        if (item.timeRange) meta.push(item.timeRange);
+        if (item.completionPct) meta.push(item.completionPct);
+        if (item.adjustmentNote) meta.push(item.adjustmentNote);
+        const suffix = meta.length > 0 ? ` (${meta.join(' • ')})` : '';
+        replyLines.push(`${idx + 1}. ${who}${item.content}${suffix}`);
+      });
+    }
+    if (parsed.nextPlanItems.length > 0) {
+      replyLines.push(`📌 Kế hoạch ngày kế tiếp (${parsed.nextPlanItems.length} mục):`);
+      parsed.nextPlanItems.forEach((item, idx) => {
+        replyLines.push(`${idx + 1}. ${item.content}`);
+      });
+    }
+
+    await this.sendReplyAndTrack(client, inboxEvent, chatId, replyLines.join('\n'));
+    return { action: 'WORK_REPORT_SAVED' };
+  }
+
+  private async handleDailyPlanCommand(params: {
+    parsed: Extract<ZaloParseResult, { kind: 'DAILY_PLAN' }>;
+    senderEmployee: Employee;
+    inboxEvent: ZaloInboxEvent;
+    chatId: string;
+    messageId: string;
+    client: ZaloClientPort;
+    botCtx?: BotFormatterContext;
+  }): Promise<ZaloRouteOutcome> {
+    const { parsed, senderEmployee, inboxEvent, chatId, messageId, client, botCtx } = params;
+    if (!this.deps.workReports) {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloErrorReply('Hệ thống chưa kích hoạt tính năng kế hoạch công việc.', false, botCtx),
+      );
+      return { action: 'REPLIED_BUSINESS_ERROR' };
+    }
+
+    const teamKey =
+      inferTeamKeyFromText(parsed.teamHint) ??
+      inferTeamKeyFromText(senderEmployee.teamName) ??
+      inferTeamKeyFromText(senderEmployee.position);
+
+    if (!teamKey) {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloErrorReply(
+          'Không xác định được Tổ của người gửi. Vui lòng cập nhật Tổ cho Tổ trưởng hoặc ghi rõ tên Tổ (vd: kehoachngay Tổ Máy 29/11:).',
+          true,
+          botCtx,
+        ),
+      );
+      return { action: 'REPLIED_SYNTAX_ERROR' };
+    }
+
+    const resolveErrors: string[] = [];
+    const normalizedRows = parsed.rows.map((row, idx) => {
+      const ref = row.employeeRef.trim();
+      if (!ref) return row;
+      const resolved = this.deps.employees.resolveEmployeeByRef(ref, {
+        senderTeamName: senderEmployee.teamName,
+      });
+      if (resolved.status !== 'MATCHED') {
+        resolveErrors.push(`Dòng ${idx + 1}: ${resolved.message}`);
+        return row;
+      }
+      return {
+        ...row,
+        employeeRef: resolved.employee.employeeCode,
+      };
+    });
+
+    if (resolveErrors.length > 0) {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloErrorReply(
+          `Không thể lưu kế hoạch vì có tên nhân viên chưa nhận dạng được hoặc bị trùng:\n\n${resolveErrors.join('\n\n')}`,
+          false,
+          botCtx,
+        ),
+      );
+      return { action: 'REPLIED_BUSINESS_ERROR' };
+    }
+
+    const res = await this.deps.workReports.submitDailyPlanFromZalo(
+      {
+        planDate: parsed.planDate,
+        defaultTeamKey: teamKey,
+        rows: normalizedRows,
+        submittedByEmployeeId: senderEmployee.id,
+        sourceMessageId: messageId,
+      },
+      { actorType: 'BOT', adminId: null, ipAddress: null },
+    );
+
+    const dateDdMm = `${res.planDate.slice(8, 10)}/${res.planDate.slice(5, 7)}`;
+    const teamLabel = WORK_REPORT_TEAM_LABELS[res.teamKey];
+    const replyLines: string[] = [
+      `✅ Đã ghi nhận Kế hoạch ngày ${dateDdMm} — ${teamLabel}`,
+      `📋 Danh sách công việc đã ghi nhận (${res.savedCount} mục):`,
+      ...res.recordedLines,
+    ];
+    if (res.approvedLeaveSummary.length > 0) {
+      replyLines.push(`🏖️ Nhân sự đã duyệt nghỉ: ${res.approvedLeaveSummary.join(', ')}`);
+    }
+
+    await this.sendReplyAndTrack(client, inboxEvent, chatId, replyLines.join('\n'));
+    return { action: 'DAILY_PLAN_SAVED' };
   }
 }

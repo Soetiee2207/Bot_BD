@@ -3,9 +3,11 @@ import { compareIsoDates, inclusiveDayCount, isoWeekKey, todayIn } from '../doma
 import type { LeaveRequest } from '../domain/entities.js';
 import {
   LEAVE_TYPE_LABELS,
+  TYPES_REQUIRING_REASON,
   WEEKLY_MAX_UNITS_PER_WEEK,
   durationUnits,
   durationUnitsByYear,
+  formatCompHoursNumber,
   sessionsOverlap,
   type LeaveSession,
   type LeaveStatus,
@@ -21,10 +23,16 @@ import {
 } from '../shared/errors.js';
 import { newId } from '../shared/ids.js';
 import { parseOrThrow } from '../validators/common.js';
-import { leaveListQuerySchema, leaveRequestCreateSchema } from '../validators/leave.validators.js';
+import {
+  leaveListQuerySchema,
+  leaveRequestAdminUpdateSchema,
+  leaveRequestCreateSchema,
+} from '../validators/leave.validators.js';
 import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.service.js';
 import type { EmployeeService } from './employee.service.js';
 import type { LeaveBalanceService } from './leave-balance.service.js';
+import type { OvertimeService } from './overtime.service.js';
+import type { WorkScheduleService } from './work-schedule.service.js';
 
 export type CreateOutcome =
   | 'WEEKLY_AUTO_APPROVED'
@@ -77,6 +85,8 @@ export class LeaveRequestService {
     private readonly clock: Clock,
     private readonly options: LeaveRequestServiceOptions,
     private readonly balances?: LeaveBalanceService,
+    private readonly workSchedules?: Pick<WorkScheduleService, 'scheduleLeaveSync'>,
+    private readonly overtime?: OvertimeService,
   ) {}
 
   create(rawInput: unknown, ctx: ActorContext): CreateLeaveResult {
@@ -92,7 +102,7 @@ export class LeaveRequestService {
       );
     }
 
-    return inImmediateTransaction(this.db, () => {
+    const result = inImmediateTransaction(this.db, () => {
       // 1. Idempotency on inbound message id.
       if (input.sourceMessageId) {
         const existing = this.requests.findBySourceMessage(input.source, input.sourceMessageId);
@@ -127,13 +137,34 @@ export class LeaveRequestService {
 
       const now = this.clock.now().toISOString();
       const isWeekly = input.leaveType === 'WEEKLY';
+      const compHours =
+        input.leaveType === 'COMPENSATORY' && input.compHours !== undefined && input.compHours !== null
+          ? Math.round(input.compHours * 100) / 100
+          : null;
       const today = todayIn(this.options.businessTimezone, this.clock.now());
       const isPastDated = compareIsoDates(startDate, today) < 0;
+
+      if (input.leaveType === 'COMPENSATORY' && compHours !== null && this.overtime) {
+        const balance = this.overtime.getBalance(employee.id);
+        if (compHours <= 0 || balance.usableHours <= 0 || compHours > balance.usableHours + 0.001) {
+          throw new BusinessRuleError(
+            `${employee.employeeCode} không đủ giờ nghỉ bù (còn ${formatCompHoursNumber(balance.usableHours)}h khả dụng, yêu cầu ${formatCompHoursNumber(compHours)}h).`,
+            'INSUFFICIENT_COMP_HOURS',
+            {
+              employeeCode: employee.employeeCode,
+              availableHours: balance.availableHours,
+              usableHours: balance.usableHours,
+              requestedHours: compHours,
+            },
+          );
+        }
+      }
 
       const base: LeaveRequest = {
         id: newId(),
         employeeId: employee.id,
         zaloGroupId: input.zaloGroupId ?? null,
+        zaloBotId: input.zaloBotId ?? null,
         source: input.source,
         sourceMessageId: input.sourceMessageId ?? null,
         rawMessage: input.rawMessage ?? null,
@@ -143,6 +174,7 @@ export class LeaveRequestService {
         endDate,
         dayCount,
         durationUnits: durationUnits(startDate, endDate, input.session),
+        compHours,
         weekKey: isWeekly ? isoWeekKey(startDate) : null,
         reason: input.reason?.trim() || null,
         status: 'PENDING',
@@ -153,13 +185,23 @@ export class LeaveRequestService {
         updatedAt: now,
       };
 
-      // 4a. Weekly leave for today/future: auto-decide against the 1-session/week limit.
-      //     Past-dated requests (any type) wait for HCNS (confirmed rule #6).
+      // 4a. Weekly leave via Zalo: never auto-approve (requires manager approval -> PENDING),
+      //     but still auto-reject early if weekly limit is already exhausted.
       if (isWeekly && !isPastDated) {
-        return this.autoDecideWeekly(base, ctx, now);
+        if (input.source === 'ZALO') {
+          const usedUnits = this.requests.sumApprovedWeeklyUnits(
+            base.employeeId,
+            base.weekKey as string,
+          );
+          if (usedUnits + base.durationUnits > WEEKLY_MAX_UNITS_PER_WEEK) {
+            return this.autoRejectWeekly(base, ctx, now);
+          }
+        } else {
+          return this.autoDecideWeekly(base, ctx, now);
+        }
       }
 
-      // 4b. Everything else → PENDING for HCNS.
+      // 4b. Everything else -> PENDING for manager approval.
       this.requests.insert(base);
       this.audit.record(ctx, AUDIT_ACTIONS.LEAVE_REQUEST_CREATED, { type: 'leave_request', id: base.id }, {
         employeeId: employee.id,
@@ -172,6 +214,11 @@ export class LeaveRequestService {
       });
       return { request: base, outcome: 'PENDING_APPROVAL' as const };
     });
+
+    if (result.outcome === 'WEEKLY_AUTO_APPROVED') {
+      this.workSchedules?.scheduleLeaveSync(result.request);
+    }
+    return result;
   }
 
   private autoDecideWeekly(base: LeaveRequest, ctx: ActorContext, now: string): CreateLeaveResult {
@@ -193,6 +240,11 @@ export class LeaveRequestService {
         if (!isWeeklyUniqueViolation(err)) throw err;
       }
     }
+    return this.autoRejectWeekly(base, ctx, now);
+  }
+
+  private autoRejectWeekly(base: LeaveRequest, ctx: ActorContext, now: string): CreateLeaveResult {
+    const weekKey = base.weekKey as string;
     const rejected: LeaveRequest = {
       ...base,
       status: 'REJECTED',
@@ -221,6 +273,8 @@ export class LeaveRequestService {
       status: q.status as LeaveStatus | undefined,
       leaveType: q.leaveType,
       employeeId: q.employeeId,
+      department: q.department || undefined,
+      position: q.position || undefined,
       from: q.from,
       to: q.to,
       limit: q.limit,
@@ -247,7 +301,7 @@ export class LeaveRequestService {
    * - APPROVED WEEKLY requests (which do not touch annual ledger) can be amended to
    *   today/future dates if the new week's weekly limit and overlap checks pass.
    * - APPROVED ANNUAL / UNPAID / COMPENSATORY requests cannot be amended here
-   *   because they are already decided by HCNS / posted to the ledger.
+   *   because they are already approved / posted to the ledger.
    */
   amendSchedule(
     params: {
@@ -277,7 +331,7 @@ export class LeaveRequestService {
       }
     }
 
-    return inImmediateTransaction(this.db, () => {
+    const result = inImmediateTransaction(this.db, () => {
       const employee = this.employees.requireActiveByCode(params.employeeCode);
       const target = this.requests.findAmendCandidate(
         employee.id,
@@ -296,7 +350,7 @@ export class LeaveRequestService {
 
       if (target.status === 'APPROVED' && target.leaveType !== 'WEEKLY') {
         throw new BusinessRuleError(
-          'Đơn nghỉ này đã được HCNS duyệt. Vui lòng liên hệ HCNS để điều chỉnh hoặc hủy đơn.',
+          'Đơn nghỉ này đã được duyệt. Vui lòng liên hệ quản lý Bảo Dưỡng để điều chỉnh hoặc hủy đơn.',
           'APPROVED_REQUEST_CANNOT_AMEND',
         );
       }
@@ -304,7 +358,7 @@ export class LeaveRequestService {
       const today = todayIn(this.options.businessTimezone, this.clock.now());
       if (target.status === 'APPROVED' && compareIsoDates(params.newStartDate, today) < 0) {
         throw new BusinessRuleError(
-          'Không thể tự đính chính đơn nghỉ tuần đã duyệt sang ngày trong quá khứ. Vui lòng liên hệ HCNS.',
+          'Không thể tự đính chính đơn nghỉ tuần đã duyệt sang ngày trong quá khứ. Vui lòng liên hệ quản lý Bảo Dưỡng.',
           'PAST_DATE_AMEND_NOT_ALLOWED',
         );
       }
@@ -390,6 +444,12 @@ export class LeaveRequestService {
 
       return { previous: target, updated };
     });
+
+    if (result.previous.status === 'APPROVED' || result.updated.status === 'APPROVED') {
+      this.workSchedules?.scheduleLeaveSync(result.previous);
+      this.workSchedules?.scheduleLeaveSync(result.updated);
+    }
+    return result;
   }
 
   /**
@@ -409,7 +469,7 @@ export class LeaveRequestService {
     },
     ctx: ActorContext,
   ): CancelRequestResult {
-    return inImmediateTransaction(this.db, () => {
+    const result = inImmediateTransaction(this.db, () => {
       const employee = this.employees.requireActiveByCode(params.employeeCode);
       const candidates = this.requests.findCancelCandidates(
         employee.id,
@@ -462,6 +522,10 @@ export class LeaveRequestService {
         }
       }
 
+      if (target.status === 'APPROVED' && target.leaveType === 'COMPENSATORY' && this.overtime) {
+        this.overtime.refundOnLeaveCancel(target, ctx);
+      }
+
       const cancelled = this.requests.findById(target.id)!;
 
       this.audit.record(
@@ -481,5 +545,252 @@ export class LeaveRequestService {
 
       return { previous: target, cancelled };
     });
+
+    if (result.previous.status === 'APPROVED') {
+      this.workSchedules?.scheduleLeaveSync(result.previous);
+    }
+    return result;
+  }
+
+  updateByAdmin(id: string, rawInput: unknown, ctx: ActorContext): LeaveRequest {
+    const input = parseOrThrow(leaveRequestAdminUpdateSchema, rawInput);
+    const result = inImmediateTransaction(this.db, () => {
+      const current = this.requests.findById(id);
+      if (!current) {
+        throw new NotFoundError('Không tìm thấy đơn nghỉ.', 'LEAVE_REQUEST_NOT_FOUND');
+      }
+
+      const nextLeaveType = input.leaveType ?? current.leaveType;
+      const nextSession = input.session ?? current.session;
+      const nextStartDate = input.startDate ?? current.startDate;
+      const nextEndDate = input.endDate ?? (input.startDate && input.endDate === undefined && current.startDate === current.endDate ? input.startDate : current.endDate);
+      const nextReason = input.reason === undefined ? current.reason : input.reason?.trim() || null;
+
+      if (nextEndDate < nextStartDate) {
+        throw new ValidationError('Ngày kết thúc phải sau hoặc bằng ngày bắt đầu.');
+      }
+      const nextDayCount = inclusiveDayCount(nextStartDate, nextEndDate);
+      if (nextDayCount > this.options.maxRangeDays) {
+        throw new ValidationError(
+          `Khoảng ngày nghỉ vượt quá giới hạn kỹ thuật ${this.options.maxRangeDays} ngày.`,
+        );
+      }
+      if (nextLeaveType === 'WEEKLY' && nextStartDate !== nextEndDate) {
+        throw new ValidationError('Nghỉ tuần chỉ được đăng ký cho một ngày duy nhất.');
+      }
+      if (TYPES_REQUIRING_REASON.includes(nextLeaveType) && !(nextReason && nextReason.trim().length > 0)) {
+        throw new ValidationError('Lý do nghỉ là bắt buộc với loại nghỉ này.');
+      }
+
+      const nextCompHours =
+        nextLeaveType === 'COMPENSATORY'
+          ? input.compHours !== undefined && input.compHours !== null
+            ? Math.round(input.compHours * 100) / 100
+            : current.compHours ?? (nextSession === 'FULL_DAY' ? 8 : 4)
+          : null;
+
+      const nextUnits = durationUnits(nextStartDate, nextEndDate, nextSession);
+      const nextWeekKey = nextLeaveType === 'WEEKLY' ? isoWeekKey(nextStartDate) : null;
+
+      if (current.status !== 'REJECTED') {
+        const conflicts = this.requests
+          .findActiveOverlapping(current.employeeId, nextStartDate, nextEndDate)
+          .filter((r) => r.id !== id && sessionsOverlap(r.session, nextSession));
+        if (conflicts.length > 0) {
+          throw new ConflictError('Ngày nghỉ bị trùng lịch với một đơn nghỉ khác.', 'LEAVE_OVERLAP');
+        }
+      }
+
+      if (current.status === 'APPROVED') {
+        if (nextLeaveType === 'WEEKLY' && nextWeekKey) {
+          const used = this.requests.sumApprovedWeeklyUnitsExcluding(
+            current.employeeId,
+            nextWeekKey,
+            id,
+          );
+          if (used + nextUnits > WEEKLY_MAX_UNITS_PER_WEEK) {
+            throw new ConflictError(
+              `Tuần ${nextWeekKey} không đủ hạn mức nghỉ tuần còn lại (tối đa 1 ngày / ${WEEKLY_MAX_UNITS_PER_WEEK} buổi mỗi tuần).`,
+              'WEEKLY_LIMIT_EXCEEDED',
+            );
+          }
+        }
+
+        // Refund old annual leave if changed away or dates changed
+        if (current.leaveType === 'ANNUAL' && this.balances) {
+          const oldPerYear = durationUnitsByYear(current.startDate, current.endDate, current.session);
+          for (const [year, units] of oldPerYear) {
+            this.balances.post(
+              current.employeeId,
+              year,
+              'ADJUSTMENT',
+              units,
+              `Hoàn phép năm do sửa đơn ${id} (${current.startDate} -> ${current.endDate})`,
+              ctx,
+              id,
+            );
+          }
+        }
+
+        // Debit new annual leave if ANNUAL
+        if (nextLeaveType === 'ANNUAL' && this.balances) {
+          const newPerYear = durationUnitsByYear(nextStartDate, nextEndDate, nextSession);
+          for (const [year, units] of newPerYear) {
+            const yearEndIso = `${year}-12-31`;
+            const segmentEnd = nextEndDate <= yearEndIso ? nextEndDate : yearEndIso;
+            const segmentMonth = Number(segmentEnd.slice(5, 7));
+            const availableForMonth = this.balances.getAvailableUnitsForMonth(
+              current.employeeId,
+              year,
+              segmentMonth,
+            );
+            if (availableForMonth !== null && availableForMonth < units) {
+              throw new BusinessRuleError(
+                `Số dư phép năm không đủ (tích lũy đến tháng ${segmentMonth}/${year} còn ${availableForMonth / 2} ngày, cần ${units / 2} ngày).`,
+                'INSUFFICIENT_ANNUAL_BALANCE',
+              );
+            }
+            this.balances.post(
+              current.employeeId,
+              year,
+              'ADJUSTMENT',
+              -units,
+              `Trừ phép năm do sửa đơn ${id} (${nextStartDate} -> ${nextEndDate})`,
+              ctx,
+              id,
+            );
+          }
+        }
+
+        if ((current.leaveType === 'COMPENSATORY' || nextLeaveType === 'COMPENSATORY') && this.overtime) {
+          const draftUpdated: LeaveRequest = {
+            ...current,
+            leaveType: nextLeaveType,
+            session: nextSession,
+            startDate: nextStartDate,
+            endDate: nextEndDate,
+            dayCount: nextDayCount,
+            durationUnits: nextUnits,
+            compHours: nextCompHours,
+            weekKey: nextWeekKey,
+            reason: nextReason,
+          };
+          this.overtime.recalculateForLeaveUpdate(current, draftUpdated, ctx);
+        }
+      } else if (
+        (current.status === 'PENDING' || current.status === 'SUBMITTED') &&
+        nextLeaveType === 'COMPENSATORY' &&
+        nextCompHours !== null &&
+        this.overtime
+      ) {
+        const balance = this.overtime.getBalance(current.employeeId);
+        const currentHeld =
+          current.leaveType === 'COMPENSATORY' && current.compHours ? current.compHours : 0;
+        if (nextCompHours > balance.usableHours + currentHeld + 0.001) {
+          throw new BusinessRuleError(
+            `Không đủ giờ nghỉ bù khả dụng (còn ${formatCompHoursNumber(balance.usableHours + currentHeld)}h, yêu cầu ${formatCompHoursNumber(nextCompHours)}h).`,
+            'INSUFFICIENT_COMP_HOURS',
+          );
+        }
+      }
+
+      const now = this.clock.now().toISOString();
+      this.requests.updateAdminFields({
+        id,
+        leaveType: nextLeaveType,
+        session: nextSession,
+        startDate: nextStartDate,
+        endDate: nextEndDate,
+        dayCount: nextDayCount,
+        durationUnits: nextUnits,
+        compHours: nextCompHours,
+        weekKey: nextWeekKey,
+        reason: nextReason,
+        updatedAt: now,
+      });
+
+      const updated = this.requests.findById(id)!;
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.LEAVE_REQUEST_UPDATED,
+        { type: 'leave_request', id },
+        {
+          employeeId: current.employeeId,
+          from: {
+            leaveType: current.leaveType,
+            session: current.session,
+            startDate: current.startDate,
+            endDate: current.endDate,
+            compHours: current.compHours,
+          },
+          to: {
+            leaveType: updated.leaveType,
+            session: updated.session,
+            startDate: updated.startDate,
+            endDate: updated.endDate,
+            compHours: updated.compHours,
+          },
+        },
+      );
+      return { previous: current, updated };
+    });
+
+    if (result.previous.status === 'APPROVED' || result.updated.status === 'APPROVED') {
+      this.workSchedules?.scheduleLeaveSync(result.previous);
+      this.workSchedules?.scheduleLeaveSync(result.updated);
+    }
+    return result.updated;
+  }
+
+  deleteByAdmin(id: string, ctx: ActorContext): LeaveRequest {
+    const previous = inImmediateTransaction(this.db, () => {
+      const current = this.requests.findById(id);
+      if (!current) {
+        throw new NotFoundError('Không tìm thấy đơn nghỉ.', 'LEAVE_REQUEST_NOT_FOUND');
+      }
+
+      if (current.status === 'APPROVED') {
+        if (current.leaveType === 'ANNUAL' && this.balances) {
+          const perYear = durationUnitsByYear(current.startDate, current.endDate, current.session);
+          for (const [year, units] of perYear) {
+            this.balances.post(
+              current.employeeId,
+              year,
+              'ADJUSTMENT',
+              units,
+              `Hoàn phép năm do quản trị xóa đơn ${id} (${current.startDate} -> ${current.endDate})`,
+              ctx,
+              id,
+            );
+          }
+        }
+        if (current.leaveType === 'COMPENSATORY' && this.overtime) {
+          this.overtime.refundOnLeaveCancel(current, ctx);
+        }
+      }
+
+      const now = this.clock.now().toISOString();
+      this.requests.softDelete(id, now);
+
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.LEAVE_REQUEST_DELETED,
+        { type: 'leave_request', id },
+        {
+          employeeId: current.employeeId,
+          leaveType: current.leaveType,
+          status: current.status,
+          startDate: current.startDate,
+          endDate: current.endDate,
+        },
+      );
+
+      return current;
+    });
+
+    if (previous.status === 'APPROVED') {
+      this.workSchedules?.scheduleLeaveSync(previous);
+    }
+    return previous;
   }
 }

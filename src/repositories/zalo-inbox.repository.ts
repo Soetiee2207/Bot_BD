@@ -8,6 +8,7 @@ import { newId } from '../shared/ids.js';
 
 interface ZaloInboxRow {
   id: string;
+  bot_id: string | null;
   source: ZaloInboxSource;
   event_name: string;
   source_message_id: string | null;
@@ -28,6 +29,7 @@ interface ZaloInboxRow {
 function map(row: ZaloInboxRow): ZaloInboxEvent {
   return {
     id: row.id,
+    botId: row.bot_id ?? null,
     source: row.source,
     eventName: row.event_name,
     sourceMessageId: row.source_message_id,
@@ -59,6 +61,7 @@ export function sanitizeInboxPayload(payload: unknown, secrets: Array<string | n
 }
 
 export interface EnqueueInboxInput {
+  botId?: string | null;
   source: ZaloInboxSource;
   eventName: string;
   sourceMessageId: string | null;
@@ -81,11 +84,14 @@ export class ZaloInboxRepository {
   enqueue(input: EnqueueInboxInput): EnqueueInboxResult {
     const payloadJson = sanitizeInboxPayload(input.payload, input.secretsToRedact);
     const normalizedMessageId = input.sourceMessageId?.trim() || null;
+    const botId = input.botId?.trim() || null;
     return inImmediateTransaction(this.db, () => {
       if (normalizedMessageId) {
         const existing = this.db
-          .prepare('SELECT * FROM zalo_inbox_events WHERE source_message_id = ?')
-          .get(normalizedMessageId) as ZaloInboxRow | undefined;
+          .prepare(
+            "SELECT * FROM zalo_inbox_events WHERE COALESCE(bot_id, '') = COALESCE(?, '') AND source_message_id = ?",
+          )
+          .get(botId, normalizedMessageId) as ZaloInboxRow | undefined;
         if (existing) {
           return { inserted: false, event: map(existing) };
         }
@@ -95,17 +101,18 @@ export class ZaloInboxRepository {
       this.db
         .prepare(
           `INSERT INTO zalo_inbox_events (
-             id, source, event_name, source_message_id, zalo_chat_id, zalo_user_id,
+             id, bot_id, source, event_name, source_message_id, zalo_chat_id, zalo_user_id,
              payload_json, status, attempts, max_attempts, next_retry_at, last_error,
              reply_sent, processed_at, created_at, updated_at
            ) VALUES (
-             @id, @source, @eventName, @sourceMessageId, @zaloChatId, @zaloUserId,
+             @id, @botId, @source, @eventName, @sourceMessageId, @zaloChatId, @zaloUserId,
              @payloadJson, 'RECEIVED', 0, @maxAttempts, NULL, NULL,
              0, NULL, @nowIso, @nowIso
            )`,
         )
         .run({
           id,
+          botId,
           source: input.source,
           eventName: input.eventName,
           sourceMessageId: normalizedMessageId,

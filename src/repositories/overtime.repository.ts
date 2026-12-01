@@ -1,0 +1,241 @@
+import type { Db } from '../database/connection.js';
+import type {
+  CompHourTransaction,
+  EmployeeCompHoursSummary,
+  OvertimeRecord,
+} from '../domain/entities.js';
+
+interface OvertimeRow {
+  id: string;
+  employee_id: string;
+  work_date: string;
+  hours: number;
+  work_description: string;
+  recorded_by_employee_id: string | null;
+  source: 'ZALO' | 'ADMIN';
+  source_message_id: string | null;
+  created_at: string;
+}
+
+interface CompHourTxRow {
+  id: string;
+  employee_id: string;
+  delta_hours: number;
+  reason: string;
+  ref_overtime_id: string | null;
+  ref_leave_request_id: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+interface CompHoursViewRow {
+  employee_id: string;
+  available_hours: number;
+  pending_hours: number;
+}
+
+function mapOvertime(r: OvertimeRow): OvertimeRecord {
+  return {
+    id: r.id,
+    employeeId: r.employee_id,
+    workDate: r.work_date,
+    hours: r.hours,
+    workDescription: r.work_description,
+    recordedByEmployeeId: r.recorded_by_employee_id,
+    source: r.source,
+    sourceMessageId: r.source_message_id,
+    createdAt: r.created_at,
+  };
+}
+
+function mapTx(r: CompHourTxRow): CompHourTransaction {
+  return {
+    id: r.id,
+    employeeId: r.employee_id,
+    deltaHours: r.delta_hours,
+    reason: r.reason,
+    refOvertimeId: r.ref_overtime_id,
+    refLeaveRequestId: r.ref_leave_request_id,
+    createdBy: r.created_by,
+    createdAt: r.created_at,
+  };
+}
+
+function roundHours(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+export class OvertimeRepository {
+  constructor(private readonly db: Db) {}
+
+  findById(id: string): OvertimeRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM overtime_records WHERE id = ? AND is_deleted = 0')
+      .get(id) as OvertimeRow | undefined;
+    return row ? mapOvertime(row) : null;
+  }
+
+  findBySourceMessageAndEmployee(
+    source: 'ZALO' | 'ADMIN',
+    sourceMessageId: string,
+    employeeId: string,
+  ): OvertimeRecord | null {
+    const row = this.db
+      .prepare(
+        'SELECT * FROM overtime_records WHERE source = ? AND source_message_id = ? AND employee_id = ? AND is_deleted = 0',
+      )
+      .get(source, sourceMessageId, employeeId) as OvertimeRow | undefined;
+    return row ? mapOvertime(row) : null;
+  }
+
+  updateRecord(params: { id: string; workDate: string; hours: number; workDescription: string }): void {
+    this.db
+      .prepare(
+        `UPDATE overtime_records
+         SET work_date = @workDate, hours = @hours, work_description = @workDescription
+         WHERE id = @id AND is_deleted = 0`,
+      )
+      .run(params);
+  }
+
+  softDeleteRecord(id: string): void {
+    this.db.prepare('UPDATE overtime_records SET is_deleted = 1 WHERE id = ?').run(id);
+  }
+
+  insertRecord(rec: OvertimeRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO overtime_records (
+           id, employee_id, work_date, hours, work_description,
+           recorded_by_employee_id, source, source_message_id, created_at
+         ) VALUES (
+           @id, @employeeId, @workDate, @hours, @workDescription,
+           @recordedByEmployeeId, @source, @sourceMessageId, @createdAt
+         )`,
+      )
+      .run(rec);
+  }
+
+  insertTransaction(tx: CompHourTransaction): void {
+    this.db
+      .prepare(
+        `INSERT INTO comp_hour_transactions (
+           id, employee_id, delta_hours, reason,
+           ref_overtime_id, ref_leave_request_id, created_by, created_at
+         ) VALUES (
+           @id, @employeeId, @deltaHours, @reason,
+           @refOvertimeId, @refLeaveRequestId, @createdBy, @createdAt
+         )`,
+      )
+      .run(tx);
+  }
+
+  hasDeductionForLeaveRequest(leaveRequestId: string): boolean {
+    const row = this.db
+      .prepare(
+        'SELECT COALESCE(SUM(delta_hours), 0) AS net FROM comp_hour_transactions WHERE ref_leave_request_id = ?',
+      )
+      .get(leaveRequestId) as { net: number };
+    return row.net < -0.001;
+  }
+
+  netDeductedForLeaveRequest(leaveRequestId: string): number {
+    const row = this.db
+      .prepare(
+        'SELECT COALESCE(-SUM(delta_hours), 0) AS deducted FROM comp_hour_transactions WHERE ref_leave_request_id = ?',
+      )
+      .get(leaveRequestId) as { deducted: number };
+    return roundHours(Math.max(0, row.deducted));
+  }
+
+  getBalance(employeeId: string): EmployeeCompHoursSummary {
+    const row = this.db
+      .prepare('SELECT employee_id, available_hours, pending_hours FROM v_employee_comp_hours WHERE employee_id = ?')
+      .get(employeeId) as CompHoursViewRow | undefined;
+    if (!row) {
+      return { employeeId, availableHours: 0, pendingHours: 0, usableHours: 0 };
+    }
+    const availableHours = roundHours(row.available_hours);
+    const pendingHours = roundHours(row.pending_hours);
+    const usableHours = roundHours(Math.max(0, availableHours - pendingHours));
+    return { employeeId, availableHours, pendingHours, usableHours };
+  }
+
+  getBalancesMap(employeeIds: string[]): Map<string, EmployeeCompHoursSummary> {
+    const map = new Map<string, EmployeeCompHoursSummary>();
+    if (employeeIds.length === 0) return map;
+
+    const placeholders = employeeIds.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT employee_id, available_hours, pending_hours
+         FROM v_employee_comp_hours
+         WHERE employee_id IN (${placeholders})`,
+      )
+      .all(...employeeIds) as CompHoursViewRow[];
+
+    for (const row of rows) {
+      const availableHours = roundHours(row.available_hours);
+      const pendingHours = roundHours(row.pending_hours);
+      map.set(row.employee_id, {
+        employeeId: row.employee_id,
+        availableHours,
+        pendingHours,
+        usableHours: roundHours(Math.max(0, availableHours - pendingHours)),
+      });
+    }
+    return map;
+  }
+
+  listRecords(filter: {
+    employeeId?: string;
+    from?: string;
+    to?: string;
+    limit: number;
+    offset: number;
+  }): { items: OvertimeRecord[]; total: number } {
+    const where: string[] = ['is_deleted = 0'];
+    const params: Record<string, unknown> = { limit: filter.limit, offset: filter.offset };
+
+    if (filter.employeeId) {
+      where.push('employee_id = @employeeId');
+      params.employeeId = filter.employeeId;
+    }
+    if (filter.from) {
+      where.push('work_date >= @from');
+      params.from = filter.from;
+    }
+    if (filter.to) {
+      where.push('work_date <= @to');
+      params.to = filter.to;
+    }
+
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const total = (
+      this.db.prepare(`SELECT COUNT(*) AS c FROM overtime_records ${whereSql}`).get(params) as {
+        c: number;
+      }
+    ).c;
+
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM overtime_records ${whereSql}
+         ORDER BY work_date DESC, created_at DESC LIMIT @limit OFFSET @offset`,
+      )
+      .all(params) as OvertimeRow[];
+
+    return { items: rows.map(mapOvertime), total };
+  }
+
+  listTransactions(employeeId: string, limit = 100): CompHourTransaction[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM comp_hour_transactions
+         WHERE employee_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?`,
+      )
+      .all(employeeId, limit) as CompHourTxRow[];
+    return rows.map(mapTx);
+  }
+}

@@ -17,6 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { useAuth } from '@/hooks/use-auth';
 import { normalizeApiError } from '@/services/api.client';
 import { employeeService } from '@/services/employee.service';
 import type { Employee } from '@/types/employee.types';
@@ -37,11 +38,17 @@ export function EmployeeFormDialog({
   onOpenChange,
   onSaved,
 }: EmployeeFormDialogProps) {
+  const { user } = useAuth();
+  const isDepartmentManager = user?.role === 'DEPARTMENT_MANAGER';
+  const lockedDepartment = isDepartmentManager ? user?.department ?? '' : '';
   const isEdit = employee !== null;
 
   const [employeeCode, setEmployeeCode] = useState('');
   const [fullName, setFullName] = useState('');
   const [department, setDepartment] = useState('');
+  const [position, setPosition] = useState('');
+  const [teamName, setTeamName] = useState('');
+  const [canRegisterZalo, setCanRegisterZalo] = useState(false);
   const [phone, setPhone] = useState('');
   const [zaloUserId, setZaloUserId] = useState('');
   const [isActive, setIsActive] = useState(true);
@@ -53,25 +60,33 @@ export function EmployeeFormDialog({
     if (employee) {
       setEmployeeCode(employee.employeeCode);
       setFullName(employee.fullName);
-      setDepartment(employee.department ?? '');
+      setDepartment(isDepartmentManager ? lockedDepartment : employee.department ?? '');
+      setPosition(employee.position ?? '');
+      setTeamName(employee.teamName ?? '');
+      setCanRegisterZalo(employee.canRegisterZalo);
       setPhone(employee.phone ?? '');
       setZaloUserId(employee.zaloUserId ?? '');
       setIsActive(employee.isActive);
     } else {
       setEmployeeCode('');
       setFullName('');
-      setDepartment('');
+      setDepartment(isDepartmentManager ? lockedDepartment : 'BD');
+      setPosition('');
+      setTeamName('');
+      setCanRegisterZalo(false);
       setPhone('');
       setZaloUserId('');
       setIsActive(true);
     }
     setErrorMessage(null);
-  }, [open, employee]);
+  }, [open, employee, isDepartmentManager, lockedDepartment]);
 
   const validate = (): string | null => {
     const code = employeeCode.trim();
     const name = fullName.trim();
     const dept = department.trim();
+    const pos = position.trim();
+    const team = teamName.trim();
     const phoneVal = phone.trim();
     const zaloVal = zaloUserId.trim();
 
@@ -93,6 +108,12 @@ export function EmployeeFormDialog({
     if (dept.length > 100) {
       return 'Phòng ban tối đa 100 ký tự.';
     }
+    if (pos.length > 150) {
+      return 'Chức vụ tối đa 150 ký tự.';
+    }
+    if (team.length > 100) {
+      return 'Tên tổ tối đa 100 ký tự.';
+    }
     if (phoneVal && !PHONE_REGEX.test(phoneVal)) {
       return 'Số điện thoại không hợp lệ.';
     }
@@ -113,6 +134,8 @@ export function EmployeeFormDialog({
     const code = employeeCode.trim();
     const name = fullName.trim();
     const dept = department.trim();
+    const pos = position.trim();
+    const team = teamName.trim();
     const phoneVal = phone.trim();
     const zaloVal = zaloUserId.trim();
 
@@ -126,6 +149,9 @@ export function EmployeeFormDialog({
           employeeCode: code,
           fullName: name,
           department: dept ? dept : null,
+          position: pos ? pos : null,
+          teamName: team ? team : null,
+          canRegisterZalo,
           phone: phoneVal ? phoneVal : null,
           zaloUserId: zaloVal ? zaloVal : null,
           isActive,
@@ -136,6 +162,9 @@ export function EmployeeFormDialog({
           employeeCode: code,
           fullName: name,
           department: dept ? dept : null,
+          position: pos ? pos : null,
+          teamName: team ? team : null,
+          canRegisterZalo,
           phone: phoneVal ? phoneVal : null,
           zaloUserId: zaloVal ? zaloVal : null,
         });
@@ -206,10 +235,59 @@ export function EmployeeFormDialog({
               id="department"
               value={department}
               onChange={(e) => setDepartment(e.target.value)}
-              placeholder="Ví dụ: HCNS"
+              placeholder="Ví dụ: BD"
+              disabled={submitting || isDepartmentManager}
+            />
+            {isDepartmentManager && (
+              <p className="text-[11px] text-muted-foreground">
+                Tự động gán theo phòng ban bạn quản lý ({lockedDepartment}).
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="position" className="block text-xs font-medium text-foreground">
+              Chức vụ
+            </label>
+            <Input
+              id="position"
+              value={position}
+              onChange={(e) => setPosition(e.target.value)}
+              placeholder="Ví dụ: TBP, Lái máy, Phun tưới... (có thể để trống)"
               disabled={submitting}
             />
           </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="teamName" className="block text-xs font-medium text-foreground">
+              Tổ chuyên môn
+            </label>
+            <Input
+              id="teamName"
+              list="bd-team-suggestions"
+              value={teamName}
+              onChange={(e) => setTeamName(e.target.value)}
+              placeholder="Tổ Máy, Tổ Cảnh quan, Tổ Phun tưới & BVTV"
+              disabled={submitting}
+            />
+            <datalist id="bd-team-suggestions">
+              <option value="Tổ Máy" />
+              <option value="Tổ Cảnh quan" />
+              <option value="Tổ Phun tưới & BVTV" />
+            </datalist>
+          </div>
+
+          <label className="flex items-center gap-2 rounded-md border px-3 py-2 text-xs">
+            <input
+              type="checkbox"
+              checked={canRegisterZalo}
+              onChange={(e) => setCanRegisterZalo(e.target.checked)}
+              disabled={submitting}
+            />
+            <span className="font-medium text-foreground">
+              Cho phép định danh (dk &amp; nhắn lệnh Zalo)
+            </span>
+          </label>
 
           <div className="space-y-1.5">
             <label htmlFor="phone" className="block text-xs font-medium text-foreground">

@@ -44,6 +44,9 @@ export const employeeCreateSchema = z.object({
   employeeCode: employeeCodeSchema,
   fullName: z.string().trim().min(1, 'Họ tên là bắt buộc.').max(150),
   department: z.string().trim().max(100, 'Phòng ban tối đa 100 ký tự.').nullish(),
+  position: z.string().trim().max(150, 'Chức vụ tối đa 150 ký tự.').nullish(),
+  teamName: z.string().trim().max(100, 'Tên tổ tối đa 100 ký tự.').nullish(),
+  canRegisterZalo: z.boolean().optional(),
   phone: phoneSchema.nullish(),
   zaloUserId: zaloUserIdSchema.nullish(),
   isActive: z.boolean().optional(),
@@ -56,6 +59,9 @@ export const employeeUpdateSchema = z
     employeeCode: employeeCodeSchema.optional(),
     fullName: z.string().trim().min(1).max(150).optional(),
     department: z.string().trim().max(100, 'Phòng ban tối đa 100 ký tự.').nullable().optional(),
+    position: z.string().trim().max(150, 'Chức vụ tối đa 150 ký tự.').nullable().optional(),
+    teamName: z.string().trim().max(100, 'Tên tổ tối đa 100 ký tự.').nullable().optional(),
+    canRegisterZalo: z.boolean().optional(),
     phone: phoneSchema.nullable().optional(),
     zaloUserId: zaloUserIdSchema.nullable().optional(),
     isActive: z.boolean().optional(),
@@ -66,6 +72,13 @@ export type EmployeeUpdateInput = z.input<typeof employeeUpdateSchema>;
 
 export const employeeListQuerySchema = paginationSchema.extend({
   search: z.string().trim().max(100).optional(),
+  department: z.string().trim().max(100).optional(),
+  position: z.string().trim().max(150).optional(),
+  teamName: z.string().trim().max(100).optional(),
+  canRegisterZalo: z
+    .enum(['true', 'false', '1', '0'])
+    .transform((v) => v === 'true' || v === '1')
+    .optional(),
   isActive: z
     .enum(['true', 'false', '1', '0'])
     .transform((v) => v === 'true' || v === '1')

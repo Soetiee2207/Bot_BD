@@ -1,7 +1,9 @@
 import type { FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastify';
 import type { AppConfig } from '../config/env.js';
+import { sameDepartment } from '../domain/department.js';
 import type { ActorContext } from '../services/audit.service.js';
 import type { AuthService, AuthenticatedSession } from '../services/auth.service.js';
+import { ForbiddenError } from '../shared/errors.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -72,4 +74,41 @@ export function createRequireAdminHook(authService: AuthService): preHandlerHook
       ipAddress: request.ip ?? null,
     };
   };
+}
+
+export function createRequireSuperAdminHook(): preHandlerHookHandler {
+  return async function requireSuperAdmin(request: FastifyRequest) {
+    if (request.auth?.admin.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenError(
+        'Chỉ Admin chính mới có quyền thực hiện thao tác này.',
+        'SUPER_ADMIN_REQUIRED',
+      );
+    }
+  };
+}
+
+/**
+ * Returns the enforced department name for DEPARTMENT_MANAGER, or `null` for
+ * SUPER_ADMIN (unrestricted company-wide access).
+ */
+export function getDepartmentScope(request: FastifyRequest): string | null {
+  const admin = request.auth?.admin;
+  if (!admin || admin.role === 'SUPER_ADMIN') {
+    return null;
+  }
+  return admin.department;
+}
+
+export function assertDepartmentAccess(
+  request: FastifyRequest,
+  targetDepartment: string | null | undefined,
+): void {
+  const scope = getDepartmentScope(request);
+  if (!scope) return;
+  if (!sameDepartment(scope, targetDepartment)) {
+    throw new ForbiddenError(
+      'Bạn không có quyền truy cập dữ liệu của phòng ban khác.',
+      'DEPARTMENT_FORBIDDEN',
+    );
+  }
 }

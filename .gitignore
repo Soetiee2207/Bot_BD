@@ -25,6 +25,7 @@ data/
 # Logs
 logs/
 *.log
+docs/
 
 # IDE & Editors
 .vscode/

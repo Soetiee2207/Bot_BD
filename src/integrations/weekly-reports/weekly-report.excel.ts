@@ -3,7 +3,9 @@ import type { Employee, LeaveRequest } from '../../domain/entities.js';
 import {
   LEAVE_SESSION_LABELS,
   LEAVE_STATUS_LABELS,
+  LEAVE_TYPE_EXCEL_CODES,
   LEAVE_TYPE_LABELS,
+  LEAVE_TYPES,
   type LeaveStatus,
   type LeaveType,
 } from '../../domain/leave.js';
@@ -90,12 +92,7 @@ export async function buildWeeklyExcelBuffer(input: WeeklyExcelInput): Promise<B
     APPROVED: 0,
     REJECTED: 0,
   };
-  const typeCounts: Record<LeaveType, number> = {
-    WEEKLY: 0,
-    ANNUAL: 0,
-    UNPAID: 0,
-    COMPENSATORY: 0,
-  };
+  const typeCounts = Object.fromEntries(LEAVE_TYPES.map((t) => [t, 0])) as Record<LeaveType, number>;
   for (const r of requests) {
     statusCounts[r.status] += 1;
     typeCounts[r.leaveType] += 1;
@@ -114,6 +111,7 @@ export async function buildWeeklyExcelBuffer(input: WeeklyExcelInput): Promise<B
     {
       employeeCode: string;
       fullName: string;
+      position: string;
       weeklySessions: number;
       annualDays: number;
       unpaidDays: number;
@@ -125,6 +123,7 @@ export async function buildWeeklyExcelBuffer(input: WeeklyExcelInput): Promise<B
     perEmpStats.set(emp.id, {
       employeeCode: emp.employeeCode,
       fullName: emp.fullName,
+      position: emp.position ?? '',
       weeklySessions: 0,
       annualDays: 0,
       unpaidDays: 0,
@@ -139,6 +138,7 @@ export async function buildWeeklyExcelBuffer(input: WeeklyExcelInput): Promise<B
       stat = {
         employeeCode: emp?.employeeCode ?? '—',
         fullName: emp?.fullName ?? r.employeeId,
+        position: emp?.position ?? '',
         weeklySessions: 0,
         annualDays: 0,
         unpaidDays: 0,
@@ -190,10 +190,16 @@ export async function buildWeeklyExcelBuffer(input: WeeklyExcelInput): Promise<B
     ['Số đơn đang chờ (PENDING / SUBMITTED)', statusCounts.PENDING + statusCounts.SUBMITTED],
     ['Số đơn bị từ chối (REJECTED)', statusCounts.REJECTED],
     ['Số nhân viên có lịch nghỉ đã duyệt', approvedEmployeeIds.size],
-    ['Nghỉ tuần (WEEKLY) - Tổng đơn / Đã duyệt', `${typeCounts.WEEKLY} đơn (${approvedWeeklySessions} buổi đã duyệt)`],
-    ['Nghỉ phép năm (ANNUAL) - Tổng đơn / Đã duyệt', `${typeCounts.ANNUAL} đơn (${approvedAnnualDays} ngày đã duyệt)`],
-    ['Nghỉ không lương (UNPAID) - Tổng đơn / Đã duyệt', `${typeCounts.UNPAID} đơn (${approvedUnpaidDays} ngày đã duyệt)`],
-    ['Nghỉ bù (COMPENSATORY) - Tổng đơn / Đã duyệt', `${typeCounts.COMPENSATORY} đơn (${approvedCompensatoryDays} ngày đã duyệt)`],
+    ['Nghỉ tuần (NT) - Tổng đơn / Đã duyệt', `${typeCounts.WEEKLY} đơn (${approvedWeeklySessions} buổi đã duyệt)`],
+    ['Nghỉ phép (NP) - Tổng đơn / Đã duyệt', `${typeCounts.ANNUAL} đơn (${approvedAnnualDays} ngày đã duyệt)`],
+    ['Nghỉ không lương (OL) - Tổng đơn / Đã duyệt', `${typeCounts.UNPAID} đơn (${approvedUnpaidDays} ngày đã duyệt)`],
+    ['Nghỉ bù (NB) - Tổng đơn / Đã duyệt', `${typeCounts.COMPENSATORY} đơn (${approvedCompensatoryDays} ngày đã duyệt)`],
+    ...(
+      ['HOLIDAY_COMP', 'WEEKLY_COMP', 'INSURANCE', 'MATERNITY', 'BUSINESS_TRIP', 'HOLIDAY'] as const
+    ).map((t): [string, string] => [
+      `${LEAVE_TYPE_LABELS[t]} (${LEAVE_TYPE_EXCEL_CODES[t]}) - Tổng đơn`,
+      `${typeCounts[t]} đơn`,
+    ]),
   ];
   for (const r of overviewRows) {
     styleDataRow(overviewSheet.addRow(r));
@@ -208,6 +214,7 @@ export async function buildWeeklyExcelBuffer(input: WeeklyExcelInput): Promise<B
     scheduleSheet.addRow([
       'Mã nhân viên',
       'Họ tên',
+      'Chức vụ',
       'Loại nghỉ',
       'Ngày bắt đầu',
       'Ngày kết thúc',
@@ -229,6 +236,7 @@ export async function buildWeeklyExcelBuffer(input: WeeklyExcelInput): Promise<B
       scheduleSheet.addRow([
         emp?.employeeCode ?? '—',
         emp?.fullName ?? r.employeeId,
+        emp?.position ?? '',
         LEAVE_TYPE_LABELS[r.leaveType],
         r.startDate,
         r.endDate,
@@ -251,6 +259,7 @@ export async function buildWeeklyExcelBuffer(input: WeeklyExcelInput): Promise<B
     empSheet.addRow([
       'Mã nhân viên',
       'Họ tên',
+      'Chức vụ',
       'Số session nghỉ tuần',
       'Số ngày phép năm đã duyệt',
       'Số ngày nghỉ không lương',
@@ -265,6 +274,7 @@ export async function buildWeeklyExcelBuffer(input: WeeklyExcelInput): Promise<B
       empSheet.addRow([
         s.employeeCode,
         s.fullName,
+        s.position,
         s.weeklySessions,
         s.annualDays,
         s.unpaidDays,
@@ -283,6 +293,7 @@ export async function buildWeeklyExcelBuffer(input: WeeklyExcelInput): Promise<B
       'Mã đơn',
       'Mã nhân viên',
       'Họ tên',
+      'Chức vụ',
       'Loại nghỉ',
       'Ngày bắt đầu',
       'Ngày kết thúc',
@@ -307,6 +318,7 @@ export async function buildWeeklyExcelBuffer(input: WeeklyExcelInput): Promise<B
         r.id,
         emp?.employeeCode ?? '—',
         emp?.fullName ?? r.employeeId,
+        emp?.position ?? '',
         LEAVE_TYPE_LABELS[r.leaveType],
         r.startDate,
         r.endDate,

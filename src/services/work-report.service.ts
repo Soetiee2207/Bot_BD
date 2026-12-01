@@ -1,0 +1,894 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { z } from 'zod';
+import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { addDaysIso, todayIn } from '../domain/calendar.js';
+import { resolveEmployeeName } from '../domain/employee-name-resolver.js';
+import {
+  WORK_REPORT_TEAM_KEYS,
+  WORK_REPORT_TEAM_LABELS,
+  type DailyWorkPlanItem,
+  type DailyWorkReport,
+  type DailyWorkReportEntry,
+  type WorkReportTeamKey,
+  type WorkReportTemplate,
+  type WorkReportTemplateKind,
+} from '../domain/entities.js';
+import { LEAVE_TYPE_LABELS, formatCompHoursNumber } from '../domain/leave.js';
+import { isValidXlsxBuffer } from '../integrations/work-schedules/work-schedule.excel.js';
+import { buildDailyReportExcelCopy, type TeamHeadcountSummary } from '../integrations/work-reports/daily-report.excel.js';
+import { normalizeSearchKey } from '../shared/text.js';
+import {
+  buildDailyPlanExcelCopy,
+  extractDailyPlanLayout,
+  type ApprovedLeaveForPlan,
+} from '../integrations/work-reports/daily-plan.excel.js';
+import type { EmployeeRepository } from '../repositories/employee.repository.js';
+import type { LeaveRequestRepository } from '../repositories/leave-request.repository.js';
+import type { WorkReportRepository } from '../repositories/work-report.repository.js';
+import type { Clock } from '../shared/clock.js';
+import { ConflictError, NotFoundError, ValidationError } from '../shared/errors.js';
+import { newId } from '../shared/ids.js';
+import { isoDateSchema, parseOrThrow } from '../validators/common.js';
+import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.service.js';
+
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+const teamKeySchema = z.enum(WORK_REPORT_TEAM_KEYS);
+const templateKindSchema = z.enum(['DAILY_REPORT', 'DAILY_PLAN']);
+const entryTypeSchema = z.enum(['DONE', 'NEXT_PLAN']);
+
+const uploadTemplateSchema = z.object({
+  templateKind: templateKindSchema,
+  name: z.string().trim().min(1).max(150).optional(),
+  fileName: z.string().trim().min(1, 'Tên file là bắt buộc.').max(255),
+  contentBase64: z.string().min(1, 'Nội dung file là bắt buộc.'),
+});
+
+const entryCreateSchema = z.object({
+  reportDate: isoDateSchema,
+  teamKey: teamKeySchema,
+  entryType: entryTypeSchema,
+  content: z.string().trim().min(1, 'Nội dung công việc là bắt buộc.').max(500),
+  adjustmentNote: z.string().trim().max(500).nullish(),
+  completionPct: z.string().trim().max(30).nullish(),
+});
+
+const entryUpdateSchema = z.object({
+  teamKey: teamKeySchema.optional(),
+  entryType: entryTypeSchema.optional(),
+  content: z.string().trim().min(1).max(500).optional(),
+  adjustmentNote: z.string().trim().max(500).nullable().optional(),
+  completionPct: z.string().trim().max(30).nullable().optional(),
+});
+
+const planItemCreateSchema = z.object({
+  planDate: isoDateSchema,
+  teamKey: teamKeySchema,
+  employeeCode: z.string().trim().max(32).nullish(),
+  employeeDisplayName: z.string().trim().min(1, 'Tên nhân viên là bắt buộc.').max(150),
+  shiftTime: z.string().trim().max(100).nullish(),
+  task1: z.string().trim().max(500).nullish(),
+  task1Pct: z.string().trim().max(30).nullish(),
+  task2: z.string().trim().max(500).nullish(),
+  task2Pct: z.string().trim().max(30).nullish(),
+  task3: z.string().trim().max(500).nullish(),
+  task3Pct: z.string().trim().max(30).nullish(),
+  note: z.string().trim().max(500).nullish(),
+});
+
+const planItemUpdateSchema = z.object({
+  teamKey: teamKeySchema.optional(),
+  employeeDisplayName: z.string().trim().min(1).max(150).optional(),
+  shiftTime: z.string().trim().max(100).nullable().optional(),
+  task1: z.string().trim().max(500).nullable().optional(),
+  task1Pct: z.string().trim().max(30).nullable().optional(),
+  task2: z.string().trim().max(500).nullable().optional(),
+  task2Pct: z.string().trim().max(30).nullable().optional(),
+  task3: z.string().trim().max(500).nullable().optional(),
+  task3Pct: z.string().trim().max(30).nullable().optional(),
+  note: z.string().trim().max(500).nullable().optional(),
+});
+
+export function inferTeamKeyFromText(rawTeamName: string | null | undefined): WorkReportTeamKey | null {
+  if (!rawTeamName) return null;
+  const norm = normalizeSearchKey(rawTeamName);
+
+  if (norm.includes('may') || norm === 'lm') return 'TO_MAY';
+  if (norm.includes('canh quan') || norm === 'cq') return 'TO_CANH_QUAN';
+  if (norm.includes('phun') || norm.includes('tuoi') || norm.includes('bvtv') || norm === 'pt') {
+    return 'TO_PHUN_TUOI';
+  }
+  return null;
+}
+
+export class WorkReportService {
+  constructor(
+    private readonly db: Db,
+    private readonly repo: WorkReportRepository,
+    private readonly employees: EmployeeRepository,
+    private readonly leaveRequests: LeaveRequestRepository,
+    private readonly audit: AuditService,
+    private readonly clock: Clock,
+    private readonly options: {
+      storageDir: string;
+      businessTimezone: string;
+    },
+  ) {}
+
+  private ensureReportRow(reportDate: string): DailyWorkReport {
+    const existing = this.repo.findReportByDate(reportDate);
+    if (existing) return existing;
+    const now = this.clock.now().toISOString();
+    const report: DailyWorkReport = {
+      id: newId(),
+      reportDate,
+      reportTemplateId: null,
+      reportCopyPath: null,
+      planTemplateId: null,
+      planCopyPath: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.repo.insertReport(report);
+    return report;
+  }
+
+  private getApprovedLeavesForDate(dateIso: string): ApprovedLeaveForPlan[] {
+    const allApproved = this.leaveRequests.list({
+      status: 'APPROVED',
+      from: dateIso,
+      to: dateIso,
+      limit: 1000,
+      offset: 0,
+    }).items;
+
+    const empMap = new Map(
+      this.employees.search({ limit: 5000, offset: 0 }).items.map((e) => [e.id, e]),
+    );
+
+    return allApproved.map((request) => {
+      const emp = empMap.get(request.employeeId);
+      return {
+        request,
+        employeeCode: emp?.employeeCode ?? request.employeeId,
+        fullName: emp?.fullName ?? request.employeeId,
+        teamName: emp?.teamName ?? null,
+      };
+    });
+  }
+
+  computeTeamHeadcounts(dateIso: string): TeamHeadcountSummary[] {
+    const activeEmployees = this.employees.search({ isActive: true, limit: 5000, offset: 0 }).items;
+    const approvedLeaves = this.getApprovedLeavesForDate(dateIso);
+    const leavesByEmp = new Map(approvedLeaves.map((l) => [l.request.employeeId, l]));
+
+    return WORK_REPORT_TEAM_KEYS.map((teamKey) => {
+      const members = activeEmployees.filter((e) => {
+        const inferred = inferTeamKeyFromText(e.teamName) ?? inferTeamKeyFromText(e.position);
+        return inferred === teamKey;
+      });
+      let morningAbsent = 0;
+      let afternoonAbsent = 0;
+      const leaveNames: string[] = [];
+
+      for (const m of members) {
+        const leave = leavesByEmp.get(m.id);
+        if (!leave) continue;
+        const typeLabel =
+          leave.request.leaveType === 'COMPENSATORY' && leave.request.compHours
+            ? `Nghỉ bù (NB-${formatCompHoursNumber(leave.request.compHours)})`
+            : LEAVE_TYPE_LABELS[leave.request.leaveType] ?? leave.request.leaveType;
+        if (leave.request.session === 'FULL_DAY') {
+          morningAbsent += 1;
+          afternoonAbsent += 1;
+          leaveNames.push(`${m.fullName} (${typeLabel})`);
+        } else if (leave.request.session === 'MORNING') {
+          morningAbsent += 1;
+          leaveNames.push(`${m.fullName} (Sáng - ${typeLabel})`);
+        } else {
+          afternoonAbsent += 1;
+          leaveNames.push(`${m.fullName} (Chiều - ${typeLabel})`);
+        }
+      }
+
+      return {
+        teamKey,
+        teamLabel: WORK_REPORT_TEAM_LABELS[teamKey],
+        totalEmployees: members.length,
+        morningPresent: Math.max(0, members.length - morningAbsent),
+        afternoonPresent: Math.max(0, members.length - afternoonAbsent),
+        leaveNamesText: leaveNames.join(', '),
+      };
+    });
+  }
+
+  listTemplates(): WorkReportTemplate[] {
+    return this.repo.listTemplates();
+  }
+
+  uploadTemplate(rawInput: unknown, ctx: ActorContext): WorkReportTemplate {
+    const input = parseOrThrow(uploadTemplateSchema, rawInput);
+    const base64Clean = input.contentBase64.includes(',')
+      ? input.contentBase64.split(',').pop()!.trim()
+      : input.contentBase64.trim();
+    const buffer = Buffer.from(base64Clean, 'base64');
+    if (buffer.length === 0) {
+      throw new ValidationError('File Excel rỗng.');
+    }
+    if (buffer.length > MAX_UPLOAD_BYTES) {
+      throw new ValidationError('Kích thước file vượt quá 15MB.');
+    }
+    if (!isValidXlsxBuffer(buffer)) {
+      throw new ValidationError('File tải lên không phải định dạng Excel (.xlsx) hợp lệ.');
+    }
+
+    const id = newId();
+    const templatesDir = path.resolve(this.options.storageDir, 'templates');
+    fs.mkdirSync(templatesDir, { recursive: true });
+    const filePath = path.join(templatesDir, `${input.templateKind.toLowerCase()}_${id}.xlsx`);
+    fs.writeFileSync(filePath, buffer);
+
+    const now = this.clock.now().toISOString();
+    const displayName =
+      input.name?.trim() ||
+      path.basename(input.fileName, path.extname(input.fileName)) ||
+      (input.templateKind === 'DAILY_REPORT' ? 'Mẫu Báo cáo ngày' : 'Mẫu Kế hoạch ngày');
+
+    const tpl: WorkReportTemplate = {
+      id,
+      templateKind: input.templateKind,
+      name: displayName,
+      originalFileName: path.basename(input.fileName),
+      filePath,
+      isActive: true,
+      uploadedBy: ctx.adminId,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    try {
+      inImmediateTransaction(this.db, () => {
+        this.repo.deactivateTemplatesByKind(input.templateKind, now);
+        this.repo.insertTemplate(tpl);
+        this.audit.record(
+          ctx,
+          AUDIT_ACTIONS.WORK_REPORT_TEMPLATE_UPLOADED,
+          { type: 'work_report_template', id: tpl.id },
+          { templateKind: tpl.templateKind, name: tpl.name },
+        );
+      });
+      return tpl;
+    } catch (err) {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      throw err;
+    }
+  }
+
+  private resolveTemplateFilePath(storedPath: string | null | undefined): string | null {
+    if (!storedPath) return null;
+    if (fs.existsSync(storedPath)) return storedPath;
+    // Handle cross-OS stored paths (e.g. /mnt/d/... saved in WSL when running on Windows)
+    const fallback = path.resolve(this.options.storageDir, 'templates', path.basename(storedPath));
+    return fs.existsSync(fallback) ? fallback : null;
+  }
+
+  deleteTemplate(id: string): void {
+    const existing = this.repo.findTemplateById(id);
+    if (!existing) {
+      throw new NotFoundError('Không tìm thấy file mẫu.', 'WORK_REPORT_TEMPLATE_NOT_FOUND');
+    }
+    if (existing.isActive) {
+      throw new ConflictError(
+        'Không thể xóa file Excel mẫu gốc đang được sử dụng. Hãy tải file mẫu mới để thay thế nếu cần.',
+        'CANNOT_DELETE_ACTIVE_BASE_TEMPLATE',
+      );
+    }
+    this.repo.deleteTemplate(id);
+    const diskPath = this.resolveTemplateFilePath(existing.filePath);
+    if (diskPath && fs.existsSync(diskPath)) {
+      fs.unlinkSync(diskPath);
+    }
+  }
+
+  async syncDailyReportExcel(reportDate: string): Promise<string> {
+    const report = inImmediateTransaction(this.db, () => this.ensureReportRow(reportDate));
+    const entries = this.repo.listEntries(report.id);
+    const nextDate = addDaysIso(reportDate, 1);
+    const headcounts = this.computeTeamHeadcounts(reportDate);
+    const nextHeadcounts = this.computeTeamHeadcounts(nextDate);
+    const activeTpl = this.repo.findActiveTemplate('DAILY_REPORT');
+
+    const buffer = await buildDailyReportExcelCopy({
+      templateFilePath: this.resolveTemplateFilePath(activeTpl?.filePath),
+      reportDate,
+      nextDate,
+      entries,
+      headcounts,
+      nextHeadcounts,
+    });
+
+    const outDir = path.resolve(this.options.storageDir, 'daily');
+    fs.mkdirSync(outDir, { recursive: true });
+    const copyPath = path.join(outDir, `BC_BD_${reportDate}.xlsx`);
+    fs.writeFileSync(copyPath, buffer);
+
+    this.repo.updateReportCopyPaths({
+      id: report.id,
+      reportTemplateId: activeTpl?.id ?? null,
+      reportCopyPath: copyPath,
+      updatedAt: this.clock.now().toISOString(),
+    });
+
+    return copyPath;
+  }
+
+  async syncDailyPlanExcel(planDate: string): Promise<string> {
+    const report = inImmediateTransaction(this.db, () => this.ensureReportRow(planDate));
+    const items = this.repo.listPlanItems(report.id);
+    const approvedLeaves = this.getApprovedLeavesForDate(planDate);
+    const activeTpl = this.repo.findActiveTemplate('DAILY_PLAN');
+    const employees = this.employees.search({ limit: 5000, offset: 0 }).items;
+
+    const buffer = await buildDailyPlanExcelCopy({
+      templateFilePath: this.resolveTemplateFilePath(activeTpl?.filePath),
+      planDate,
+      items,
+      approvedLeaves,
+      employees,
+    });
+
+    const outDir = path.resolve(this.options.storageDir, 'plans');
+    fs.mkdirSync(outDir, { recursive: true });
+    const copyPath = path.join(outDir, `KH_BD_${planDate}.xlsx`);
+    fs.writeFileSync(copyPath, buffer);
+
+    this.repo.updateReportCopyPaths({
+      id: report.id,
+      planTemplateId: activeTpl?.id ?? null,
+      planCopyPath: copyPath,
+      updatedAt: this.clock.now().toISOString(),
+    });
+
+    return copyPath;
+  }
+
+  async submitReportFromZalo(
+    params: {
+      reportDate: string;
+      teamKey: WorkReportTeamKey;
+      isSupplement?: boolean;
+      doneItems: Array<{ content: string; completionPct: string | null; adjustmentNote: string | null }>;
+      nextPlanItems: Array<{ content: string }>;
+      submittedByEmployeeId: string;
+      sourceMessageId: string;
+    },
+    ctx: ActorContext,
+  ): Promise<{ reportDate: string; teamKey: WorkReportTeamKey; doneCount: number; nextCount: number }> {
+    const now = this.clock.now().toISOString();
+
+    inImmediateTransaction(this.db, () => {
+      const report = this.ensureReportRow(params.reportDate);
+      // Idempotency: replace only rows belonging to the exact same Zalo message_id.
+      // Supplemental reports (`baocaongaybs`) always have a distinct message_id so they append cleanly.
+      this.repo.deleteEntriesByReportTeamAndSource(report.id, params.teamKey, params.sourceMessageId);
+
+      const existing = this.repo
+        .listEntries(report.id)
+        .filter((e) => e.teamKey === params.teamKey);
+      let nextDoneOrder = existing.filter((e) => e.entryType === 'DONE').length;
+      let nextPlanOrder = existing.filter((e) => e.entryType === 'NEXT_PLAN').length;
+
+      for (const item of params.doneItems) {
+        nextDoneOrder += 1;
+        const note = params.isSupplement
+          ? item.adjustmentNote
+            ? `Bổ sung • ${item.adjustmentNote}`
+            : 'Bổ sung'
+          : item.adjustmentNote;
+        this.repo.insertEntry({
+          id: newId(),
+          reportId: report.id,
+          teamKey: params.teamKey,
+          entryType: 'DONE',
+          sortOrder: nextDoneOrder,
+          content: item.content,
+          adjustmentNote: note,
+          completionPct: item.completionPct,
+          submittedByEmployeeId: params.submittedByEmployeeId,
+          sourceMessageId: params.sourceMessageId,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      for (const item of params.nextPlanItems) {
+        nextPlanOrder += 1;
+        this.repo.insertEntry({
+          id: newId(),
+          reportId: report.id,
+          teamKey: params.teamKey,
+          entryType: 'NEXT_PLAN',
+          sortOrder: nextPlanOrder,
+          content: item.content,
+          adjustmentNote: null,
+          completionPct: null,
+          submittedByEmployeeId: params.submittedByEmployeeId,
+          sourceMessageId: params.sourceMessageId,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WORK_REPORT_UPDATED,
+        { type: 'daily_work_report', id: report.id },
+        {
+          reportDate: params.reportDate,
+          teamKey: params.teamKey,
+          isSupplement: Boolean(params.isSupplement),
+          doneCount: params.doneItems.length,
+          nextCount: params.nextPlanItems.length,
+        },
+      );
+    });
+
+    await this.syncDailyReportExcel(params.reportDate);
+
+    return {
+      reportDate: params.reportDate,
+      teamKey: params.teamKey,
+      doneCount: params.doneItems.length,
+      nextCount: params.nextPlanItems.length,
+    };
+  }
+
+  async submitDailyPlanFromZalo(
+    params: {
+      planDate: string;
+      defaultTeamKey: WorkReportTeamKey;
+      rows: Array<{
+        employeeRef: string;
+        task1: string | null;
+        task2: string | null;
+        task3: string | null;
+        note: string | null;
+      }>;
+      submittedByEmployeeId: string;
+      sourceMessageId: string;
+    },
+    ctx: ActorContext,
+  ): Promise<{
+    planDate: string;
+    teamKey: WorkReportTeamKey;
+    savedCount: number;
+    recordedLines: string[];
+    approvedLeaveSummary: string[];
+  }> {
+    const baseMs = this.clock.now().getTime();
+    const recordedLines: string[] = [];
+    const activeEmployees = this.employees.listAll(true);
+    const submitter = this.employees.findById(params.submittedByEmployeeId);
+    const resolvedEmpByRowIdx = new Map<number, ReturnType<typeof this.employees.findByCode>>();
+
+    inImmediateTransaction(this.db, () => {
+      const report = this.ensureReportRow(params.planDate);
+      const hasGeneralItems = params.rows.some((r) => !r.employeeRef.trim());
+      if (hasGeneralItems) {
+        this.repo.deleteGeneralPlanItemsByReportAndTeam(report.id, params.defaultTeamKey);
+      }
+
+      let generalIdx = 0;
+      params.rows.forEach((row, idx) => {
+        const ts = new Date(baseMs + idx).toISOString();
+        const ref = row.employeeRef.trim();
+
+        if (!ref) {
+          generalIdx += 1;
+          const displayName = `Đầu việc #${generalIdx}`;
+          this.repo.insertPlanItem({
+            id: newId(),
+            reportId: report.id,
+            planDate: params.planDate,
+            teamKey: params.defaultTeamKey,
+            employeeId: null,
+            employeeDisplayName: displayName,
+            shiftTime: 'Kế hoạch ngày',
+            task1: row.task1,
+            task1Pct: null,
+            task2: row.task2,
+            task2Pct: null,
+            task3: row.task3,
+            task3Pct: null,
+            note: row.note,
+            submittedByEmployeeId: params.submittedByEmployeeId,
+            sourceMessageId: params.sourceMessageId,
+            createdAt: ts,
+            updatedAt: ts,
+          });
+          if (row.task1) {
+            recordedLines.push(`${generalIdx}. ${row.task1}`);
+          }
+          return;
+        }
+
+        let emp = this.employees.findByCode(ref);
+        if (!emp) {
+          const resolved = resolveEmployeeName(ref, activeEmployees, {
+            senderTeamName: submitter?.teamName ?? null,
+          });
+          if (resolved.status === 'MATCHED') {
+            emp = resolved.employee;
+          }
+        }
+        resolvedEmpByRowIdx.set(idx, emp);
+        const displayName = emp ? `${emp.employeeCode} - ${emp.fullName}` : ref;
+        const teamKey =
+          inferTeamKeyFromText(emp?.teamName) ??
+          inferTeamKeyFromText(emp?.position) ??
+          params.defaultTeamKey;
+
+        this.repo.deletePlanItemsByReportAndEmployeeName(report.id, displayName);
+        if (emp) {
+          this.repo.deletePlanItemsByReportAndEmployeeName(report.id, emp.fullName);
+        }
+
+        this.repo.insertPlanItem({
+          id: newId(),
+          reportId: report.id,
+          planDate: params.planDate,
+          teamKey,
+          employeeId: emp?.id ?? null,
+          employeeDisplayName: displayName,
+          shiftTime: '4h30–9h30 và 14h30–17h30',
+          task1: row.task1,
+          task1Pct: null,
+          task2: row.task2,
+          task2Pct: null,
+          task3: row.task3,
+          task3Pct: null,
+          note: row.note,
+          submittedByEmployeeId: params.submittedByEmployeeId,
+          sourceMessageId: params.sourceMessageId,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+
+        const taskSummary = [row.task1, row.task2, row.task3].filter(Boolean).join(' | ');
+        recordedLines.push(`${idx + 1}. ${displayName}: ${taskSummary}`);
+      });
+
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WORK_PLAN_UPDATED,
+        { type: 'daily_work_report', id: report.id },
+        {
+          planDate: params.planDate,
+          teamKey: params.defaultTeamKey,
+          savedCount: params.rows.length,
+        },
+      );
+    });
+
+    await this.syncDailyPlanExcel(params.planDate);
+
+    // Sync these items into `prevDate`'s right column (`NEXT_PLAN`) so Exporting Report D
+    // automatically carries Plan D+1 on its `KẾ HOẠCH NGÀY KẾ TIẾP` half.
+    const prevDate = addDaysIso(params.planDate, -1);
+    const syncSourceId = `plan-sync:${params.defaultTeamKey}`;
+    inImmediateTransaction(this.db, () => {
+      const prevReport = this.ensureReportRow(prevDate);
+      this.repo.deleteEntriesByReportTeamAndSource(
+        prevReport.id,
+        params.defaultTeamKey,
+        syncSourceId,
+      );
+      const existingNextCount = this.repo
+        .listEntries(prevReport.id)
+        .filter((e) => e.teamKey === params.defaultTeamKey && e.entryType === 'NEXT_PLAN').length;
+      const nowIso = this.clock.now().toISOString();
+      params.rows.forEach((row, idx) => {
+        const emp = resolvedEmpByRowIdx.get(idx);
+        const whoLabel = emp ? `${emp.fullName} (${emp.employeeCode})` : row.employeeRef.trim();
+        const text = whoLabel
+          ? `${whoLabel}: ${[row.task1, row.task2, row.task3].filter(Boolean).join(' | ')}`
+          : row.task1 ?? '';
+        if (!text.trim()) return;
+        this.repo.insertEntry({
+          id: newId(),
+          reportId: prevReport.id,
+          teamKey: params.defaultTeamKey,
+          entryType: 'NEXT_PLAN',
+          sortOrder: existingNextCount + idx + 1,
+          content: text.trim(),
+          adjustmentNote: null,
+          completionPct: null,
+          submittedByEmployeeId: params.submittedByEmployeeId,
+          sourceMessageId: syncSourceId,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      });
+    });
+    await this.syncDailyReportExcel(prevDate);
+
+    const approvedLeaveSummary = this.getApprovedLeavesForDate(params.planDate)
+      .filter((l) => {
+        const lTeam = inferTeamKeyFromText(l.teamName);
+        return !lTeam || lTeam === params.defaultTeamKey;
+      })
+      .map((l) => `${l.employeeCode} - ${l.fullName}`);
+
+    return {
+      planDate: params.planDate,
+      teamKey: params.defaultTeamKey,
+      savedCount: params.rows.length,
+      recordedLines,
+      approvedLeaveSummary,
+    };
+  }
+
+  private mapApprovedLeaveForView(l: ApprovedLeaveForPlan) {
+    return {
+      employeeId: l.request.employeeId,
+      employeeCode: l.employeeCode,
+      fullName: l.fullName,
+      teamName: l.teamName,
+      leaveType: l.request.leaveType,
+      session: l.request.session,
+      compHours: l.request.compHours,
+    };
+  }
+
+  async getDailyView(rawDate?: string) {
+    const reportDate = rawDate
+      ? parseOrThrow(isoDateSchema, rawDate)
+      : todayIn(this.options.businessTimezone, this.clock.now());
+    const nextDate = addDaysIso(reportDate, 1);
+
+    const report = this.repo.findReportByDate(reportDate);
+    const entries = report ? this.repo.listEntries(report.id) : [];
+    const planItems = report ? this.repo.listPlanItems(report.id) : [];
+    const headcounts = this.computeTeamHeadcounts(reportDate);
+    const nextDateHeadcounts = this.computeTeamHeadcounts(nextDate);
+    const approvedLeaves = this.getApprovedLeavesForDate(reportDate).map((l) =>
+      this.mapApprovedLeaveForView(l),
+    );
+
+    const nextReport = this.repo.findReportByDate(nextDate);
+    const nextPlanItems = nextReport ? this.repo.listPlanItems(nextReport.id) : [];
+    const nextApprovedLeaves = this.getApprovedLeavesForDate(nextDate).map((l) =>
+      this.mapApprovedLeaveForView(l),
+    );
+
+    const allEmployees = this.employees.search({ limit: 5000, offset: 0 }).items;
+    const activePlanTpl = this.repo.findActiveTemplate('DAILY_PLAN');
+    const planLayout = await extractDailyPlanLayout(
+      this.resolveTemplateFilePath(activePlanTpl?.filePath),
+      allEmployees,
+    );
+
+    return {
+      date: reportDate,
+      nextDate,
+      report,
+      entries,
+      planItems,
+      headcounts,
+      nextDateHeadcounts,
+      approvedLeaves,
+      nextDayPlan: {
+        date: nextDate,
+        report: nextReport,
+        planItems: nextPlanItems,
+        approvedLeaves: nextApprovedLeaves,
+        layout: planLayout,
+      },
+      templates: this.repo.listTemplates(),
+    };
+  }
+
+  async createEntry(rawInput: unknown, ctx: ActorContext): Promise<DailyWorkReportEntry> {
+    const input = parseOrThrow(entryCreateSchema, rawInput);
+    const now = this.clock.now().toISOString();
+
+    const created = inImmediateTransaction(this.db, () => {
+      const report = this.ensureReportRow(input.reportDate);
+      const existingCount = this.repo
+        .listEntries(report.id)
+        .filter((e) => e.teamKey === input.teamKey && e.entryType === input.entryType).length;
+
+      const entry: DailyWorkReportEntry = {
+        id: newId(),
+        reportId: report.id,
+        teamKey: input.teamKey,
+        entryType: input.entryType,
+        sortOrder: existingCount + 1,
+        content: input.content,
+        adjustmentNote: input.adjustmentNote ?? null,
+        completionPct: input.completionPct ?? null,
+        submittedByEmployeeId: null,
+        sourceMessageId: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.repo.insertEntry(entry);
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WORK_REPORT_UPDATED,
+        { type: 'daily_work_report_entry', id: entry.id },
+        { reportDate: input.reportDate, teamKey: input.teamKey, action: 'CREATE' },
+      );
+      return entry;
+    });
+
+    await this.syncDailyReportExcel(input.reportDate);
+    return created;
+  }
+
+  async updateEntry(id: string, rawInput: unknown, ctx: ActorContext): Promise<DailyWorkReportEntry> {
+    const input = parseOrThrow(entryUpdateSchema, rawInput);
+    const { updated, reportDate } = inImmediateTransaction(this.db, () => {
+      const current = this.repo.findEntryById(id);
+      if (!current) {
+        throw new NotFoundError('Không tìm thấy dòng báo cáo.', 'WORK_REPORT_ENTRY_NOT_FOUND');
+      }
+      const report = this.repo.findReportById(current.reportId)!;
+      const now = this.clock.now().toISOString();
+      this.repo.updateEntry({
+        id,
+        teamKey: input.teamKey ?? current.teamKey,
+        entryType: input.entryType ?? current.entryType,
+        content: input.content ?? current.content,
+        adjustmentNote:
+          input.adjustmentNote === undefined ? current.adjustmentNote : input.adjustmentNote,
+        completionPct:
+          input.completionPct === undefined ? current.completionPct : input.completionPct,
+        updatedAt: now,
+      });
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WORK_REPORT_UPDATED,
+        { type: 'daily_work_report_entry', id },
+        { reportDate: report.reportDate, action: 'UPDATE' },
+      );
+      return { updated: this.repo.findEntryById(id)!, reportDate: report.reportDate };
+    });
+
+    await this.syncDailyReportExcel(reportDate);
+    return updated;
+  }
+
+  async deleteEntry(id: string, ctx: ActorContext): Promise<void> {
+    const reportDate = inImmediateTransaction(this.db, () => {
+      const current = this.repo.findEntryById(id);
+      if (!current) {
+        throw new NotFoundError('Không tìm thấy dòng báo cáo.', 'WORK_REPORT_ENTRY_NOT_FOUND');
+      }
+      const report = this.repo.findReportById(current.reportId)!;
+      this.repo.deleteEntry(id);
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WORK_REPORT_UPDATED,
+        { type: 'daily_work_report_entry', id },
+        { reportDate: report.reportDate, action: 'DELETE' },
+      );
+      return report.reportDate;
+    });
+
+    await this.syncDailyReportExcel(reportDate);
+  }
+
+  async createPlanItem(rawInput: unknown, ctx: ActorContext): Promise<DailyWorkPlanItem> {
+    const input = parseOrThrow(planItemCreateSchema, rawInput);
+    const now = this.clock.now().toISOString();
+
+    const created = inImmediateTransaction(this.db, () => {
+      const report = this.ensureReportRow(input.planDate);
+      const emp = input.employeeCode ? this.employees.findByCode(input.employeeCode) : null;
+      const item: DailyWorkPlanItem = {
+        id: newId(),
+        reportId: report.id,
+        planDate: input.planDate,
+        teamKey: input.teamKey,
+        employeeId: emp?.id ?? null,
+        employeeDisplayName: input.employeeDisplayName,
+        shiftTime: input.shiftTime ?? '4h30–9h30 và 14h30–17h30',
+        task1: input.task1 ?? null,
+        task1Pct: input.task1Pct ?? null,
+        task2: input.task2 ?? null,
+        task2Pct: input.task2Pct ?? null,
+        task3: input.task3 ?? null,
+        task3Pct: input.task3Pct ?? null,
+        note: input.note ?? null,
+        submittedByEmployeeId: null,
+        sourceMessageId: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.repo.insertPlanItem(item);
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WORK_PLAN_UPDATED,
+        { type: 'daily_work_plan_item', id: item.id },
+        { planDate: input.planDate, action: 'CREATE' },
+      );
+      return item;
+    });
+
+    await this.syncDailyPlanExcel(input.planDate);
+    return created;
+  }
+
+  async updatePlanItem(id: string, rawInput: unknown, ctx: ActorContext): Promise<DailyWorkPlanItem> {
+    const input = parseOrThrow(planItemUpdateSchema, rawInput);
+    const updated = inImmediateTransaction(this.db, () => {
+      const current = this.repo.findPlanItemById(id);
+      if (!current) {
+        throw new NotFoundError('Không tìm thấy dòng kế hoạch.', 'WORK_PLAN_ITEM_NOT_FOUND');
+      }
+      const now = this.clock.now().toISOString();
+      this.repo.updatePlanItem({
+        id,
+        teamKey: input.teamKey ?? current.teamKey,
+        employeeDisplayName: input.employeeDisplayName ?? current.employeeDisplayName,
+        shiftTime: input.shiftTime === undefined ? current.shiftTime : input.shiftTime,
+        task1: input.task1 === undefined ? current.task1 : input.task1,
+        task1Pct: input.task1Pct === undefined ? current.task1Pct : input.task1Pct,
+        task2: input.task2 === undefined ? current.task2 : input.task2,
+        task2Pct: input.task2Pct === undefined ? current.task2Pct : input.task2Pct,
+        task3: input.task3 === undefined ? current.task3 : input.task3,
+        task3Pct: input.task3Pct === undefined ? current.task3Pct : input.task3Pct,
+        note: input.note === undefined ? current.note : input.note,
+        updatedAt: now,
+      });
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WORK_PLAN_UPDATED,
+        { type: 'daily_work_plan_item', id },
+        { planDate: current.planDate, action: 'UPDATE' },
+      );
+      return this.repo.findPlanItemById(id)!;
+    });
+
+    await this.syncDailyPlanExcel(updated.planDate);
+    return updated;
+  }
+
+  async deletePlanItem(id: string, ctx: ActorContext): Promise<void> {
+    const planDate = inImmediateTransaction(this.db, () => {
+      const current = this.repo.findPlanItemById(id);
+      if (!current) {
+        throw new NotFoundError('Không tìm thấy dòng kế hoạch.', 'WORK_PLAN_ITEM_NOT_FOUND');
+      }
+      this.repo.deletePlanItem(id);
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WORK_PLAN_UPDATED,
+        { type: 'daily_work_plan_item', id },
+        { planDate: current.planDate, action: 'DELETE' },
+      );
+      return current.planDate;
+    });
+
+    await this.syncDailyPlanExcel(planDate);
+  }
+
+  async getDownloadFile(dateRaw: string, kind: WorkReportTemplateKind): Promise<{
+    fileName: string;
+    buffer: Buffer;
+  }> {
+    const dateIso = parseOrThrow(isoDateSchema, dateRaw);
+    const filePath =
+      kind === 'DAILY_REPORT'
+        ? await this.syncDailyReportExcel(dateIso)
+        : await this.syncDailyPlanExcel(dateIso);
+    const buffer = fs.readFileSync(filePath);
+    const fileName =
+      kind === 'DAILY_REPORT'
+        ? `BC_cong_viec_ngay_${dateIso}.xlsx`
+        : `KeHoach_cong_viec_ngay_${dateIso}.xlsx`;
+    return { fileName, buffer };
+  }
+}

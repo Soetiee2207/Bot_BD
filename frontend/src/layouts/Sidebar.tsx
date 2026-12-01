@@ -4,8 +4,13 @@ import {
   Users,
   CheckSquare,
   CalendarCheck,
+  FileSpreadsheet,
   FileText,
   CalendarRange,
+  ClipboardList,
+  Clock,
+  Bot,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   Tooltip,
@@ -13,15 +18,21 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { Separator } from '@/components/ui/separator';
+import { useAuth } from '@/hooks/use-auth';
 import { cn } from '@/lib/utils';
 import type { NavItem } from '@/types/navigation.types';
 
 export const NAV_ITEMS: NavItem[] = [
   { id: 'overview', path: '/', label: 'Tổng quan', icon: LayoutDashboard },
   { id: 'employees', path: '/employees', label: 'Nhân viên', icon: Users },
-  { id: 'leave-requests', path: '/leave-requests', label: 'Nghỉ phép', icon: CheckSquare },
+  { id: 'leave-requests', path: '/leave-requests', label: 'Duyệt xin nghỉ', icon: CheckSquare },
   { id: 'today-leaves', path: '/today-leaves', label: 'Tình hình hôm nay', icon: CalendarCheck },
-  { id: 'reports', path: '/reports', label: 'Báo cáo', icon: FileText },
+  { id: 'work-schedules', path: '/work-schedules', label: 'Lịch làm việc', icon: FileSpreadsheet },
+  { id: 'work-reports', path: '/work-reports', label: 'Báo cáo công việc', icon: ClipboardList },
+  { id: 'overtime', path: '/overtime', label: 'Tăng ca & Nghỉ bù', icon: Clock },
+  { id: 'reports', path: '/reports', label: 'Báo cáo', icon: FileText, superAdminOnly: true },
+  { id: 'zalo-bots', path: '/zalo-bots', label: 'Bot Zalo', icon: Bot, superAdminOnly: true },
+  { id: 'admin-users', path: '/admin-users', label: 'Tài khoản', icon: ShieldCheck, superAdminOnly: true },
 ];
 
 export interface SidebarNavProps {
@@ -30,6 +41,10 @@ export interface SidebarNavProps {
 }
 
 export function SidebarContent({ collapsed = false, onNavigate }: SidebarNavProps) {
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const visibleItems = NAV_ITEMS.filter((item) => !item.superAdminOnly || isSuperAdmin);
+
   return (
     <div className="flex h-full flex-col bg-background">
       {/* Brand */}
@@ -44,7 +59,7 @@ export function SidebarContent({ collapsed = false, onNavigate }: SidebarNavProp
         </div>
         {!collapsed && (
           <span className="truncate text-sm font-semibold tracking-tight text-foreground">
-            HR Leave
+            Bot Bảo Dưỡng
           </span>
         )}
       </div>
@@ -53,7 +68,7 @@ export function SidebarContent({ collapsed = false, onNavigate }: SidebarNavProp
 
       {/* Navigation */}
       <nav className="flex-1 space-y-1 p-2.5" aria-label="Điều hướng chính">
-        {NAV_ITEMS.map((item) => {
+        {visibleItems.map((item) => {
           const Icon = item.icon;
           const link = (
             <NavLink

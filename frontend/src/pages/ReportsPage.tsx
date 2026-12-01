@@ -466,10 +466,12 @@ export function ReportsPage() {
                       <TableRow className="hover:bg-transparent">
                         <TableHead>Mã NV</TableHead>
                         <TableHead>Họ tên</TableHead>
+                        <TableHead>Chức vụ</TableHead>
                         <TableHead>Phép năm đã dùng</TableHead>
                         <TableHead>Nghỉ tuần</TableHead>
                         <TableHead>Không lương</TableHead>
                         <TableHead>Nghỉ bù</TableHead>
+                        <TableHead>Nghỉ khác</TableHead>
                         <TableHead>Còn lại (Năm {balanceYear})</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -478,10 +480,14 @@ export function ReportsPage() {
                         <TableRow key={row.employeeId}>
                           <TableCell className="font-medium">{row.employeeCode}</TableCell>
                           <TableCell>{row.fullName}</TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {row.position || '—'}
+                          </TableCell>
                           <TableCell>{row.approvedAnnualDays} ngày</TableCell>
                           <TableCell>{row.approvedWeeklySessions} buổi</TableCell>
                           <TableCell>{row.approvedUnpaidDays} ngày</TableCell>
                           <TableCell>{row.approvedCompensatoryDays} ngày</TableCell>
+                          <TableCell>{row.approvedOtherDays} ngày</TableCell>
                           <TableCell className="font-medium">
                             {row.remainingAnnualDays !== null
                               ? `${row.remainingAnnualDays} ngày`
@@ -519,6 +525,7 @@ export function ReportsPage() {
                         <TableHead>Phép năm</TableHead>
                         <TableHead>Không lương</TableHead>
                         <TableHead>Nghỉ bù</TableHead>
+                        <TableHead>Nghỉ khác</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -533,6 +540,7 @@ export function ReportsPage() {
                           <TableCell>{m.approvedAnnualDays} ngày</TableCell>
                           <TableCell>{m.approvedUnpaidDays} ngày</TableCell>
                           <TableCell>{m.approvedCompensatoryDays} ngày</TableCell>
+                          <TableCell>{m.approvedOtherDays} ngày</TableCell>
                         </TableRow>
                       ))}
                     </TableBody>

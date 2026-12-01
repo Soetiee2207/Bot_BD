@@ -7,6 +7,8 @@ export interface LeaveRequestEmployeeSummary {
   id: string;
   employeeCode: string;
   fullName: string;
+  department: string | null;
+  position: string | null;
   phone: string | null;
 }
 
@@ -15,17 +17,21 @@ export interface LeaveRequest {
   employeeId: string;
   employee?: LeaveRequestEmployeeSummary;
   zaloGroupId: string | null;
+  zaloBotId: string | null;
   source: LeaveSource;
   sourceMessageId: string | null;
   rawMessage: string | null;
   leaveType: LeaveType;
   leaveTypeLabel: string;
+  leaveTypeCode?: string;
+  excelSymbol?: string;
   session: LeaveSession;
   sessionLabel: string;
   startDate: string;
   endDate: string;
   dayCount: number;
   durationUnits: number;
+  compHours?: number | null;
   durationSessions?: number;
   durationDays?: number;
   weekKey: string | null;
@@ -47,6 +53,8 @@ export interface LeaveRequestListParams {
   status?: LeaveStatus;
   leaveType?: LeaveType;
   employeeId?: string;
+  department?: string;
+  position?: string;
   from?: string;
   to?: string;
   page?: number;

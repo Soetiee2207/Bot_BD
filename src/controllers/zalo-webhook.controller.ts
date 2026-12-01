@@ -37,18 +37,49 @@ function constantTimeSecretEquals(provided: string, expected: string): boolean {
   return timingSafeEqual(a, b);
 }
 
+const webhookBotParamSchema = z.object({
+  botCode: z.string().trim().min(1).max(50).optional(),
+});
+
 export class ZaloWebhookController {
   constructor(private readonly container: AppContainer) {}
 
   handle = async (request: FastifyRequest, reply: FastifyReply) => {
-    const { zalo } = this.container.config;
-    if (zalo.mode !== 'webhook' || !zalo.webhookSecret) {
-      throw new NotFoundError('Zalo Webhook chưa được bật.', 'ZALO_WEBHOOK_DISABLED');
+    const params = parseOrThrow(webhookBotParamSchema, request.params ?? {});
+    const botManager = this.container.integrations.zaloBotManager;
+
+    const targetBot = params.botCode
+      ? botManager.getBotByCode(params.botCode)
+      : botManager.getDefaultBot();
+
+    let expectedSecret: string | null = null;
+    let botId: string | null = null;
+
+    if (params.botCode) {
+      if (!targetBot || !targetBot.isActive || targetBot.mode !== 'webhook') {
+        throw new NotFoundError('Zalo Webhook chưa được bật cho bot này.', 'ZALO_WEBHOOK_DISABLED');
+      }
+      expectedSecret = botManager.getWebhookSecret(targetBot.id);
+      botId = targetBot.id;
+    } else if (targetBot && targetBot.isActive && targetBot.mode === 'webhook') {
+      expectedSecret = botManager.getWebhookSecret(targetBot.id);
+      botId = targetBot.id;
+    } else {
+      const { zalo } = this.container.config;
+      if (zalo.mode !== 'webhook' || !zalo.webhookSecret) {
+        throw new NotFoundError('Zalo Webhook chưa được bật.', 'ZALO_WEBHOOK_DISABLED');
+      }
+      expectedSecret = zalo.webhookSecret;
+      botId = targetBot?.id ?? null;
+    }
+
+    if (!expectedSecret) {
+      throw new NotFoundError('Zalo Webhook chưa được cấu hình secret.', 'ZALO_WEBHOOK_DISABLED');
     }
 
     const headerRaw = request.headers['x-bot-api-secret-token'];
     const providedSecret = Array.isArray(headerRaw) ? headerRaw[0] : headerRaw;
-    if (!providedSecret || !constantTimeSecretEquals(providedSecret, zalo.webhookSecret)) {
+    if (!providedSecret || !constantTimeSecretEquals(providedSecret, expectedSecret)) {
       throw new ForbiddenError('Webhook secret token không hợp lệ.', 'INVALID_WEBHOOK_SECRET');
     }
 
@@ -56,15 +87,16 @@ export class ZaloWebhookController {
 
     // Must durably persist to Inbox BEFORE returning HTTP 200.
     this.container.repositories.zaloInbox.enqueue({
+      botId,
       source: 'WEBHOOK',
       eventName: body.event_name,
       sourceMessageId: body.message?.message_id ?? null,
       zaloChatId: body.message?.chat.id ?? null,
       zaloUserId: body.message?.from.id ?? null,
       payload: request.body,
-      maxAttempts: zalo.inboxMaxAttempts,
+      maxAttempts: this.container.config.zalo.inboxMaxAttempts,
       nowIso: this.container.clock.now().toISOString(),
-      secretsToRedact: [zalo.botToken, zalo.webhookSecret],
+      secretsToRedact: botManager.getAllSecretsToRedact(),
     });
 
     void this.container.integrations.zaloWorker.trigger();

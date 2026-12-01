@@ -6,6 +6,7 @@ interface LeaveRequestRow {
   id: string;
   employee_id: string;
   zalo_group_id: string | null;
+  zalo_bot_id: string | null;
   source: LeaveSource;
   source_message_id: string | null;
   raw_message: string | null;
@@ -15,6 +16,7 @@ interface LeaveRequestRow {
   end_date: string;
   day_count: number;
   duration_units: number;
+  comp_hours: number | null;
   week_key: string | null;
   reason: string | null;
   status: LeaveStatus;
@@ -30,6 +32,7 @@ function map(r: LeaveRequestRow): LeaveRequest {
     id: r.id,
     employeeId: r.employee_id,
     zaloGroupId: r.zalo_group_id,
+    zaloBotId: r.zalo_bot_id ?? null,
     source: r.source,
     sourceMessageId: r.source_message_id,
     rawMessage: r.raw_message,
@@ -39,6 +42,7 @@ function map(r: LeaveRequestRow): LeaveRequest {
     endDate: r.end_date,
     dayCount: r.day_count,
     durationUnits: r.duration_units,
+    compHours: r.comp_hours ?? null,
     weekKey: r.week_key,
     reason: r.reason,
     status: r.status,
@@ -54,6 +58,8 @@ export interface LeaveRequestFilter {
   status?: LeaveStatus;
   leaveType?: LeaveType;
   employeeId?: string;
+  department?: string;
+  position?: string;
   /** Requests overlapping [from, to]. */
   from?: string;
   to?: string;
@@ -68,27 +74,27 @@ export class LeaveRequestRepository {
     this.db
       .prepare(
         `INSERT INTO leave_requests (
-           id, employee_id, zalo_group_id, source, source_message_id, raw_message, leave_type, session,
-           start_date, end_date, day_count, duration_units, week_key, reason, status,
+           id, employee_id, zalo_group_id, zalo_bot_id, source, source_message_id, raw_message, leave_type, session,
+           start_date, end_date, day_count, duration_units, comp_hours, week_key, reason, status,
            decided_by, decided_at, rejection_reason, created_at, updated_at)
          VALUES (
-           @id, @employeeId, @zaloGroupId, @source, @sourceMessageId, @rawMessage, @leaveType, @session,
-           @startDate, @endDate, @dayCount, @durationUnits, @weekKey, @reason, @status,
+           @id, @employeeId, @zaloGroupId, @zaloBotId, @source, @sourceMessageId, @rawMessage, @leaveType, @session,
+           @startDate, @endDate, @dayCount, @durationUnits, @compHours, @weekKey, @reason, @status,
            @decidedBy, @decidedAt, @rejectionReason, @createdAt, @updatedAt)`,
       )
-      .run(r);
+      .run({ ...r, zaloBotId: r.zaloBotId ?? null, compHours: r.compHours ?? null });
   }
 
   findById(id: string): LeaveRequest | null {
-    const row = this.db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(id) as
-      | LeaveRequestRow
-      | undefined;
+    const row = this.db
+      .prepare('SELECT * FROM leave_requests WHERE id = ? AND is_deleted = 0')
+      .get(id) as LeaveRequestRow | undefined;
     return row ? map(row) : null;
   }
 
   findBySourceMessage(source: LeaveSource, sourceMessageId: string): LeaveRequest | null {
     const row = this.db
-      .prepare('SELECT * FROM leave_requests WHERE source = ? AND source_message_id = ?')
+      .prepare('SELECT * FROM leave_requests WHERE source = ? AND source_message_id = ? AND is_deleted = 0')
       .get(source, sourceMessageId) as LeaveRequestRow | undefined;
     return row ? map(row) : null;
   }
@@ -102,7 +108,7 @@ export class LeaveRequestRepository {
     const rows = this.db
       .prepare(
         `SELECT * FROM leave_requests
-         WHERE employee_id = ? AND status IN ('SUBMITTED', 'PENDING', 'APPROVED')
+         WHERE employee_id = ? AND is_deleted = 0 AND status IN ('SUBMITTED', 'PENDING', 'APPROVED')
            AND start_date <= ? AND end_date >= ?`,
       )
       .all(employeeId, end, start) as LeaveRequestRow[];
@@ -113,7 +119,7 @@ export class LeaveRequestRepository {
     const row = this.db
       .prepare(
         `SELECT COUNT(*) AS c FROM leave_requests
-         WHERE employee_id = ? AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ?`,
+         WHERE employee_id = ? AND is_deleted = 0 AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ?`,
       )
       .get(employeeId, weekKey) as { c: number };
     return row.c;
@@ -123,7 +129,7 @@ export class LeaveRequestRepository {
     const row = this.db
       .prepare(
         `SELECT COALESCE(SUM(duration_units), 0) AS total FROM leave_requests
-         WHERE employee_id = ? AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ?`,
+         WHERE employee_id = ? AND is_deleted = 0 AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ?`,
       )
       .get(employeeId, weekKey) as { total: number };
     return row.total;
@@ -133,7 +139,7 @@ export class LeaveRequestRepository {
     const row = this.db
       .prepare(
         `SELECT COALESCE(SUM(duration_units), 0) AS total FROM leave_requests
-         WHERE employee_id = ? AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ? AND id <> ?`,
+         WHERE employee_id = ? AND is_deleted = 0 AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ? AND id <> ?`,
       )
       .get(employeeId, weekKey, excludeId) as { total: number };
     return row.total;
@@ -150,6 +156,7 @@ export class LeaveRequestRepository {
          ), 0) AS total
          FROM leave_requests
          WHERE employee_id = ?
+           AND is_deleted = 0
            AND leave_type = 'ANNUAL'
            AND status IN ('SUBMITTED', 'PENDING')
            AND start_date <= ?
@@ -163,7 +170,7 @@ export class LeaveRequestRepository {
     const row = this.db
       .prepare(
         `SELECT COUNT(*) AS c FROM leave_requests
-         WHERE employee_id = ? AND status IN ('SUBMITTED', 'PENDING')`,
+         WHERE employee_id = ? AND is_deleted = 0 AND status IN ('SUBMITTED', 'PENDING')`,
       )
       .get(employeeId) as { c: number };
     return row.c;
@@ -173,7 +180,7 @@ export class LeaveRequestRepository {
     const row = this.db
       .prepare(
         `SELECT COUNT(*) AS c FROM leave_requests
-         WHERE employee_id = ? AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ? AND id <> ?`,
+         WHERE employee_id = ? AND is_deleted = 0 AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ? AND id <> ?`,
       )
       .get(employeeId, weekKey, excludeId) as { c: number };
     return row.c;
@@ -189,7 +196,7 @@ export class LeaveRequestRepository {
     const row = this.db
       .prepare(
         `SELECT * FROM leave_requests
-         WHERE employee_id = ? AND leave_type = ? AND start_date = ? AND end_date = ? AND session = ?
+         WHERE employee_id = ? AND is_deleted = 0 AND leave_type = ? AND start_date = ? AND end_date = ? AND session = ?
            AND status IN ('SUBMITTED', 'PENDING', 'APPROVED')
          ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'SUBMITTED' THEN 1 ELSE 2 END, created_at DESC
          LIMIT 1`,
@@ -208,7 +215,7 @@ export class LeaveRequestRepository {
     const rows = this.db
       .prepare(
         `SELECT * FROM leave_requests
-         WHERE employee_id = ? AND leave_type = ? AND start_date = ? AND end_date = ?
+         WHERE employee_id = ? AND is_deleted = 0 AND leave_type = ? AND start_date = ? AND end_date = ?
            AND status IN ('SUBMITTED', 'PENDING', 'APPROVED')
            ${session ? 'AND session = ?' : ''}
          ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'SUBMITTED' THEN 1 ELSE 2 END, created_at DESC`,
@@ -219,6 +226,43 @@ export class LeaveRequestRepository {
           : [employeeId, leaveType, startDate, endDate]),
       ) as LeaveRequestRow[];
     return rows.map(map);
+  }
+
+  updateAdminFields(params: {
+    id: string;
+    leaveType: LeaveType;
+    session: LeaveSession;
+    startDate: string;
+    endDate: string;
+    dayCount: number;
+    durationUnits: number;
+    compHours: number | null;
+    weekKey: string | null;
+    reason: string | null;
+    updatedAt: string;
+  }): void {
+    this.db
+      .prepare(
+        `UPDATE leave_requests
+         SET leave_type = @leaveType,
+             session = @session,
+             start_date = @startDate,
+             end_date = @endDate,
+             day_count = @dayCount,
+             duration_units = @durationUnits,
+             comp_hours = @compHours,
+             week_key = @weekKey,
+             reason = @reason,
+             updated_at = @updatedAt
+         WHERE id = @id`,
+      )
+      .run(params);
+  }
+
+  softDelete(id: string, updatedAt: string): void {
+    this.db
+      .prepare('UPDATE leave_requests SET is_deleted = 1, updated_at = ? WHERE id = ?')
+      .run(updatedAt, id);
   }
 
   updateSchedule(params: {
@@ -270,36 +314,47 @@ export class LeaveRequestRepository {
   }
 
   list(f: LeaveRequestFilter): { items: LeaveRequest[]; total: number } {
-    const where: string[] = [];
+    const where: string[] = ['lr.is_deleted = 0'];
     const params: Record<string, unknown> = { limit: f.limit, offset: f.offset };
     if (f.status) {
-      where.push('status = @status');
+      where.push('lr.status = @status');
       params.status = f.status;
     }
     if (f.leaveType) {
-      where.push('leave_type = @leaveType');
+      where.push('lr.leave_type = @leaveType');
       params.leaveType = f.leaveType;
     }
     if (f.employeeId) {
-      where.push('employee_id = @employeeId');
+      where.push('lr.employee_id = @employeeId');
       params.employeeId = f.employeeId;
     }
+    if (f.department) {
+      where.push("lower(trim(COALESCE(e.department, ''))) = @department");
+      params.department = f.department.trim().replace(/\s+/g, ' ').toLowerCase();
+    }
+    if (f.position) {
+      where.push("lower(trim(COALESCE(e.position, ''))) = @position");
+      params.position = f.position.trim().replace(/\s+/g, ' ').toLowerCase();
+    }
     if (f.from) {
-      where.push('end_date >= @from');
+      where.push('lr.end_date >= @from');
       params.from = f.from;
     }
     if (f.to) {
-      where.push('start_date <= @to');
+      where.push('lr.start_date <= @to');
       params.to = f.to;
     }
+    const joinSql = f.department || f.position ? 'JOIN employees e ON e.id = lr.employee_id' : '';
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const total = (
-      this.db.prepare(`SELECT COUNT(*) AS c FROM leave_requests ${whereSql}`).get(params) as { c: number }
+      this.db
+        .prepare(`SELECT COUNT(*) AS c FROM leave_requests lr ${joinSql} ${whereSql}`)
+        .get(params) as { c: number }
     ).c;
     const rows = this.db
       .prepare(
-        `SELECT * FROM leave_requests ${whereSql}
-         ORDER BY created_at DESC, rowid DESC LIMIT @limit OFFSET @offset`,
+        `SELECT lr.* FROM leave_requests lr ${joinSql} ${whereSql}
+         ORDER BY lr.created_at DESC, lr.rowid DESC LIMIT @limit OFFSET @offset`,
       )
       .all(params) as LeaveRequestRow[];
     return { items: rows.map(map), total };

@@ -11,6 +11,8 @@ export const zaloGroupCreateSchema = z.object({
     .trim()
     .min(1, 'Tên nhóm là bắt buộc.')
     .max(200, 'Tên nhóm tối đa 200 ký tự.'),
+  botId: z.string().trim().min(1).max(64).nullish(),
+  groupType: z.enum(['LEAVE', 'WORK_REPORT', 'BOTH']).optional().default('LEAVE'),
   isActive: z.boolean().optional().default(true),
 });
 
@@ -22,14 +24,24 @@ export const zaloGroupUpdateSchema = z
       .min(1, 'Tên nhóm không được rỗng.')
       .max(200, 'Tên nhóm tối đa 200 ký tự.')
       .optional(),
+    botId: z.string().trim().min(1).max(64).nullable().optional(),
+    groupType: z.enum(['LEAVE', 'WORK_REPORT', 'BOTH']).optional(),
     isActive: z.boolean().optional(),
   })
-  .refine((v) => v.name !== undefined || v.isActive !== undefined, {
-    message: 'Cần ít nhất một trường (name hoặc isActive) để cập nhật.',
-  });
+  .refine(
+    (v) =>
+      v.name !== undefined ||
+      v.isActive !== undefined ||
+      v.botId !== undefined ||
+      v.groupType !== undefined,
+    {
+      message: 'Cần ít nhất một trường (name, botId, groupType hoặc isActive) để cập nhật.',
+    },
+  );
 
 export const zaloGroupListQuerySchema = z.object({
   search: z.string().trim().max(100).optional(),
+  botId: z.string().trim().min(1).max(64).optional(),
   isActive: z
     .enum(['true', 'false', '1', '0'])
     .transform((v) => v === 'true' || v === '1')

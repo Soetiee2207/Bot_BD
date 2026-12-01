@@ -200,6 +200,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
         employeeCode: 'NV001',
         fullName: 'Nguyễn Văn A',
         zaloUserId: 'zalo-u-001',
+        canRegisterZalo: true,
         leaveBalance: { year: 2026, annualLimitDays: 12, monthlyLimitDays: 1, openingBalanceDays: 10 },
       },
       adminActor,
@@ -209,7 +210,18 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
         employeeCode: 'NV002',
         fullName: 'Trần Thị B',
         zaloUserId: 'zalo-u-002',
+        canRegisterZalo: true,
         leaveBalance: { year: 2026, annualLimitDays: 12, monthlyLimitDays: 1, openingBalanceDays: 10 },
+      },
+      adminActor,
+    );
+    container.services.overtime.recordBatch(
+      {
+        employeeCodes: ['NV002'],
+        workDate: '2026-11-15',
+        hours: 8,
+        workDescription: 'Tăng ca cuối tuần',
+        source: 'ADMIN',
       },
       adminActor,
     );
@@ -244,10 +256,10 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     };
   }
 
-  it('E2E WEEKLY: approves 1st valid session, auto-rejects 2nd in same week, and rejects overlapping duplicate', async () => {
-    const { container, emp1, sentMessages, sendWebhook } = await setupE2E();
+  it('E2E WEEKLY: Zalo xnt waits in PENDING, auto-rejects 2nd after 1st is approved, and rejects overlapping duplicate', async () => {
+    const { container, adminActor, emp1, sentMessages, sendWebhook } = await setupE2E();
 
-    // 1. Valid FULL_DAY WEEKLY request with @Bot mention (uses 2/2 units = 1 day)
+    // 1. Valid FULL_DAY WEEKLY request with @Bot mention -> PENDING for manager approval
     const res1 = await sendWebhook(
       makeWebhookEvent({
         messageId: 'e2e-w-1',
@@ -255,6 +267,13 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       }),
     );
     expect(res1.statusCode).toBe(200);
+    const firstReq = container.services.leaveRequests
+      .list({ employeeId: emp1.id, page: 1, limit: 20 })
+      .items.find((r) => r.sourceMessageId === 'e2e-w-1')!;
+    expect(firstReq.status).toBe('PENDING');
+
+    // Approve 1st weekly request as manager -> consumes 2/2 weekly units
+    container.services.approvals.approve(firstReq.id, adminActor);
 
     // 2. Second WEEKLY in same ISO week (2026-W47) -> auto REJECTED
     const res2 = await sendWebhook(
@@ -284,7 +303,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     expect(summary.remainingAnnualUnits).toBe(20); // WEEKLY never deducts annual leave
 
     expect(sentMessages).toHaveLength(3);
-    expect(sentMessages[0]!.text).toContain('Được chấp thuận');
+    expect(sentMessages[0]!.text).toContain('Đang chờ xử lý');
     expect(sentMessages[1]!.text).toContain('Bị từ chối');
     expect(sentMessages[2]!.text).toContain('trùng lịch');
   });
@@ -336,7 +355,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       makeWebhookEvent({
         messageId: 'e2e-c-1',
         userId: 'zalo-u-002',
-        text: '/xnb NV002 21/11 Lý do: Làm thêm cuối tuần',
+        text: '/xnb NV002 4 21/11 Lý do: Làm thêm cuối tuần',
       }),
     );
 
@@ -359,16 +378,32 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     const list2 = container.services.leaveRequests.list({ employeeId: emp2.id, page: 1, limit: 20 });
     expect(list2.total).toBe(2);
     expect(list2.items.find((r) => r.leaveType === 'UNPAID')?.status).toBe('PENDING');
-    expect(list2.items.find((r) => r.leaveType === 'COMPENSATORY')?.status).toBe('PENDING');
+    const compReq = list2.items.find((r) => r.leaveType === 'COMPENSATORY')!;
+    expect(compReq.status).toBe('PENDING');
+    expect(compReq.compHours).toBe(4);
 
     expect(sentMessages).toHaveLength(6);
-    expect(sentMessages.every((m) => m.chat_id === 'zgr-hcns-e2e' && m.text.includes('Đang chờ xử lý'))).toBe(
-      true,
-    );
+    expect(
+      sentMessages.every(
+        (m) =>
+          m.chat_id === 'zgr-hcns-e2e' &&
+          (m.text.includes('Đang chờ xử lý') || m.text.includes('Chờ duyệt')),
+      ),
+    ).toBe(true);
   });
 
-  it('E2E validation & authorization: rejects bad syntax, missing info, unknown user, code mismatch, unregistered/disabled groups, and duplicate events', async () => {
-    const { container, sentMessages, sendWebhook } = await setupE2E();
+  it('E2E validation & authorization: rejects bad syntax, missing info, unknown user, non-leader user, unregistered/disabled groups, and duplicate events', async () => {
+    const { container, adminActor, sentMessages, sendWebhook } = await setupE2E();
+
+    container.services.employees.create(
+      {
+        employeeCode: 'NV003',
+        fullName: 'Lê Văn Thường',
+        zaloUserId: 'zalo-u-003',
+        canRegisterZalo: false,
+      },
+      adminActor,
+    );
 
     // 1. Bad syntax / missing reason / invalid date
     await sendWebhook(makeWebhookEvent({ messageId: 'e2e-bad-1', text: 'xnp NV001 20/11 0,5 sáng' }));
@@ -386,18 +421,18 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       }),
     );
     expect(sentMessages).toHaveLength(3);
-    expect(sentMessages[2]!.text).toContain('chưa được liên kết');
+    expect(sentMessages[2]!.text).toContain('chưa định danh Tổ trưởng');
 
-    // 3. Zalo User ID does not match Employee Code in command
+    // 3. Linked non-team-leader user is blocked from group commands
     await sendWebhook(
       makeWebhookEvent({
-        messageId: 'e2e-mismatch',
-        userId: 'zalo-u-001', // belongs to NV001
-        text: 'xnt NV002 20/11',
+        messageId: 'e2e-non-leader',
+        userId: 'zalo-u-003',
+        text: 'xnt NV003 20/11',
       }),
     );
     expect(sentMessages).toHaveLength(4);
-    expect(sentMessages[3]!.text).toContain('không khớp');
+    expect(sentMessages[3]!.text).toContain('Chỉ Tổ trưởng');
 
     // 4. Unregistered group & disabled group -> silently ignored, NO reply, NO leave request
     await sendWebhook(
@@ -525,8 +560,8 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
 
     const leavesAfterRestart = restartedContainer.services.leaveRequests.list({ page: 1, limit: 20 });
     expect(leavesAfterRestart.total).toBe(1);
-    expect(leavesAfterRestart.items[0]!.status).toBe('APPROVED');
+    expect(leavesAfterRestart.items[0]!.status).toBe('PENDING');
     expect(mockHttpRestart.sentMessages).toHaveLength(1);
-    expect(mockHttpRestart.sentMessages[0]!.text).toContain('Được chấp thuận');
+    expect(mockHttpRestart.sentMessages[0]!.text).toContain('Đang chờ xử lý');
   });
 });

@@ -19,12 +19,20 @@ services:
       PORT: "3000"
       COOKIE_SECURE: "false"
       TRUST_PROXY: "true"
-      ZALO_MODE: polling
-      ZALO_BOT_TOKEN: ${ZALO_BOT_TOKEN}
-      ZALO_BOT_NAME: ${ZALO_BOT_NAME}
+      ZALO_MODE: ${ZALO_MODE:-polling}
+      ZALO_BOT_TOKEN: ${ZALO_BOT_TOKEN:-}
+      ZALO_BOT_NAME: ${ZALO_BOT_NAME:-}
+      ZALO_WEBHOOK_SECRET: ${ZALO_WEBHOOK_SECRET:-}
+      ZALO_AUTO_REGISTER_GROUPS: ${ZALO_AUTO_REGISTER_GROUPS:-true}
+      ZALO_RELAY_URL: ${ZALO_RELAY_URL:-}
+      ZALO_RELAY_API_KEY: ${ZALO_RELAY_API_KEY:-}
+      ZALO_RELAY_POLL_INTERVAL_MS: ${ZALO_RELAY_POLL_INTERVAL_MS:-5000}
+      BOT_SECRETS_ENCRYPTION_KEY: ${BOT_SECRETS_ENCRYPTION_KEY:-}
       GOOGLE_SHEETS_ENABLED: "false"
       DATABASE_PATH: /app/data/hrmb.db
       WEEKLY_REPORT_STORAGE_DIR: /app/data/reports
+      WORK_SCHEDULE_STORAGE_DIR: /app/data/schedules
+      WORK_REPORT_STORAGE_DIR: /app/data/work-reports
     volumes:
       - ./data:/app/data
     networks:

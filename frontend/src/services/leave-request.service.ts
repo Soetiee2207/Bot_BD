@@ -1,10 +1,30 @@
 import { apiClient } from './api.client';
+import type { LeaveSession, LeaveType } from '@/types/api.types';
 import type {
   LeaveRequest,
   LeaveRequestDetail,
   LeaveRequestListParams,
   LeaveRequestListResponse,
 } from '@/types/leave-request.types';
+
+export interface CreateLeaveRequestPayload {
+  employeeCode: string;
+  leaveType: LeaveType;
+  session: LeaveSession;
+  startDate: string;
+  endDate?: string;
+  compHours?: number | null;
+  reason?: string | null;
+}
+
+export interface UpdateLeaveRequestPayload {
+  leaveType?: LeaveType;
+  session?: LeaveSession;
+  startDate?: string;
+  endDate?: string;
+  compHours?: number | null;
+  reason?: string | null;
+}
 
 export const leaveRequestService = {
   async list(params: LeaveRequestListParams = {}): Promise<LeaveRequestListResponse> {
@@ -35,11 +55,45 @@ export const leaveRequestService = {
     return response.data.data;
   },
 
+  async create(payload: CreateLeaveRequestPayload): Promise<LeaveRequest> {
+    const response = await apiClient.post<{ data: LeaveRequest }>('/leave-requests', payload);
+    return response.data.data;
+  },
+
+  async update(id: string, payload: UpdateLeaveRequestPayload): Promise<LeaveRequest> {
+    const response = await apiClient.patch<{ data: LeaveRequest }>(
+      `/leave-requests/${id}`,
+      payload
+    );
+    return response.data.data;
+  },
+
+  async delete(id: string): Promise<void> {
+    await apiClient.delete(`/leave-requests/${id}`);
+  },
+
   async approve(id: string): Promise<LeaveRequestDetail> {
     const response = await apiClient.post<{ data: LeaveRequestDetail }>(
       `/leave-requests/${id}/approve`,
       {}
     );
+    return response.data.data;
+  },
+
+  async batchApprove(ids: string[]): Promise<{
+    approved: LeaveRequestDetail[];
+    failed: Array<{ id: string; code: string; message: string }>;
+    approvedCount: number;
+    failedCount: number;
+  }> {
+    const response = await apiClient.post<{
+      data: {
+        approved: LeaveRequestDetail[];
+        failed: Array<{ id: string; code: string; message: string }>;
+        approvedCount: number;
+        failedCount: number;
+      };
+    }>('/leave-requests/batch-approve', { ids });
     return response.data.data;
   },
 

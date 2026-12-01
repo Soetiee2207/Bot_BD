@@ -17,11 +17,13 @@ export const leaveRequestCreateSchema = z
     startDate: isoDateSchema,
     /** Defaults to startDate (single-day request). */
     endDate: isoDateSchema.optional(),
+    compHours: z.coerce.number().positive('Số giờ nghỉ bù phải lớn hơn 0.').max(24, 'Số giờ nghỉ bù tối đa 24 giờ.').nullish(),
     reason: z.string().trim().max(1000).nullish(),
     source: z.enum(LEAVE_SOURCES).default('ADMIN'),
     sourceMessageId: z.string().trim().min(1).max(200).nullish(),
     rawMessage: z.string().max(4000).nullish(),
     zaloGroupId: z.string().trim().min(1).max(64).nullish(),
+    zaloBotId: z.string().trim().min(1).max(64).nullish(),
   })
   .superRefine((v, ctx) => {
     const end = v.endDate ?? v.startDate;
@@ -39,14 +41,37 @@ export const leaveRequestCreateSchema = z
   });
 export type LeaveRequestCreateInput = z.input<typeof leaveRequestCreateSchema>;
 
+export const leaveRequestAdminUpdateSchema = z
+  .object({
+    leaveType: leaveTypeSchema.optional(),
+    session: leaveSessionSchema.optional(),
+    startDate: isoDateSchema.optional(),
+    endDate: isoDateSchema.optional(),
+    compHours: z.coerce
+      .number()
+      .positive('Số giờ nghỉ bù phải lớn hơn 0.')
+      .max(24, 'Số giờ nghỉ bù tối đa 24 giờ.')
+      .nullish(),
+    reason: z.string().trim().max(1000).nullish(),
+  });
+
 export const leaveRejectSchema = z.object({
   rejectionReason: z.string({ error: 'Lý do từ chối là bắt buộc.' }).trim().min(1, 'Lý do từ chối là bắt buộc.').max(1000),
+});
+
+export const leaveBatchApproveSchema = z.object({
+  ids: z
+    .array(z.string().trim().min(1, 'ID đơn nghỉ không hợp lệ.'))
+    .min(1, 'Vui lòng chọn ít nhất một đơn nghỉ.')
+    .max(100, 'Chỉ có thể duyệt tối đa 100 đơn mỗi lần.'),
 });
 
 export const leaveListQuerySchema = paginationSchema.extend({
   status: leaveStatusSchema.optional(),
   leaveType: leaveTypeSchema.optional(),
   employeeId: z.string().trim().min(1).max(64).optional(),
+  department: z.string().trim().max(100).optional(),
+  position: z.string().trim().max(150).optional(),
   from: isoDateSchema.optional(),
   to: isoDateSchema.optional(),
 });

@@ -129,8 +129,20 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       {
         employeeCode: 'NV001',
         fullName: 'Nguyễn Văn A',
+        department: 'BD',
         zaloUserId: 'zalo-user-01',
+        canRegisterZalo: true,
         leaveBalance: { year: 2026, annualLimitDays: 12, monthlyLimitDays: 1, openingBalanceDays: 5 },
+      },
+      adminActor,
+    );
+    container.services.overtime.recordBatch(
+      {
+        employeeCodes: ['NV001'],
+        workDate: '2026-11-15',
+        hours: 8,
+        workDescription: 'Tăng ca test',
+        source: 'ADMIN',
       },
       adminActor,
     );
@@ -291,25 +303,36 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       nowIso: DEFAULT_TEST_NOW,
     }).event;
     expect((await zaloRouter.handleInboxEvent(unlinkedEv)).action).toBe('REPLIED_UNLINKED_USER');
-    expect(sentMessages.at(-1)?.text).toContain('chưa được liên kết');
+    expect(sentMessages.at(-1)?.text).toContain('chưa định danh Tổ trưởng');
 
-    // 6. Mismatched employeeCode (zalo-user-01 belongs to NV001, tries submitting NV999)
-    const mismatchEv = zaloInbox.enqueue({
+    // 6. Linked employee WITHOUT canRegisterZalo (non-team-leader) cannot send commands on group;
+    //    whereas linked team leader CAN submit for another employee (NV002)
+    container.services.employees.create(
+      {
+        employeeCode: 'NV002',
+        fullName: 'Trần Văn Thường',
+        department: 'BD',
+        zaloUserId: 'zalo-nonleader',
+        canRegisterZalo: false,
+      },
+      adminActor,
+    );
+    const nonLeaderEv = zaloInbox.enqueue({
       source: 'POLLING',
       eventName: 'message.text.received',
-      sourceMessageId: 'msg-mismatch-1',
+      sourceMessageId: 'msg-nonleader-1',
       zaloChatId: 'zgr-hcns-01',
-      zaloUserId: 'zalo-user-01',
+      zaloUserId: 'zalo-nonleader',
       payload: makeGroupTextEvent({
-        messageId: 'msg-mismatch-1',
-        userId: 'zalo-user-01',
-        text: 'xnt NV999 20/11',
+        messageId: 'msg-nonleader-1',
+        userId: 'zalo-nonleader',
+        text: 'xnt NV002 20/11',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     }).event;
-    expect((await zaloRouter.handleInboxEvent(mismatchEv)).action).toBe('REPLIED_EMPLOYEE_MISMATCH');
-    expect(sentMessages.at(-1)?.text).toContain('không khớp');
+    expect((await zaloRouter.handleInboxEvent(nonLeaderEv)).action).toBe('REPLIED_BUSINESS_ERROR');
+    expect(sentMessages.at(-1)?.text).toContain('Chỉ Tổ trưởng');
 
     // 7. Disabled group -> ignored
     container.services.zaloGroups.update(group.id, { isActive: false }, adminActor);
@@ -330,12 +353,91 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
     expect(container.services.leaveRequests.list({ page: 1, limit: 50 }).total).toBe(0);
   });
 
+  it('auto-registers unseen groups when autoRegisterGroups is enabled without re-enabling disabled groups', async () => {
+    const { container, sentMessages } = await setupIntegration();
+    const { zaloInbox } = container.repositories;
+    const autoRouter = new ZaloEventRouter({
+      zaloClient: container.integrations.zaloClient,
+      zaloGroups: container.services.zaloGroups,
+      employees: container.services.employees,
+      leaveRequests: container.services.leaveRequests,
+      balances: container.services.balances,
+      inbox: zaloInbox,
+      clock: container.clock,
+      businessTimezone: container.config.businessTimezone,
+      botNames: ['Bot quản lý lịch nghỉ'],
+      autoRegisterGroups: true,
+    });
+
+    // 1. Unseen group pings bot without a specific command -> auto-registers and replies with intro
+    const pingEv = zaloInbox.enqueue({
+      source: 'POLLING',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-auto-ping-1',
+      zaloChatId: 'zgr-auto-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-auto-ping-1',
+        groupId: 'zgr-auto-01',
+        text: '@Bot quản lý lịch nghỉ ơi',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    }).event;
+    expect((await autoRouter.handleInboxEvent(pingEv)).action).toBe('REPLIED_GROUP_REGISTERED');
+    expect(sentMessages.at(-1)?.chat_id).toBe('zgr-auto-01');
+    expect(sentMessages.at(-1)?.text).toContain('Đã ghi nhận nhóm');
+    const createdGroup1 = container.services.zaloGroups.findActiveByZaloGroupId('zgr-auto-01');
+    expect(createdGroup1).not.toBeNull();
+
+    // 2. Unseen group calls a command directly -> auto-registers and executes the command
+    const cmdEv = zaloInbox.enqueue({
+      source: 'POLLING',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-auto-cmd-1',
+      zaloChatId: 'zgr-auto-02',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-auto-cmd-1',
+        groupId: 'zgr-auto-02',
+        text: '@Bot quản lý lịch nghỉ intro',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    }).event;
+    expect((await autoRouter.handleInboxEvent(cmdEv)).action).toBe('REPLIED_INTRO');
+    expect(sentMessages.at(-1)?.chat_id).toBe('zgr-auto-02');
+    expect(container.services.zaloGroups.findActiveByZaloGroupId('zgr-auto-02')).not.toBeNull();
+
+    // 3. Admin disables group -> autoRegisterGroups must NOT re-enable it
+    container.services.zaloGroups.update(
+      createdGroup1!.id,
+      { isActive: false },
+      { actorType: 'ADMIN', adminId: null, ipAddress: null },
+    );
+    const disabledEv = zaloInbox.enqueue({
+      source: 'POLLING',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-auto-disabled-1',
+      zaloChatId: 'zgr-auto-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-auto-disabled-1',
+        groupId: 'zgr-auto-01',
+        text: '@Bot quản lý lịch nghỉ intro',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    }).event;
+    expect((await autoRouter.handleInboxEvent(disabledEv)).action).toBe('IGNORED_UNAUTHORIZED_GROUP');
+  });
+
   it('creates leave requests via LeaveRequestService preserving all Task 02/03 business rules', async () => {
-    const { container, group, emp1, sentMessages } = await setupIntegration();
+    const { container, adminActor, group, emp1, sentMessages } = await setupIntegration();
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
 
-    // 1. WEEKLY today/future -> auto APPROVED (1st session in week)
+    // 1. WEEKLY from Zalo enters PENDING until manager approves
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -349,6 +451,15 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
+    await zaloWorker.drainAvailable();
+
+    const firstWeekly = container.services.leaveRequests
+      .list({ employeeId: emp1.id, page: 1, limit: 20 })
+      .items.find((r) => r.sourceMessageId === 'msg-weekly-1')!;
+    expect(firstWeekly.status).toBe('PENDING');
+
+    // Manager approves 1st weekly -> 2nd in same week is now auto-REJECTED
+    container.services.approvals.approve(firstWeekly.id, adminActor);
 
     // 2. WEEKLY second request in same week -> auto REJECTED
     zaloInbox.enqueue({
@@ -416,13 +527,13 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
     const wPast = items.find((r) => r.sourceMessageId === 'msg-weekly-past')!;
     expect(wPast.status).toBe('PENDING');
 
-    // Annual balance remains untouched (5 days = 10 units) until HCNS approves
+    // Annual balance remains untouched (5 days = 10 units) until manager approves
     const summary = container.services.balances.getSummary(emp1.id, 2026)!;
     expect(summary.remainingAnnualUnits).toBe(10);
     expect(summary.usedWeeklySessions).toBe(2);
 
-    expect(sentMessages).toHaveLength(4);
-    expect(sentMessages[0]!.text).toContain('Được chấp thuận');
+    // Messages: [0]=w1 pending, [1]=w2 rejected, [2]=a1 pending, [3]=wPast pending
+    expect(sentMessages[0]!.text).toContain('Đang chờ xử lý');
     expect(sentMessages[1]!.text).toContain('Bị từ chối');
     expect(sentMessages[2]!.text).toContain('Đang chờ xử lý');
   });
@@ -516,7 +627,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       sourceMessageId: 'msg-crash-1',
       zaloChatId: 'zgr-hcns-01',
       zaloUserId: 'zalo-user-01',
-      payload: makeGroupTextEvent({ messageId: 'msg-crash-1', text: '/xnb NV001 22/11 Lý do: OT' }),
+      payload: makeGroupTextEvent({ messageId: 'msg-crash-1', text: '/xnb NV001 4 22/11 Lý do: OT' }),
       maxAttempts: 2,
       nowIso: clock.now().toISOString(),
     }).event;
@@ -762,18 +873,22 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
     }
   });
 
-  it('handles /hd help and /dk self-registration (matching code + name, conflict checks, and subsequent /xnt)', async () => {
+  it('handles /hd help and /dk team-leader registration (permission check, code + name match, conflict checks, and subsequent /xnt)', async () => {
     const { container, adminActor, sentMessages } = await setupIntegration();
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
 
-    // Employee created without zaloUserId
+    // Regular employee (cannot dk) and team leader (can dk)
     container.services.employees.create(
-      { employeeCode: '3012', fullName: 'Nguyễn Nhật Minh' },
+      { employeeCode: '3013', fullName: 'Lê Văn Thường', canRegisterZalo: false },
+      adminActor,
+    );
+    container.services.employees.create(
+      { employeeCode: '3012', fullName: 'Nguyễn Nhật Minh', canRegisterZalo: true },
       adminActor,
     );
 
-    // 1. /hd returns help guide
+    // 1. /hd returns concise help guide
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -789,7 +904,23 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       nowIso: DEFAULT_TEST_NOW,
     });
 
-    // 2. /dk with wrong fullName is rejected
+    // 2. Non-team-leader attempting /dk is rejected
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-dk-not-allowed',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-regular-user',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-dk-not-allowed',
+        userId: 'zalo-regular-user',
+        text: '/dk 3013 Lê Văn Thường',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 3. /dk with wrong fullName is rejected
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -805,7 +936,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       nowIso: DEFAULT_TEST_NOW,
     });
 
-    // 3. /dk with matching code + name (case-insensitive & extra spaces) succeeds
+    // 4. /dk with matching code + name for team leader succeeds
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -821,7 +952,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       nowIso: DEFAULT_TEST_NOW,
     });
 
-    // 4. Another Zalo user trying to claim already-linked 3012 is rejected
+    // 5. Another Zalo user trying to claim already-linked 3012 is rejected
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -837,7 +968,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       nowIso: DEFAULT_TEST_NOW,
     });
 
-    // 5. Newly linked user can immediately submit /xnt
+    // 6. Newly linked team leader can immediately submit /xnt (enters PENDING)
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -855,20 +986,21 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
 
     await zaloWorker.drainAvailable();
 
-    expect(sentMessages).toHaveLength(5);
+    expect(sentMessages).toHaveLength(6);
     expect(sentMessages[0]!.text).toContain('HƯỚNG DẪN CÚ PHÁP');
-    expect(sentMessages[0]!.text).toContain('dk [Mã NV] [Họ và Tên]');
-    expect(sentMessages[1]!.text).toContain('không khớp');
-    expect(sentMessages[2]!.text).toContain('Đăng ký liên kết Zalo thành công');
-    expect(sentMessages[3]!.text).toContain('đã được liên kết với một tài khoản Zalo khác');
-    expect(sentMessages[4]!.text).toContain('Nguyễn Nhật Minh (3012)');
-    expect(sentMessages[4]!.text).toContain('Được chấp thuận');
+    expect(sentMessages[0]!.text).toContain('dk [Họ và Tên]');
+    expect(sentMessages[1]!.text).toContain('Tổ trưởng');
+    expect(sentMessages[2]!.text).toContain('không khớp');
+    expect(sentMessages[3]!.text).toContain('Định danh thành công');
+    expect(sentMessages[4]!.text).toContain('đã được liên kết với một tài khoản Zalo khác');
+    expect(sentMessages[5]!.text).toContain('3012 - Nguyễn Nhật Minh');
+    expect(sentMessages[5]!.text).toContain('Đang chờ xử lý');
 
     const linked = container.services.employees.findByCode('3012');
     expect(linked?.zaloUserId).toBe('zalo-new-user');
   });
 
-  it('handles /dc schedule amendment for PENDING requests and auto-approved WEEKLY, while blocking approved ANNUAL', async () => {
+  it('handles /dc schedule amendment for PENDING ANNUAL and WEEKLY requests, while blocking approved ANNUAL', async () => {
     const { container, adminActor, emp1, sentMessages } = await setupIntegration();
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
@@ -903,7 +1035,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       nowIso: DEFAULT_TEST_NOW,
     });
 
-    // 3. Create auto-approved WEEKLY on 20/11 FULL_DAY, then amend to 21/11 FULL_DAY
+    // 3. Create WEEKLY on 20/11 FULL_DAY (PENDING), then amend to 21/11 FULL_DAY (still PENDING)
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -946,10 +1078,10 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
     const weeklyReq = list1.items.find((r) => r.leaveType === 'WEEKLY')!;
     expect(weeklyReq.startDate).toBe('2026-11-21');
     expect(weeklyReq.session).toBe('FULL_DAY');
-    expect(weeklyReq.status).toBe('APPROVED');
+    expect(weeklyReq.status).toBe('PENDING');
 
-    expect(sentMessages[1]!.text).toContain('[ĐÍNH CHÍNH NGÀY NGHỈ]');
-    expect(sentMessages[3]!.text).toContain('[ĐÍNH CHÍNH NGÀY NGHỈ]');
+    expect(sentMessages[1]!.text).toContain('[ĐÍNH CHÍNH]');
+    expect(sentMessages[3]!.text).toContain('[ĐÍNH CHÍNH]');
 
     // 4. Approve the ANNUAL request, then verify /dc cannot amend an APPROVED ANNUAL request
     container.services.approvals.approve(annualReq.id, adminActor);
@@ -968,16 +1100,16 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
     });
 
     await zaloWorker.drainAvailable();
-    expect(sentMessages.at(-1)!.text).toContain('đã được HCNS duyệt');
+    expect(sentMessages.at(-1)!.text).toContain('đã được duyệt');
   });
 
-  it('handles /tracuu lookup, near-exhaustion balance warnings, and status icons (✅, ➖, ⚠️)', async () => {
-    const { container, sentMessages } = await setupIntegration();
+  it('handles /tracuu lookup, near-exhaustion balance warnings, and status icons', async () => {
+    const { container, adminActor, emp1, sentMessages } = await setupIntegration();
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
 
-    // NV001 starts with 5 days (10 units) annual balance in 2026 (from setupIntegration).
-    // 1. Submit 1 full-day weekly leave -> ✅ and warning "đã hết hạn mức nghỉ tuần"
+    // NV001 starts with 5 days (10 units) annual balance in 2026 and 8h comp hours (from setupIntegration).
+    // 1. Submit 1 full-day weekly leave -> PENDING; approve it -> weekly quota 1/1 used
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -991,8 +1123,13 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
+    await zaloWorker.drainAvailable();
+    const w1 = container.services.leaveRequests
+      .list({ employeeId: emp1.id, page: 1, limit: 10 })
+      .items.find((r) => r.sourceMessageId === 'msg-icon-w1')!;
+    container.services.approvals.approve(w1.id, adminActor);
 
-    // 2. Submit 4-day annual leave (leaves only 1 day = 2 units remaining -> suýt soát!)
+    // 2. Submit 4-day annual leave (leaves only 1 day = 2 units remaining -> near-exhaustion warning)
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -1022,7 +1159,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       nowIso: DEFAULT_TEST_NOW,
     });
 
-    // 4. Submit 2nd FULL_DAY weekly leave (exceeds 2 units/week) -> ➖ Bị từ chối
+    // 4. Submit 2nd FULL_DAY weekly leave (exceeds 2 units/week) -> ❌ Bị từ chối
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -1037,7 +1174,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       nowIso: DEFAULT_TEST_NOW,
     });
 
-    // 5. tracuu NV001 -> shows weekly + annual + pending + near-exhaustion warnings
+    // 5. tracuu NV001 -> shows weekly + annual + comp hours + pending
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -1054,40 +1191,39 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
 
     await zaloWorker.drainAvailable();
 
-    expect(sentMessages).toHaveLength(5);
-    expect(sentMessages[0]!.text).toContain('✅');
-    expect(sentMessages[0]!.text).toContain('đã dùng hết hạn mức nghỉ tuần');
-    expect(sentMessages[1]!.text).toContain('⚠️ Cảnh báo suýt soát');
+    // sentMessages: [0]=w1 pending, [1]=annual near-exhaust, [2]=syntax, [3]=weekly rejected, [4]=tracuu
+    expect(sentMessages[0]!.text).toContain('⏳');
+    expect(sentMessages[1]!.text).toContain('dự kiến còn 1 ngày');
     expect(sentMessages[2]!.text).toContain('⚠️ Sai cú pháp');
-    expect(sentMessages[3]!.text).toContain('➖');
+    expect(sentMessages[3]!.text).toContain('❌');
     expect(sentMessages[3]!.text).toContain('Bị từ chối');
 
     const lookupText = sentMessages[4]!.text;
-    expect(lookupText).toContain('📊 TRA CỨU QUỸ NGHỈ');
-    expect(lookupText).toContain('2/2 buổi');
-    expect(lookupText).toContain('Đang chờ duyệt: 4 ngày (8 buổi)');
-    expect(lookupText).toContain('Dự kiến còn sau duyệt: 1 ngày (2 buổi)');
-    expect(lookupText).toContain('⚠️ Cảnh báo suýt soát');
+    expect(lookupText).toContain('📊 TRA CỨU: NV001');
+    expect(lookupText).toContain('1/1 ngày');
+    expect(lookupText).toContain('chờ duyệt 4 ngày | còn 1 ngày');
+    expect(lookupText).toContain('Quỹ nghỉ bù: 8h');
   });
 
-  it('rejects /xnp and /xnt with clear member name + /xnol instruction when weekly & annual balances are exhausted', async () => {
+  it('rejects /xnp and /xnt with clear member code + /xnol instruction when weekly & annual balances are exhausted', async () => {
     const { container, adminActor, sentMessages } = await setupIntegration();
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
 
-    // Create employee with 0 opening annual balance (exhausted annual leave)
-    container.services.employees.create(
+    // Create team leader employee with 0 opening annual balance (exhausted annual leave)
+    const empHet = container.services.employees.create(
       {
         employeeCode: 'NV_HET',
         fullName: 'Trần Hết Phép',
-        department: 'HCNS',
+        department: 'BD',
         zaloUserId: 'zalo-user-het',
+        canRegisterZalo: true,
         leaveBalance: { year: 2026, annualLimitDays: 15, monthlyLimitDays: 2, openingBalanceDays: 0 },
       },
       adminActor,
     );
 
-    // 1. Use up weekly leave (1 full day)
+    // 1. Use up weekly leave (1 full day) and approve it
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -1102,6 +1238,11 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
+    await zaloWorker.drainAvailable();
+    const wHet = container.services.leaveRequests
+      .list({ employeeId: empHet.id, page: 1, limit: 10 })
+      .items[0]!;
+    container.services.approvals.approve(wHet.id, adminActor);
 
     // 2. Try xnt again -> rejected + warns both weekly & annual exhausted, must use xnol
     zaloInbox.enqueue({
@@ -1119,7 +1260,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       nowIso: DEFAULT_TEST_NOW,
     });
 
-    // 3. Try xnp -> rejected with ➖, names member, warns only unpaid leave (xnol) possible
+    // 3. Try xnp -> rejected, names member, warns only unpaid leave (xnol) possible
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -1137,19 +1278,18 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
 
     await zaloWorker.drainAvailable();
 
-    expect(sentMessages).toHaveLength(3);
-
+    // sentMessages: [0]=w1 pending, [1]=w2 rejected, [2]=xnp annual exhausted
     const w2Msg = sentMessages[1]!.text;
-    expect(w2Msg).toContain('➖ Bị từ chối');
-    expect(w2Msg).toContain('Trần Hết Phép (NV_HET)');
-    expect(w2Msg).toContain('hết cả nghỉ tuần lẫn phép năm');
-    expect(w2Msg).toContain('xnol NV_HET');
+    expect(w2Msg).toContain('Bị từ chối');
+    expect(w2Msg).toContain('NV_HET - Trần Hết Phép');
+    expect(w2Msg).toContain('Hết nghỉ tuần & phép năm');
+    expect(w2Msg).toContain('xnol Trần Hết Phép');
 
     const xnpMsg = sentMessages[2]!.text;
-    expect(xnpMsg).toContain('➖ [Bị từ chối]');
-    expect(xnpMsg).toContain('Trần Hết Phép (NV_HET)');
-    expect(xnpMsg).toContain('hết cả nghỉ tuần và quỹ phép năm');
-    expect(xnpMsg).toContain('xnol NV_HET');
+    expect(xnpMsg).toContain('Không đủ phép năm');
+    expect(xnpMsg).toContain('NV_HET - Trần Hết Phép');
+    expect(xnpMsg).toContain('Hết nghỉ tuần & phép năm');
+    expect(xnpMsg).toContain('xnol');
   });
 
   it('handles huy command: immediately accepts cancellation, frees weekly quota, and restores approved annual balance', async () => {
@@ -1157,7 +1297,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
 
-    // 1. Submit WEEKLY 20/11 (auto-approved), then huy NV001 xnt 20/11 -> weekly quota freed!
+    // 1. Submit WEEKLY 20/11 (PENDING), approve it, then huy NV001 xnt 20/11 -> weekly quota freed!
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -1169,6 +1309,10 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       nowIso: DEFAULT_TEST_NOW,
     });
     await zaloWorker.drainAvailable();
+    const w1Req = container.services.leaveRequests
+      .list({ employeeId: emp1.id, page: 1, limit: 10 })
+      .items.find((r) => r.sourceMessageId === 'msg-huy-w1')!;
+    container.services.approvals.approve(w1Req.id, adminActor);
 
     zaloInbox.enqueue({
       source: 'WEBHOOK',
@@ -1232,21 +1376,21 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
 
     await zaloWorker.drainAvailable();
 
-    // Weekly 21/11 should be APPROVED because 20/11 was cancelled
+    // Weekly 21/11 was accepted (PENDING) because 20/11 was cancelled
     const allItems = container.services.leaveRequests.list({ employeeId: emp1.id, page: 1, limit: 20 }).items;
     expect(allItems.find((r) => r.sourceMessageId === 'msg-huy-w1')?.status).toBe('REJECTED');
-    expect(allItems.find((r) => r.sourceMessageId === 'msg-huy-w2')?.status).toBe('APPROVED');
+    expect(allItems.find((r) => r.sourceMessageId === 'msg-huy-w2')?.status).toBe('PENDING');
     expect(allItems.find((r) => r.sourceMessageId === 'msg-huy-a1')?.status).toBe('REJECTED');
 
     // Annual balance restored back to 10 units
     expect(container.services.balances.getSummary(emp1.id, 2026)!.remainingAnnualUnits).toBe(10);
 
-    expect(sentMessages[1]!.text).toContain('[ĐÃ HỦY BUỔI NGHỈ]');
-    expect(sentMessages[1]!.text).toContain('Hủy đơn được chấp thuận ngay');
-    expect(sentMessages[4]!.text).toContain('Đã hoàn lại 0.5 ngày (1 buổi)');
+    const cancelReplies = sentMessages.filter((m) => m.text.includes('[ĐÃ HỦY]'));
+    expect(cancelReplies).toHaveLength(2);
+    expect(cancelReplies[1]!.text).toContain('Đã hoàn 0.5 ngày phép năm');
   });
 
-  it('handles intro command for unlinked newcomers with step-by-step registration and usage guide', async () => {
+  it('handles intro command for unlinked newcomers with concise onboarding guide', async () => {
     const { container, sentMessages } = await setupIntegration();
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
@@ -1269,10 +1413,9 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
     await zaloWorker.drainAvailable();
 
     expect(sentMessages).toHaveLength(1);
-    expect(sentMessages[0]!.text).toContain('BƯỚC 1');
-    expect(sentMessages[0]!.text).toContain('dk [Mã NV] [Họ và Tên]');
-    expect(sentMessages[0]!.text).toContain('BƯỚC 2');
-    expect(sentMessages[0]!.text).toContain('BƯỚC 3');
-    expect(sentMessages[0]!.text).toContain('BƯỚC 4');
+    expect(sentMessages[0]!.text).toContain('Bot Phòng Bảo Dưỡng xin chào!');
+    expect(sentMessages[0]!.text).toContain('dk [Họ và Tên]');
+    expect(sentMessages[0]!.text).toContain('baocaongay / kehoachngay');
+    expect(sentMessages[0]!.text).toContain('hd');
   });
 });

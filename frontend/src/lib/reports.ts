@@ -1,4 +1,5 @@
 import { getTodayVietnamDate } from './date-vn';
+import { downloadBlob } from './file-utils';
 import type { LeaveType } from '@/types/api.types';
 import type { Employee } from '@/types/employee.types';
 import type { LeaveRequest } from '@/types/leave-request.types';
@@ -70,6 +71,12 @@ export function computeReportOverview(requests: LeaveRequest[]): ReportOverviewS
       ANNUAL: 0,
       UNPAID: 0,
       COMPENSATORY: 0,
+      HOLIDAY_COMP: 0,
+      WEEKLY_COMP: 0,
+      INSURANCE: 0,
+      MATERNITY: 0,
+      BUSINESS_TRIP: 0,
+      HOLIDAY: 0,
     },
   };
 
@@ -89,11 +96,13 @@ export interface EmployeeReportRow {
   employeeId: string;
   employeeCode: string;
   fullName: string;
+  position: string | null;
   isActive: boolean;
   approvedAnnualDays: number;
   approvedWeeklySessions: number;
   approvedUnpaidDays: number;
   approvedCompensatoryDays: number;
+  approvedOtherDays: number;
   remainingAnnualDays: number | null;
 }
 
@@ -112,11 +121,13 @@ export function computeEmployeeReportRows(
       employeeId: emp.id,
       employeeCode: emp.employeeCode,
       fullName: emp.fullName,
+      position: emp.position ?? null,
       isActive: emp.isActive,
       approvedAnnualDays: 0,
       approvedWeeklySessions: 0,
       approvedUnpaidDays: 0,
       approvedCompensatoryDays: 0,
+      approvedOtherDays: 0,
       remainingAnnualDays: balance ? balance.remainingAnnualDays : null,
     });
   }
@@ -130,11 +141,13 @@ export function computeEmployeeReportRows(
         employeeId: req.employeeId,
         employeeCode: req.employee?.employeeCode ?? '—',
         fullName: req.employee?.fullName ?? req.employeeId,
+        position: req.employee?.position ?? null,
         isActive: true,
         approvedAnnualDays: 0,
         approvedWeeklySessions: 0,
         approvedUnpaidDays: 0,
         approvedCompensatoryDays: 0,
+        approvedOtherDays: 0,
         remainingAnnualDays: null,
       };
       rowsById.set(req.employeeId, row);
@@ -147,6 +160,7 @@ export function computeEmployeeReportRows(
       if (req.leaveType === 'ANNUAL') row.approvedAnnualDays += days;
       else if (req.leaveType === 'UNPAID') row.approvedUnpaidDays += days;
       else if (req.leaveType === 'COMPENSATORY') row.approvedCompensatoryDays += days;
+      else row.approvedOtherDays += days;
     }
   }
 
@@ -165,6 +179,7 @@ export interface MonthlyBreakdownRow {
   approvedAnnualDays: number;
   approvedUnpaidDays: number;
   approvedCompensatoryDays: number;
+  approvedOtherDays: number;
 }
 
 export function computeMonthlyBreakdown(
@@ -188,6 +203,7 @@ export function computeMonthlyBreakdown(
         approvedAnnualDays: 0,
         approvedUnpaidDays: 0,
         approvedCompensatoryDays: 0,
+        approvedOtherDays: 0,
       };
       map.set(monthKey, row);
     }
@@ -202,6 +218,7 @@ export function computeMonthlyBreakdown(
         if (req.leaveType === 'ANNUAL') row.approvedAnnualDays += days;
         else if (req.leaveType === 'UNPAID') row.approvedUnpaidDays += days;
         else if (req.leaveType === 'COMPENSATORY') row.approvedCompensatoryDays += days;
+        else row.approvedOtherDays += days;
       }
     } else if (req.status === 'PENDING') {
       row.pending += 1;
@@ -232,10 +249,12 @@ export function buildEmployeeReportCsv(
     'Khoảng thời gian',
     'Mã nhân viên',
     'Họ và tên',
+    'Chức vụ',
     'Phép năm đã dùng (ngày)',
     'Nghỉ tuần (buổi)',
     'Nghỉ không lương (ngày)',
     'Nghỉ bù (ngày)',
+    'Nghỉ khác (ngày)',
     `Phép năm còn lại (${balanceYear})`,
   ];
 
@@ -248,10 +267,12 @@ export function buildEmployeeReportCsv(
         periodLabel,
         r.employeeCode,
         r.fullName,
+        r.position ?? '',
         r.approvedAnnualDays,
         r.approvedWeeklySessions,
         r.approvedUnpaidDays,
         r.approvedCompensatoryDays,
+        r.approvedOtherDays,
         r.remainingAnnualDays ?? 'Chưa thiết lập',
       ]
         .map(escapeCsvCell)
@@ -267,6 +288,7 @@ export function buildLeaveRequestsCsv(requests: LeaveRequest[]): string {
     'Mã đơn',
     'Mã nhân viên',
     'Họ và tên',
+    'Chức vụ',
     'Loại nghỉ',
     'Buổi nghỉ',
     'Từ ngày',
@@ -286,6 +308,7 @@ export function buildLeaveRequestsCsv(requests: LeaveRequest[]): string {
         r.id,
         r.employee?.employeeCode ?? '',
         r.employee?.fullName ?? r.employeeId,
+        r.employee?.position ?? '',
         r.leaveTypeLabel,
         r.sessionLabel,
         r.startDate,
@@ -306,12 +329,5 @@ export function buildLeaveRequestsCsv(requests: LeaveRequest[]): string {
 
 export function downloadCsvFile(filename: string, csvContent: string): void {
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.setAttribute('download', filename);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  downloadBlob(blob, filename);
 }

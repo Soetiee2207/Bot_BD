@@ -1,23 +1,51 @@
 import { compareIsoDates, isValidIsoDate, todayIn, yearOf } from '../../domain/calendar.js';
 import type { LeaveSession, LeaveType } from '../../domain/leave.js';
+import {
+  WORK_REPORT_USAGE_HINTS,
+  parseZaloDailyPlanBlock,
+  parseZaloWorkReportBlock,
+} from './zalo.work-report-parser.js';
 
-export type ZaloCommandCode =
+export { parseZaloDailyPlanBlock, parseZaloWorkReportBlock } from './zalo.work-report-parser.js';
+
+export type LeaveCommandCode =
   | 'xnt'
   | 'xnp'
   | 'xnol'
   | 'xnb'
+  | 'xnl'
+  | 'xnbl'
+  | 'xnbt'
+  | 'xnbh'
+  | 'xnts'
+  | 'xnct'
+  | 'xbl'
+  | 'xbt'
+  | 'xbh'
+  | 'xts'
+  | 'xct'
+  | 'xl';
+
+export type ZaloCommandCode =
+  | LeaveCommandCode
   | 'dk'
   | 'hd'
   | 'intro'
   | 'dc'
   | 'huy'
-  | 'tracuu';
+  | 'tracuu'
+  | 'tc'
+  | 'bc'
+  | 'kh'
+  | 'baocaongay'
+  | 'baocaongaybs'
+  | 'kehoachngay';
 
 export interface ParsedZaloLeaveCommand {
   kind: 'PARSED';
-  command: 'xnt' | 'xnp' | 'xnol' | 'xnb';
+  command: LeaveCommandCode;
   leaveType: LeaveType;
-  employeeCode: string;
+  employeeRef: string;
   startDate: string; // YYYY-MM-DD
   endDate: string; // YYYY-MM-DD
   session: LeaveSession;
@@ -44,7 +72,7 @@ export interface ParsedZaloIntroCommand {
 export interface ParsedZaloAmendCommand {
   kind: 'AMEND';
   command: 'dc';
-  employeeCode: string;
+  employeeRef: string;
   leaveType: LeaveType;
   oldStartDate: string;
   oldEndDate: string;
@@ -57,17 +85,67 @@ export interface ParsedZaloAmendCommand {
 export interface ParsedZaloLookupCommand {
   kind: 'LOOKUP';
   command: 'tracuu';
-  employeeCode: string | null;
+  employeeRef: string | null;
 }
 
 export interface ParsedZaloCancelCommand {
   kind: 'CANCEL';
   command: 'huy';
-  employeeCode: string;
+  employeeRef: string;
   leaveType: LeaveType;
   startDate: string;
   endDate: string;
   session: LeaveSession | null;
+}
+
+export interface ParsedZaloOvertimeCommand {
+  kind: 'OVERTIME';
+  command: 'tc';
+  employeeRefs: string[];
+  workDate: string; // YYYY-MM-DD
+  hours: number;
+  workDescription: string;
+}
+
+export interface ParsedZaloCompLeaveCommand {
+  kind: 'COMP_LEAVE';
+  command: 'xnb';
+  employeeRefs: string[];
+  compHours: number;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  session: LeaveSession;
+  reason: string;
+}
+
+export interface ParsedZaloWorkReportCommand {
+  kind: 'WORK_REPORT';
+  command: 'bc' | 'baocaongay' | 'baocaongaybs';
+  isSupplement: boolean;
+  teamHint: string | null;
+  reportDate: string; // YYYY-MM-DD
+  doneItems: Array<{
+    employeeRefs: string[];
+    content: string;
+    timeRange: string | null;
+    completionPct: string | null;
+    adjustmentNote: string | null;
+  }>;
+  nextPlanItems: Array<{ content: string }>;
+}
+
+export interface ParsedZaloDailyPlanCommand {
+  kind: 'DAILY_PLAN';
+  command: 'kh' | 'kehoachngay';
+  teamHint: string | null;
+  planDate: string; // YYYY-MM-DD
+  rows: Array<{
+    employeeRef: string;
+    task1: string | null;
+    task2: string | null;
+    task3: string | null;
+    note: string | null;
+  }>;
 }
 
 export interface InvalidSyntaxResult {
@@ -82,6 +160,10 @@ export interface NotACommandResult {
 
 export type ZaloParseResult =
   | ParsedZaloLeaveCommand
+  | ParsedZaloCompLeaveCommand
+  | ParsedZaloOvertimeCommand
+  | ParsedZaloWorkReportCommand
+  | ParsedZaloDailyPlanCommand
   | ParsedZaloRegisterCommand
   | ParsedZaloHelpCommand
   | ParsedZaloIntroCommand
@@ -91,34 +173,83 @@ export type ZaloParseResult =
   | InvalidSyntaxResult
   | NotACommandResult;
 
+export type ZaloMultiLineResult =
+  | { kind: 'NOT_A_COMMAND' }
+  | { kind: 'SINGLE'; result: Exclude<ZaloParseResult, NotACommandResult> }
+  | {
+      kind: 'BATCH';
+      items: Array<{
+        lineNumber: number;
+        rawLine: string;
+        parsed: ZaloParseResult;
+      }>;
+    };
+
 export interface ZaloCommandParserOptions {
   botNames?: string[];
   businessTimezone: string;
   now?: Date;
 }
 
-type LeaveCommandCode = 'xnt' | 'xnp' | 'xnol' | 'xnb';
-
 const COMMAND_TO_TYPE: Record<LeaveCommandCode, LeaveType> = {
   xnt: 'WEEKLY',
   xnp: 'ANNUAL',
   xnol: 'UNPAID',
   xnb: 'COMPENSATORY',
+  xnl: 'HOLIDAY',
+  xnbl: 'HOLIDAY_COMP',
+  xnbt: 'WEEKLY_COMP',
+  xnbh: 'INSURANCE',
+  xnts: 'MATERNITY',
+  xnct: 'BUSINESS_TRIP',
+  xbl: 'HOLIDAY_COMP',
+  xbt: 'WEEKLY_COMP',
+  xbh: 'INSURANCE',
+  xts: 'MATERNITY',
+  xct: 'BUSINESS_TRIP',
+  xl: 'HOLIDAY',
 };
 
+const HINT_XNL =
+  'Mẫu đúng: xnl [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều] Lý do: [Nội dung]\nVí dụ: xnl Trần Thị Thơm A 02/09 0,5 sáng Lý do: Nghỉ lễ (bỏ trống buổi = Cả ngày; lệnh cũ xl vẫn dùng được)';
+const HINT_XNBL =
+  'Mẫu đúng: xnbl [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều] Lý do: [Nội dung]\nVí dụ: xnbl Lưu Văn Công 20/11 Lý do: Nghỉ bù lễ 2/9 (lệnh cũ xbl vẫn dùng được)';
+const HINT_XNBT =
+  'Mẫu đúng: xnbt [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều] Lý do: [Nội dung]\nVí dụ: xnbt Hoàng Văn Thiết 20/11 Lý do: Bù tuần trực (lệnh cũ xbt vẫn dùng được)';
+const HINT_XNBH =
+  'Mẫu đúng: xnbh [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều] Lý do: [Nội dung]\nVí dụ: xnbh Đỗ Thị Thủy 20/11 Lý do: Nghỉ ốm hưởng BHXH (lệnh cũ xbh vẫn dùng được)';
+const HINT_XNTS =
+  'Mẫu đúng: xnts [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều] Lý do: [Nội dung]\nVí dụ: xnts Nguyễn Thị Lê 20/11-25/11 Lý do: Nghỉ thai sản (lệnh cũ xts vẫn dùng được)';
+const HINT_XNCT =
+  'Mẫu đúng: xnct [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều] Lý do: [Nội dung]\nVí dụ: xnct Nguyễn Nhật Minh 20/11 Lý do: Công tác Hà Nội (lệnh cũ xct vẫn dùng được)';
+
 const USAGE_HINTS: Record<ZaloCommandCode, string> = {
-  xnt: 'Mẫu đúng: xnt [Mã NV] [Ngày/Tháng]\nVí dụ: xnt NV001 20/11 (nghỉ cả ngày; tối đa 1 ngày/tuần)',
+  xnt: 'Mẫu đúng: xnt [Họ và Tên] [Ngày/Tháng]\nVí dụ: xnt Nguyễn Thị Chinh 20/11 (nghỉ cả ngày; tối đa 1 ngày/tuần)',
   xnp:
-    'Mẫu đúng: xnp [Mã NV] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do: [Nội dung]\nVí dụ: xnp NV001 25/11 0,5 sáng Lý do: Việc gia đình (không nhập buổi = Cả ngày)',
-  xnol: 'Mẫu đúng: xnol [Mã NV] [Ngày/Tháng] [0,5 Sáng/Chiều] Lý do: [Nội dung]\nVí dụ: xnol NV001 20/11 Lý do: Việc cá nhân',
-  xnb: 'Mẫu đúng: xnb [Mã NV] [Ngày/Tháng] [0,5 Sáng/Chiều] Lý do: [Nội dung]\nVí dụ: xnb NV001 20/11 Lý do: Làm thêm cuối tuần',
-  dk: 'Mẫu đúng: dk [Mã NV] [Họ và Tên]\nVí dụ: dk 3012 Nguyễn Nhật Minh',
+    'Mẫu đúng: xnp [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do: [Nội dung]\nVí dụ: xnp Nguyễn Thị Chinh 25/11 0,5 sáng Lý do: Việc gia đình (không nhập buổi = Cả ngày)',
+  xnol: 'Mẫu đúng: xnol [Họ và Tên] [Ngày/Tháng] [0,5 Sáng/Chiều] Lý do: [Nội dung]\nVí dụ: xnol Bùi Thị Hương 20/11 Lý do: Việc cá nhân',
+  xnb: 'Mẫu đúng: xnb [Tên 1, Tên 2] [Số giờ] [Ngày/Tháng] [Lý do (tùy chọn)]\nVí dụ: xnb Bùi Thị Luyến, Lỗ Bá Luật 4 30/11',
+  xnl: HINT_XNL,
+  xnbl: HINT_XNBL,
+  xnbt: HINT_XNBT,
+  xnbh: HINT_XNBH,
+  xnts: HINT_XNTS,
+  xnct: HINT_XNCT,
+  xbl: HINT_XNBL,
+  xbt: HINT_XNBT,
+  xbh: HINT_XNBH,
+  xts: HINT_XNTS,
+  xct: HINT_XNCT,
+  xl: HINT_XNL,
+  dk: 'Mẫu đúng: dk [Họ và Tên]\nVí dụ: dk Nguyễn Thị Chinh',
   hd: 'Mẫu đúng: hd',
   intro: 'Mẫu đúng: intro',
   dc:
-    'Mẫu đúng: dc [Mã NV] [Loại nghỉ: xnt/xnp/xnol/xnb] [Ngày cũ (Buổi)] - [Ngày mới (Buổi)]\nVí dụ: dc 3001 xnp 20/11 0,5 sáng - 21/11 0,5 chiều (không nhập buổi = Cả ngày)',
-  huy: 'Mẫu đúng: huy [Mã NV] [Loại nghỉ: xnt/xnp/xnol/xnb] [Ngày/Tháng]\nVí dụ: huy 3012 xnp 20/11 (hoặc huy 3012 xnp 20/11 0,5 sáng)',
-  tracuu: 'Mẫu đúng: tracuu [Mã NV]\nVí dụ: tracuu 3012',
+    'Mẫu đúng: dc [Họ và Tên] [Loại nghỉ: xnt/xnp/xnol/xnb/xnl/xnbl/xnbt/xnbh/xnts/xnct] [Ngày cũ (Buổi)] - [Ngày mới (Buổi)]\nVí dụ: dc Nguyễn Thị Chinh xnp 20/11 0,5 sáng - 21/11 0,5 chiều (không nhập buổi = Cả ngày)',
+  huy: 'Mẫu đúng: huy [Họ và Tên] [Loại nghỉ: xnt/xnp/xnol/xnb/xnl/xnbl/xnbt/xnbh/xnts/xnct] [Ngày/Tháng]\nVí dụ: huy Nguyễn Thị Chinh xnp 20/11 (hoặc huy Nguyễn Thị Chinh xnp 20/11 0,5 sáng)',
+  tracuu: 'Mẫu đúng: tracuu [Họ và Tên] (hoặc bỏ trống để tự tra cứu)\nVí dụ: tracuu Nguyễn Nhật Minh',
+  tc: 'Mẫu đúng: tc [Tên 1, Tên 2] [Ngày/Tháng] [Số giờ] [Công việc]\nVí dụ: tc Lưu Văn Công, Hoàng Văn Thiết 28/11 4 Sửa máy cắt green',
+  ...WORK_REPORT_USAGE_HINTS,
 };
 
 function escapeRegex(s: string): string {
@@ -140,9 +271,10 @@ export function stripBotMentionPrefix(text: string, botNames: string[] = []): st
     }
   }
 
-  // 2. Fallback: only strip leading @mention if it is immediately followed by one of our commands.
-  // This avoids accidentally altering non-command text or user content inside reasons.
-  const fallbackRe = /^@[^\r\n/]{1,80}?\s+(?=\/?(?:xnt|xnp|xnol|xnb|dk|hd|intro|dc|huy|tracuu)(?:\s|$))/i;
+  // 2. Fallback: only strip leading @mention if it is immediately followed by one of our commands
+  //    (on the same line or the next line).
+  const fallbackRe =
+    /^@[^\r\n/]{1,80}?\s+(?=\/?(?:xnt|xnp|xnol|xnb|xnl|xnbl|xnbt|xnbh|xnts|xnct|xbl|xbt|xbh|xts|xct|xl|dk|hd|intro|dc|huy|tracuu|tc|baocaongaybs|baocaongay|kehoachngay|bc|kh)(?:\s|:|$))/i;
   if (fallbackRe.test(trimmed)) {
     return trimmed.replace(fallbackRe, '').trim();
   }
@@ -213,8 +345,44 @@ function parseSessionToken(raw: string): LeaveSession | null {
   return null;
 }
 
-const AMEND_LEAVE_TYPE_RE =
-  /^(?:(\/?xnt|ngh[ỉi]\s*tu[ầa]n|nghi\s*tuan)|(\/?xnp|ngh[ỉi]\s*ph[eé]p(?:\s*n[ăa]m)?|nghi\s*phep(?:\s*nam)?)|(\/?xnol|ngh[ỉi]\s*kh[ôo]ng\s*l[ươu][ơo]ng|nghi\s*khong\s*luong)|(\/?xnb|ngh[ỉi]\s*b[ùu]|nghi\s*bu))(?:\s+([\s\S]*))?$/i;
+const LEAVE_TYPE_ALIAS_MATCHERS: ReadonlyArray<{ type: LeaveType; pattern: RegExp }> = [
+  { type: 'WEEKLY', pattern: /^(\/?x?nt|ngh[ỉi]\s*tu[ầa]n|nghi\s*tuan)(?=\s|$)/i },
+  {
+    type: 'ANNUAL',
+    pattern: /^(\/?x?np|ngh[ỉi]\s*ph[eé]p(?:\s*n[ăa]m)?|nghi\s*phep(?:\s*nam)?)(?=\s|$)/i,
+  },
+  {
+    type: 'UNPAID',
+    pattern: /^(\/?xnol|\/?ol|ngh[ỉi]\s*kh[ôo]ng\s*l[ươu][ơo]ng|nghi\s*khong\s*luong)(?=\s|$)/i,
+  },
+  { type: 'HOLIDAY_COMP', pattern: /^(\/?(?:xn|x)?bl|ngh[ỉi]\s*b[ùu]\s*l[ễe]|nghi\s*bu\s*le)(?=\s|$)/i },
+  { type: 'WEEKLY_COMP', pattern: /^(\/?(?:xn|x)?bt|b[ùu]\s*tu[ầa]n|bu\s*tuan)(?=\s|$)/i },
+  { type: 'COMPENSATORY', pattern: /^(\/?x?nb|ngh[ỉi]\s*b[ùu]|nghi\s*bu)(?=\s|$)/i },
+  {
+    type: 'INSURANCE',
+    pattern: /^(\/?(?:xn|x)?bh|ngh[ỉi]\s*b[ảa]o\s*hi[ểe]m|nghi\s*bao\s*hiem)(?=\s|$)/i,
+  },
+  {
+    type: 'MATERNITY',
+    pattern: /^(\/?(?:xn|x)?ts|ngh[ỉi]\s*thai\s*s[ảa]n|nghi\s*thai\s*san)(?=\s|$)/i,
+  },
+  { type: 'BUSINESS_TRIP', pattern: /^(\/?(?:xn|x)?ct|c[ôo]ng\s*t[áa]c|cong\s*tac)(?=\s|$)/i },
+  { type: 'HOLIDAY', pattern: /^(\/?(?:xn|x)?l|ngh[ỉi]\s*l[ễe]|nghi\s*le)(?=\s|$)/i },
+];
+
+function extractLeaveTypePrefix(input: string): { leaveType: LeaveType; rest: string } | null {
+  const trimmed = input.trim();
+  for (const matcher of LEAVE_TYPE_ALIAS_MATCHERS) {
+    const match = matcher.pattern.exec(trimmed);
+    if (match) {
+      return {
+        leaveType: matcher.type,
+        rest: trimmed.slice(match[0].length).trim(),
+      };
+    }
+  }
+  return null;
+}
 
 function parseDateAndOptionalSession(
   rawSide: string,
@@ -242,6 +410,21 @@ function parseDateAndOptionalSession(
   return { ...range, session };
 }
 
+const EXPLICIT_CODE_TOKEN_RE =
+  /^(?:\d{2,10}|[A-Za-z]{1,6}\d+[A-Za-z0-9._-]*|[A-Za-z0-9]+_[A-Za-z0-9_]+)$/;
+
+const LEAVE_TYPE_ANCHOR_RE =
+  /(?:^|\s)(\/?(?:xnt|xnp|xnol|xnb|xnl|xnbl|xnbt|xnbh|xnts|xnct|xbl|xbt|xbh|xts|xct|xl|nt|np|ol|nb|bl|bt|bh|ts|ct)|ngh[ỉi]\s+(?:tu[ầa]n|ph[eé]p(?:\s+n[ăa]m)?|kh[ôo]ng\s+l[ươu][ơo]ng|b[ùu]\s+l[ễe]|b[ùu]|b[ảa]o\s+hi[ểe]m|thai\s+s[ảa]n|l[ễe])|nghi\s+(?:tuan|phep(?:\s+nam)?|khong\s+luong|bu\s+le|bu|bao\s+hiem|thai\s+san|le)|b[ùu]\s+tu[ầa]n|bu\s+tuan|c[ôo]ng\s+t[áa]c|cong\s+tac)(?=\s|$)/i;
+
+function splitBeforeLeaveTypeAnchor(rest: string): { employeeRef: string; afterEmp: string } | null {
+  const m = LEAVE_TYPE_ANCHOR_RE.exec(rest);
+  if (!m) return null;
+  const anchorStart = m.index + (m[0].startsWith(' ') || m[0].startsWith('\t') ? 1 : 0);
+  const employeeRef = rest.slice(0, anchorStart).trim().replace(/\s+/g, ' ');
+  const afterEmp = rest.slice(anchorStart).trim();
+  return { employeeRef, afterEmp };
+}
+
 function parseZaloAmendCommand(
   rest: string,
   opts: ZaloCommandParserOptions,
@@ -254,41 +437,34 @@ function parseZaloAmendCommand(
     };
   }
 
-  const empMatch = /^(\S+)\s+([\s\S]+)$/.exec(rest);
-  if (!empMatch) {
+  const split = splitBeforeLeaveTypeAnchor(rest);
+  if (!split) {
     return {
       kind: 'INVALID_SYNTAX',
       command: 'dc',
-      message: `Thiếu loại nghỉ và ngày cần đính chính.\n${USAGE_HINTS['dc']}`,
+      message: `Thiếu hoặc sai loại nghỉ cần đính chính (dùng xnt, xnp, xnol, xnb, xnl, xnbl, xnbt, xnbh, xnts, xnct).\n${USAGE_HINTS['dc']}`,
     };
   }
 
-  const employeeCode = empMatch[1]!.trim();
-  if (!/^[A-Za-z0-9._-]{1,32}$/.test(employeeCode)) {
+  const employeeRef = split.employeeRef;
+  if (!employeeRef) {
     return {
       kind: 'INVALID_SYNTAX',
       command: 'dc',
-      message: `Mã nhân viên "${employeeCode}" không hợp lệ.\n${USAGE_HINTS['dc']}`,
+      message: `Thiếu họ và tên nhân viên.\n${USAGE_HINTS['dc']}`,
     };
   }
 
-  const afterEmp = empMatch[2]!.trim();
-  const typeMatch = AMEND_LEAVE_TYPE_RE.exec(afterEmp);
-  if (!typeMatch) {
+  const typeExtracted = extractLeaveTypePrefix(split.afterEmp);
+  if (!typeExtracted) {
     return {
       kind: 'INVALID_SYNTAX',
       command: 'dc',
-      message: `Loại nghỉ không hợp lệ (dùng xnt, xnp, xnol, xnb).\n${USAGE_HINTS['dc']}`,
+      message: `Loại nghỉ không hợp lệ (dùng xnt, xnp, xnol, xnb, xnl, xnbl, xnbt, xnbh, xnts, xnct).\n${USAGE_HINTS['dc']}`,
     };
   }
 
-  let leaveType: LeaveType;
-  if (typeMatch[1]) leaveType = 'WEEKLY';
-  else if (typeMatch[2]) leaveType = 'ANNUAL';
-  else if (typeMatch[3]) leaveType = 'UNPAID';
-  else leaveType = 'COMPENSATORY';
-
-  const datePart = (typeMatch[5] ?? '').trim();
+  const { leaveType, rest: datePart } = typeExtracted;
   if (!datePart) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -355,7 +531,7 @@ function parseZaloAmendCommand(
   return {
     kind: 'AMEND',
     command: 'dc',
-    employeeCode,
+    employeeRef,
     leaveType,
     oldStartDate: oldSide.startDate,
     oldEndDate: oldSide.endDate,
@@ -378,41 +554,34 @@ function parseZaloCancelCommand(
     };
   }
 
-  const empMatch = /^(\S+)\s+([\s\S]+)$/.exec(rest);
-  if (!empMatch) {
+  const split = splitBeforeLeaveTypeAnchor(rest);
+  if (!split) {
     return {
       kind: 'INVALID_SYNTAX',
       command: 'huy',
-      message: `Thiếu loại nghỉ và ngày cần hủy.\n${USAGE_HINTS['huy']}`,
+      message: `Thiếu hoặc sai loại nghỉ cần hủy (dùng xnt, xnp, xnol, xnb, xnl, xnbl, xnbt, xnbh, xnts, xnct).\n${USAGE_HINTS['huy']}`,
     };
   }
 
-  const employeeCode = empMatch[1]!.trim();
-  if (!/^[A-Za-z0-9._-]{1,32}$/.test(employeeCode)) {
+  const employeeRef = split.employeeRef;
+  if (!employeeRef) {
     return {
       kind: 'INVALID_SYNTAX',
       command: 'huy',
-      message: `Mã nhân viên "${employeeCode}" không hợp lệ.\n${USAGE_HINTS['huy']}`,
+      message: `Thiếu họ và tên nhân viên.\n${USAGE_HINTS['huy']}`,
     };
   }
 
-  const afterEmp = empMatch[2]!.trim();
-  const typeMatch = AMEND_LEAVE_TYPE_RE.exec(afterEmp);
-  if (!typeMatch) {
+  const typeExtracted = extractLeaveTypePrefix(split.afterEmp);
+  if (!typeExtracted) {
     return {
       kind: 'INVALID_SYNTAX',
       command: 'huy',
-      message: `Loại nghỉ không hợp lệ (dùng xnt, xnp, xnol, xnb).\n${USAGE_HINTS['huy']}`,
+      message: `Loại nghỉ không hợp lệ (dùng xnt, xnp, xnol, xnb, xnl, xnbl, xnbt, xnbh, xnts, xnct).\n${USAGE_HINTS['huy']}`,
     };
   }
 
-  let leaveType: LeaveType;
-  if (typeMatch[1]) leaveType = 'WEEKLY';
-  else if (typeMatch[2]) leaveType = 'ANNUAL';
-  else if (typeMatch[3]) leaveType = 'UNPAID';
-  else leaveType = 'COMPENSATORY';
-
-  const datePart = (typeMatch[5] ?? '').trim();
+  const { leaveType, rest: datePart } = typeExtracted;
   if (!datePart) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -451,11 +620,237 @@ function parseZaloCancelCommand(
   return {
     kind: 'CANCEL',
     command: 'huy',
-    employeeCode,
+    employeeRef,
     leaveType,
     startDate: range.startDate,
     endDate: range.endDate,
     session,
+  };
+}
+
+function parseEmployeeRefList(rawRefs: string): string[] | { error: string } {
+  const trimmed = rawRefs.trim();
+  if (!trimmed) {
+    return { error: 'Thiếu họ và tên nhân viên.' };
+  }
+  const chunks = trimmed
+    .split(/[,;]+/)
+    .map((s) => s.trim().replace(/\s+/g, ' '))
+    .filter(Boolean);
+  if (chunks.length === 0) {
+    return { error: 'Thiếu họ và tên nhân viên.' };
+  }
+
+  const expanded: string[] = [];
+  for (const chunk of chunks) {
+    const tokens = chunk.split(/\s+/).filter(Boolean);
+    if (tokens.length > 1 && tokens.every((t) => EXPLICIT_CODE_TOKEN_RE.test(t))) {
+      expanded.push(...tokens);
+    } else {
+      expanded.push(chunk);
+    }
+  }
+
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const ref of expanded) {
+    if (ref.length > 80) {
+      return { error: `Tên nhân viên "${ref.slice(0, 30)}..." quá dài.` };
+    }
+    const key = ref.toLocaleLowerCase('vi-VN');
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(ref);
+    }
+  }
+  return unique;
+}
+
+function parseHoursToken(raw: string): number | null {
+  const m = /^(\d+(?:[.,]\d+)?)\s*(?:h|gi[ờo])?$/i.exec(raw.trim());
+  if (!m) return null;
+  const val = Number(m[1]!.replace(',', '.'));
+  if (!Number.isFinite(val) || val <= 0 || val > 24) return null;
+  return Math.round(val * 100) / 100;
+}
+
+function parseZaloOvertimeCommand(
+  rest: string,
+  opts: ZaloCommandParserOptions,
+): ZaloParseResult {
+  if (!rest) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'tc',
+      message: `Thiếu thông tin tăng ca.\n${USAGE_HINTS['tc']}`,
+    };
+  }
+
+  // Locate first date token (DD/MM or DD/MM/YYYY)
+  const dateMatch = /(?:^|\s)(\d{1,2}\/\d{1,2}(?:\/\d{4})?)(?=\s|$)/.exec(rest);
+  if (!dateMatch) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'tc',
+      message: `Thiếu hoặc sai định dạng ngày tăng ca (DD/MM).\n${USAGE_HINTS['tc']}`,
+    };
+  }
+
+  const dateStr = dateMatch[1]!;
+  const dateStartIdx = dateMatch.index + (dateMatch[0].startsWith(' ') || dateMatch[0].startsWith('\t') ? 1 : 0);
+  const beforeDate = rest.slice(0, dateStartIdx).trim();
+  const afterDate = rest.slice(dateMatch.index + dateMatch[0].length).trim();
+
+  const refsResult = parseEmployeeRefList(beforeDate);
+  if (!Array.isArray(refsResult)) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'tc',
+      message: `${refsResult.error}\n${USAGE_HINTS['tc']}`,
+    };
+  }
+
+  const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
+  const parsedDate = parseSingleDate(dateStr, yearOf(today));
+  if (!parsedDate) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'tc',
+      message: `Ngày tăng ca "${dateStr}" không hợp lệ.\n${USAGE_HINTS['tc']}`,
+    };
+  }
+
+  const hoursAndDesc = /^(\S+)\s+([\s\S]+)$/.exec(afterDate);
+  if (!hoursAndDesc) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'tc',
+      message: `Thiếu số giờ tăng ca hoặc mô tả công việc.\n${USAGE_HINTS['tc']}`,
+    };
+  }
+
+  const hours = parseHoursToken(hoursAndDesc[1]!);
+  if (hours === null) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'tc',
+      message: `Số giờ tăng ca "${hoursAndDesc[1]}" không hợp lệ (0 < giờ <= 24).\n${USAGE_HINTS['tc']}`,
+    };
+  }
+
+  const workDescription = hoursAndDesc[2]!.trim().replace(/\s+/g, ' ');
+  if (!workDescription) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'tc',
+      message: `Thiếu nội dung công việc tăng ca.\n${USAGE_HINTS['tc']}`,
+    };
+  }
+
+  return {
+    kind: 'OVERTIME',
+    command: 'tc',
+    employeeRefs: refsResult,
+    workDate: parsedDate.iso,
+    hours,
+    workDescription,
+  };
+}
+
+function parseZaloCompLeaveCommand(
+  rest: string,
+  opts: ZaloCommandParserOptions,
+): ZaloParseResult {
+  if (!rest) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'xnb',
+      message: `Thiếu thông tin nghỉ bù.\n${USAGE_HINTS['xnb']}`,
+    };
+  }
+
+  const reasonMatch = /(?:^|\s)l[ýy]\s*do\s*:\s*([\s\S]*)$/i.exec(rest);
+  const beforeReason = reasonMatch ? rest.slice(0, reasonMatch.index).trim() : rest;
+  const explicitReason = reasonMatch ? reasonMatch[1]!.trim() : '';
+
+  const dateMatch = /(?:^|\s)(\d{1,2}\/\d{1,2}(?:\/\d{4})?)(?=\s|$)/.exec(beforeReason);
+  if (!dateMatch) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'xnb',
+      message: `Thiếu hoặc sai định dạng ngày nghỉ bù (DD/MM).\n${USAGE_HINTS['xnb']}`,
+    };
+  }
+
+  const dateStr = dateMatch[1]!;
+  const dateStartIdx =
+    dateMatch.index + (dateMatch[0].startsWith(' ') || dateMatch[0].startsWith('\t') ? 1 : 0);
+  const beforeDate = beforeReason.slice(0, dateStartIdx).trim();
+  const afterDate = beforeReason.slice(dateMatch.index + dateMatch[0].length).trim();
+
+  // Extract trailing hours token right before date: "<names> <hours>"
+  const hoursSuffixMatch = /^([\s\S]+?)\s+(\S+(?:\s+gi[ờo])?)$/i.exec(beforeDate);
+  if (!hoursSuffixMatch) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'xnb',
+      message: `Thiếu tên nhân viên hoặc số giờ nghỉ bù.\n${USAGE_HINTS['xnb']}`,
+    };
+  }
+
+  const namesRaw = hoursSuffixMatch[1]!.trim();
+  const rawHours = hoursSuffixMatch[2]!.trim();
+  const compHours = parseHoursToken(rawHours);
+  if (compHours === null) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'xnb',
+      message: `Số giờ nghỉ bù "${rawHours}" không hợp lệ (0 < giờ <= 24).\n${USAGE_HINTS['xnb']}`,
+    };
+  }
+
+  const refsResult = parseEmployeeRefList(namesRaw);
+  if (!Array.isArray(refsResult)) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'xnb',
+      message: `${refsResult.error}\n${USAGE_HINTS['xnb']}`,
+    };
+  }
+
+  const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
+  const parsedDate = parseSingleDate(dateStr, yearOf(today));
+  if (!parsedDate) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command: 'xnb',
+      message: `Ngày nghỉ bù "${dateStr}" không hợp lệ.\n${USAGE_HINTS['xnb']}`,
+    };
+  }
+
+  let session: LeaveSession = compHours <= 4 ? 'MORNING' : 'FULL_DAY';
+  let inlineNote = '';
+  if (afterDate) {
+    const maybeSession = parseSessionToken(afterDate);
+    if (maybeSession) {
+      session = maybeSession;
+    } else {
+      inlineNote = afterDate;
+    }
+  }
+
+  const hoursLabel = Number.isInteger(compHours) ? String(compHours) : String(compHours);
+  const reason = explicitReason || inlineNote || `Nghỉ bù ${hoursLabel}h`;
+
+  return {
+    kind: 'COMP_LEAVE',
+    command: 'xnb',
+    employeeRefs: refsResult,
+    compHours,
+    startDate: parsedDate.iso,
+    endDate: parsedDate.iso,
+    session,
+    reason,
   };
 }
 
@@ -464,12 +859,24 @@ export function parseZaloLeaveCommand(
   opts: ZaloCommandParserOptions,
 ): ZaloParseResult {
   const stripped = stripBotMentionPrefix(rawText, opts.botNames ?? []);
-  const cmdMatch = /^\/?(xnt|xnp|xnol|xnb|dk|hd|intro|dc|huy|tracuu)(?:\s+([\s\S]*))?$/i.exec(stripped);
+  if (/^\/?(?:baocaongaybs|baocaongay|bc)(?:\s|:|$)/i.test(stripped)) {
+    return parseZaloWorkReportBlock(stripped, opts, { parseSingleDate, parseEmployeeRefList });
+  }
+  if (/^\/?(?:kehoachngay|kh)(?:\s|:|$)/i.test(stripped)) {
+    return parseZaloDailyPlanBlock(stripped, opts, { parseSingleDate });
+  }
+  const cmdMatch =
+    /^\/?(xnt|xnp|xnol|xnb|xnl|xnbl|xnbt|xnbh|xnts|xnct|xbl|xbt|xbh|xts|xct|xl|dk|hd|intro|dc|huy|tracuu|tc)(?:\s+([\s\S]*))?$/i.exec(
+      stripped,
+    );
   if (!cmdMatch) {
     return { kind: 'NOT_A_COMMAND' };
   }
 
-  const command = cmdMatch[1]!.toLowerCase() as ZaloCommandCode;
+  const command = cmdMatch[1]!.toLowerCase() as Exclude<
+    ZaloCommandCode,
+    'bc' | 'kh' | 'baocaongay' | 'baocaongaybs' | 'kehoachngay'
+  >;
   const rest = (cmdMatch[2] ?? '').trim();
 
   if (command === 'hd') {
@@ -482,17 +889,17 @@ export function parseZaloLeaveCommand(
 
   if (command === 'tracuu') {
     if (!rest) {
-      return { kind: 'LOOKUP', command: 'tracuu', employeeCode: null };
+      return { kind: 'LOOKUP', command: 'tracuu', employeeRef: null };
     }
-    const code = rest.split(/\s+/)[0]!.trim();
-    if (!/^[A-Za-z0-9._-]{1,32}$/.test(code)) {
+    const employeeRef = rest.replace(/\s+/g, ' ').trim();
+    if (employeeRef.length > 80) {
       return {
         kind: 'INVALID_SYNTAX',
         command: 'tracuu',
-        message: `Mã nhân viên "${code}" không hợp lệ.\n${USAGE_HINTS['tracuu']}`,
+        message: `Tên nhân viên quá dài.\n${USAGE_HINTS['tracuu']}`,
       };
     }
-    return { kind: 'LOOKUP', command: 'tracuu', employeeCode: code };
+    return { kind: 'LOOKUP', command: 'tracuu', employeeRef };
   }
 
   if (command === 'dc') {
@@ -503,36 +910,46 @@ export function parseZaloLeaveCommand(
     return parseZaloCancelCommand(rest, opts);
   }
 
+  if (command === 'tc') {
+    return parseZaloOvertimeCommand(rest, opts);
+  }
+
+  if (command === 'xnb') {
+    return parseZaloCompLeaveCommand(rest, opts);
+  }
+
   if (command === 'dk') {
     if (!rest) {
-      return {
-        kind: 'INVALID_SYNTAX',
-        command: 'dk',
-        message: `Thiếu mã nhân viên và họ tên.\n${USAGE_HINTS['dk']}`,
-      };
-    }
-    const dkMatch = /^(\S+)\s+([\s\S]+)$/.exec(rest);
-    if (!dkMatch) {
       return {
         kind: 'INVALID_SYNTAX',
         command: 'dk',
         message: `Thiếu họ và tên nhân viên.\n${USAGE_HINTS['dk']}`,
       };
     }
-    const employeeCode = dkMatch[1]!.trim();
-    const fullName = dkMatch[2]!.trim().replace(/\s+/g, ' ');
-    if (!employeeCode || !fullName) {
+    const cleanRest = rest.replace(/\s+/g, ' ').trim();
+    if (EXPLICIT_CODE_TOKEN_RE.test(cleanRest)) {
       return {
         kind: 'INVALID_SYNTAX',
         command: 'dk',
-        message: `Thông tin đăng ký chưa đầy đủ.\n${USAGE_HINTS['dk']}`,
+        message: `Thiếu họ và tên nhân viên.\n${USAGE_HINTS['dk']}`,
+      };
+    }
+    const dkMatch = /^(\S+)\s+([\s\S]+)$/.exec(cleanRest);
+    if (dkMatch && EXPLICIT_CODE_TOKEN_RE.test(dkMatch[1]!)) {
+      const employeeCode = dkMatch[1]!.trim();
+      const fullName = dkMatch[2]!.trim().replace(/\s+/g, ' ');
+      return {
+        kind: 'REGISTER',
+        command: 'dk',
+        employeeCode,
+        fullName,
       };
     }
     return {
       kind: 'REGISTER',
       command: 'dk',
-      employeeCode,
-      fullName,
+      employeeCode: '',
+      fullName: cleanRest,
     };
   }
 
@@ -559,35 +976,45 @@ export function parseZaloLeaveCommand(
     };
   }
 
-  // Normalize spaces around '-' inside date ranges like "25/11 - 28/11" -> "25/11-28/11"
-  const normalizedBeforeReason = beforeReason.replace(/(\d{1,2}\/\d{1,2}(?:\/\d{4})?)\s*-\s*(\d{1,2}\/\d{1,2}(?:\/\d{4})?)/, '$1-$2');
-  const tokens = normalizedBeforeReason.split(/\s+/).filter(Boolean);
-
-  if (tokens.length < 2) {
+  // Anchor on the first date or date range token (DD/MM or DD/MM/YYYY or DD/MM-DD/MM)
+  const dateAnchorMatch =
+    /(?:^|\s)(\d{1,2}\/\d{1,2}(?:\/\d{4})?(?:\s*-\s*\d{1,2}\/\d{1,2}(?:\/\d{4})?)?)(?=\s|$)/.exec(
+      beforeReason,
+    );
+  if (!dateAnchorMatch) {
     return {
       kind: 'INVALID_SYNTAX',
       command,
-      message: `Thiếu mã nhân viên hoặc ngày nghỉ.\n${USAGE_HINTS[command]}`,
+      message: `Thiếu hoặc sai định dạng ngày nghỉ (dùng DD/MM hoặc DD/MM/YYYY).\n${USAGE_HINTS[command]}`,
     };
   }
 
-  const employeeCode = tokens[0]!;
-  if (!/^[A-Za-z0-9._-]{1,32}$/.test(employeeCode)) {
+  const dateAnchorStart =
+    dateAnchorMatch.index +
+    (dateAnchorMatch[0].startsWith(' ') || dateAnchorMatch[0].startsWith('\t') ? 1 : 0);
+  const employeeRef = beforeReason.slice(0, dateAnchorStart).trim().replace(/\s+/g, ' ');
+  if (!employeeRef) {
     return {
       kind: 'INVALID_SYNTAX',
       command,
-      message: `Mã nhân viên "${employeeCode}" không hợp lệ.\n${USAGE_HINTS[command]}`,
+      message: `Thiếu họ và tên nhân viên.\n${USAGE_HINTS[command]}`,
     };
   }
+
+  const rawDateToken = dateAnchorMatch[1]!.replace(/\s*-\s*/, '-');
+  const sessionRaw = beforeReason
+    .slice(dateAnchorMatch.index + dateAnchorMatch[0].length)
+    .trim()
+    .replace(/\s+/g, ' ');
 
   const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
   const defaultYear = yearOf(today);
-  const dateRange = parseDateOrRange(tokens[1]!, defaultYear);
+  const dateRange = parseDateOrRange(rawDateToken, defaultYear);
   if (!dateRange) {
     return {
       kind: 'INVALID_SYNTAX',
       command,
-      message: `Ngày nghỉ "${tokens[1]}" không hợp lệ (dùng định dạng DD/MM hoặc DD/MM/YYYY).\n${USAGE_HINTS[command]}`,
+      message: `Ngày nghỉ "${rawDateToken}" không hợp lệ (dùng định dạng DD/MM hoặc DD/MM/YYYY).\n${USAGE_HINTS[command]}`,
     };
   }
 
@@ -599,7 +1026,6 @@ export function parseZaloLeaveCommand(
     };
   }
 
-  const sessionRaw = tokens.slice(2).join(' ').trim();
   let session: LeaveSession;
 
   if (!sessionRaw) {
@@ -627,10 +1053,55 @@ export function parseZaloLeaveCommand(
     kind: 'PARSED',
     command,
     leaveType,
-    employeeCode,
+    employeeRef,
     startDate: dateRange.startDate,
     endDate: dateRange.endDate,
     session,
     reason: reason && reason.length > 0 ? reason : null,
   };
+}
+
+/**
+ * Parses a potentially multi-line Zalo message (e.g. a Team Leader submitting
+ * multiple leave/overtime commands in one message after `@Bot`).
+ */
+export function parseZaloMultiLineMessage(
+  rawText: string,
+  opts: ZaloCommandParserOptions,
+): ZaloMultiLineResult {
+  const stripped = stripBotMentionPrefix(rawText, opts.botNames ?? []);
+  if (/^\/?(?:bc|kh|baocaongay|baocaongaybs|kehoachngay)(?:\s|:|$)/i.test(stripped)) {
+    const block = parseZaloLeaveCommand(stripped, { ...opts, botNames: [] });
+    if (block.kind === 'NOT_A_COMMAND') return { kind: 'NOT_A_COMMAND' };
+    return { kind: 'SINGLE', result: block };
+  }
+  const lines = stripped
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  if (lines.length === 0) {
+    return { kind: 'NOT_A_COMMAND' };
+  }
+
+  if (lines.length === 1) {
+    const single = parseZaloLeaveCommand(lines[0]!, { ...opts, botNames: [] });
+    if (single.kind === 'NOT_A_COMMAND') {
+      return { kind: 'NOT_A_COMMAND' };
+    }
+    return { kind: 'SINGLE', result: single };
+  }
+
+  const items = lines.map((rawLine, idx) => ({
+    lineNumber: idx + 1,
+    rawLine,
+    parsed: parseZaloLeaveCommand(rawLine, { ...opts, botNames: [] }),
+  }));
+
+  const hasAnyCommand = items.some((item) => item.parsed.kind !== 'NOT_A_COMMAND');
+  if (!hasAnyCommand) {
+    return { kind: 'NOT_A_COMMAND' };
+  }
+
+  return { kind: 'BATCH', items };
 }

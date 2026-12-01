@@ -1,0 +1,11 @@
+name = "bot-bao-duong-relay"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+# Create the D1 database once with:
+#   npx wrangler d1 create bot-bao-duong-db
+# Then replace database_id below with the ID returned by Wrangler.
+[[d1_databases]]
+binding = "DB"
+database_name = "bot-bao-duong-db"
+database_id = "b988c1e2-9b12-43d9-b707-0de4bbec8e1b"

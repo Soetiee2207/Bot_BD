@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
   Eye,
+  Loader2,
+  Pencil,
+  Plus,
   RotateCcw,
+  Trash2,
 } from 'lucide-react';
+import { toast } from 'sonner';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -23,16 +30,21 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { LeaveRequestDetailDialog } from '@/components/leave-requests/leave-request-detail-dialog';
+import { LeaveRequestFormDialog } from '@/components/leave-requests/leave-request-form-dialog';
 import {
   formatLeaveDuration,
   LEAVE_STATUS_OPTIONS,
   LEAVE_TYPE_OPTIONS,
   LeaveRequestStatusBadge,
 } from '@/components/leave-requests/leave-request-status-badge';
+import { useAuth } from '@/hooks/use-auth';
+import { formatShortDateTimeVn as formatShortDateTime } from '@/lib/date-vn';
+import { adminUserService } from '@/services/admin-user.service';
 import { normalizeApiError } from '@/services/api.client';
 import { employeeService } from '@/services/employee.service';
 import { leaveRequestService } from '@/services/leave-request.service';
@@ -45,57 +57,89 @@ import type {
 
 const PAGE_LIMIT = 20;
 
-function formatShortDateTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString('vi-VN', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
+const PROCESSED_STATUS_OPTIONS = LEAVE_STATUS_OPTIONS.filter(
+  (opt) => opt.value !== 'PENDING'
+);
 
 export function LeaveRequestsPage() {
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+
+  const [activeTab, setActiveTab] = useState<'pending' | 'approved'>('pending');
   const [requests, setRequests] = useState<LeaveRequest[]>([]);
+  const [departments, setDepartments] = useState<string[]>([]);
+  const [positions, setPositions] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
+  const [pendingTotal, setPendingTotal] = useState<number | null>(null);
   const [page, setPage] = useState(1);
 
-  const [statusFilter, setStatusFilter] = useState<LeaveStatus | 'all'>('all');
+  const [processedStatusFilter, setProcessedStatusFilter] = useState<LeaveStatus>('APPROVED');
   const [typeFilter, setTypeFilter] = useState<LeaveType | 'all'>('all');
+  const [departmentFilter, setDepartmentFilter] = useState<string>('all');
+  const [positionFilter, setPositionFilter] = useState<string>('all');
   const [employeeFilter, setEmployeeFilter] = useState<string>('all');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
 
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchApproving, setBatchApproving] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [detailOpen, setDetailOpen] = useState(false);
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingRequest, setEditingRequest] = useState<LeaveRequest | null>(null);
 
-  // Load employees list once for the employee filter dropdown
+  // Load employees & departments for filters
   useEffect(() => {
     void employeeService
-      .list({ page: 1, limit: 200 })
-      .then((res) => setEmployees(res.data))
+      .listAll({ isActive: 'true' })
+      .then(setEmployees)
       .catch(() => {
         // Non-critical for initial page render
       });
-  }, []);
+    if (isSuperAdmin) {
+      void adminUserService
+        .listDepartments()
+        .then(setDepartments)
+        .catch(() => {});
+    }
+  }, [isSuperAdmin]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const deptParam =
+      isSuperAdmin && departmentFilter !== 'all' ? departmentFilter : undefined;
+    void adminUserService
+      .listPositions(deptParam)
+      .then((list) => {
+        if (!cancelled) setPositions(list);
+      })
+      .catch(() => {
+        if (!cancelled) setPositions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSuperAdmin, departmentFilter]);
 
   const fetchRequests = useCallback(async () => {
     setLoading(true);
     setErrorMessage(null);
     try {
+      const effectiveStatus: LeaveStatus =
+        activeTab === 'pending' ? 'PENDING' : processedStatusFilter;
       const params: LeaveRequestListParams = {
         page,
         limit: PAGE_LIMIT,
+        status: effectiveStatus,
       };
-      if (statusFilter !== 'all') params.status = statusFilter;
       if (typeFilter !== 'all') params.leaveType = typeFilter;
+      if (isSuperAdmin && departmentFilter !== 'all') params.department = departmentFilter;
+      if (positionFilter !== 'all') params.position = positionFilter;
       if (employeeFilter !== 'all') params.employeeId = employeeFilter;
       if (fromDate) params.from = fromDate;
       if (toDate) params.to = toDate;
@@ -103,31 +147,65 @@ export function LeaveRequestsPage() {
       const res = await leaveRequestService.list(params);
       setRequests(res.data);
       setTotal(res.meta.total);
+      setSelectedIds([]);
+      if (
+        activeTab === 'pending' &&
+        typeFilter === 'all' &&
+        departmentFilter === 'all' &&
+        positionFilter === 'all' &&
+        employeeFilter === 'all' &&
+        !fromDate &&
+        !toDate
+      ) {
+        setPendingTotal(res.meta.total);
+      }
     } catch (error) {
       const normalized = normalizeApiError(error);
       setErrorMessage(normalized.message);
     } finally {
       setLoading(false);
     }
-  }, [page, statusFilter, typeFilter, employeeFilter, fromDate, toDate]);
+  }, [
+    activeTab,
+    page,
+    processedStatusFilter,
+    typeFilter,
+    isSuperAdmin,
+    departmentFilter,
+    positionFilter,
+    employeeFilter,
+    fromDate,
+    toDate,
+  ]);
 
   useEffect(() => {
     void fetchRequests();
   }, [fetchRequests]);
 
   const hasActiveFilters =
-    statusFilter !== 'all' ||
+    (activeTab === 'approved' && processedStatusFilter !== 'APPROVED') ||
     typeFilter !== 'all' ||
+    departmentFilter !== 'all' ||
+    positionFilter !== 'all' ||
     employeeFilter !== 'all' ||
     fromDate !== '' ||
     toDate !== '';
 
   const handleClearFilters = () => {
-    setStatusFilter('all');
+    setProcessedStatusFilter('APPROVED');
     setTypeFilter('all');
+    setDepartmentFilter('all');
+    setPositionFilter('all');
     setEmployeeFilter('all');
     setFromDate('');
     setToDate('');
+    setPage(1);
+  };
+
+  const handleTabChange = (val: string) => {
+    const next = val === 'approved' ? 'approved' : 'pending';
+    setActiveTab(next);
+    setSelectedIds([]);
     setPage(1);
   };
 
@@ -136,33 +214,146 @@ export function LeaveRequestsPage() {
     setDetailOpen(true);
   };
 
+  const handleOpenCreate = () => {
+    setEditingRequest(null);
+    setFormOpen(true);
+  };
+
+  const handleOpenEdit = (req: LeaveRequest) => {
+    setEditingRequest(req);
+    setFormOpen(true);
+  };
+
+  const handleDeleteRequest = async (req: LeaveRequest) => {
+    const label = req.employee
+      ? `${req.employee.employeeCode} - ${req.employee.fullName}`
+      : req.employeeId;
+    if (!window.confirm(`Xác nhận xóa đơn xin nghỉ của "${label}" (${req.startDate})?`)) {
+      return;
+    }
+    try {
+      await leaveRequestService.delete(req.id);
+      toast.success('Đã xóa đơn xin nghỉ.');
+      await fetchRequests();
+    } catch (error) {
+      toast.error(normalizeApiError(error).message);
+    }
+  };
+
+  const allCurrentSelected =
+    activeTab === 'pending' &&
+    requests.length > 0 &&
+    requests.every((r) => selectedIds.includes(r.id));
+
+  const toggleSelectAll = () => {
+    if (allCurrentSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(requests.map((r) => r.id));
+    }
+  };
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleBatchApprove = async () => {
+    if (selectedIds.length === 0 || batchApproving) return;
+    setBatchApproving(true);
+    try {
+      const res = await leaveRequestService.batchApprove(selectedIds);
+      if (res.approvedCount > 0) {
+        toast.success(`Đã duyệt thành công ${res.approvedCount} đơn nghỉ.`);
+      }
+      if (res.failedCount > 0) {
+        toast.error(
+          `${res.failedCount} đơn không thể duyệt: ${res.failed[0]?.message ?? 'Lỗi nghiệp vụ'}`
+        );
+      }
+      await fetchRequests();
+    } catch (error) {
+      toast.error(normalizeApiError(error).message);
+    } finally {
+      setBatchApproving(false);
+    }
+  };
+
   const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
   const startItem = total === 0 ? 0 : (page - 1) * PAGE_LIMIT + 1;
   const endItem = Math.min(total, page * PAGE_LIMIT);
 
   return (
     <div className="space-y-4">
+      {/* Tabs + Create + Bulk Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Tabs value={activeTab} onValueChange={handleTabChange}>
+          <TabsList>
+            <TabsTrigger value="pending">
+              Chưa được duyệt{pendingTotal !== null ? ` (${pendingTotal})` : ''}
+            </TabsTrigger>
+            <TabsTrigger value="approved">Đã được duyệt</TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {activeTab === 'pending' && selectedIds.length > 0 && (
+            <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5">
+              <span className="text-sm font-medium">
+                Đã chọn {selectedIds.length} đơn
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={batchApproving}
+                onClick={() => setSelectedIds([])}
+              >
+                Bỏ chọn
+              </Button>
+              <Button
+                size="sm"
+                disabled={batchApproving}
+                onClick={() => void handleBatchApprove()}
+              >
+                {batchApproving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                )}
+                Duyệt hàng loạt ({selectedIds.length})
+              </Button>
+            </div>
+          )}
+          <Button size="sm" onClick={handleOpenCreate}>
+            <Plus className="h-4 w-4" />
+            Thêm đơn xin nghỉ
+          </Button>
+        </div>
+      </div>
+
       {/* Filters Bar */}
       <div className="flex flex-wrap items-center gap-2">
-        <Select
-          value={statusFilter}
-          onValueChange={(val: LeaveStatus | 'all') => {
-            setStatusFilter(val);
-            setPage(1);
-          }}
-        >
-          <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo trạng thái">
-            <SelectValue placeholder="Trạng thái" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Tất cả trạng thái</SelectItem>
-            {LEAVE_STATUS_OPTIONS.map((opt) => (
-              <SelectItem key={opt.value} value={opt.value}>
-                {opt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {activeTab === 'approved' && (
+          <Select
+            value={processedStatusFilter}
+            onValueChange={(val: LeaveStatus) => {
+              setProcessedStatusFilter(val);
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo trạng thái">
+              <SelectValue placeholder="Trạng thái" />
+            </SelectTrigger>
+            <SelectContent>
+              {PROCESSED_STATUS_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
 
         <Select
           value={typeFilter}
@@ -179,6 +370,55 @@ export function LeaveRequestsPage() {
             {LEAVE_TYPE_OPTIONS.map((opt) => (
               <SelectItem key={opt.value} value={opt.value}>
                 {opt.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        {isSuperAdmin && departments.length > 1 ? (
+          <Select
+            value={departmentFilter}
+            onValueChange={(val) => {
+              setDepartmentFilter(val);
+              setPositionFilter('all');
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo phòng ban">
+              <SelectValue placeholder="Phòng ban" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tất cả phòng ban</SelectItem>
+              {departments.map((d) => (
+                <SelectItem key={d} value={d}>
+                  {d}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : (
+          (user?.department || departments[0]) && (
+            <Badge variant="secondary" className="h-9 px-3 text-xs">
+              Phòng ban: {user?.department ?? departments[0]}
+            </Badge>
+          )
+        )}
+
+        <Select
+          value={positionFilter}
+          onValueChange={(val) => {
+            setPositionFilter(val);
+            setPage(1);
+          }}
+        >
+          <SelectTrigger className="w-48 bg-background" aria-label="Lọc theo chức vụ">
+            <SelectValue placeholder="Chức vụ" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Tất cả chức vụ</SelectItem>
+            {positions.map((pos) => (
+              <SelectItem key={pos} value={pos}>
+                {pos}
               </SelectItem>
             ))}
           </SelectContent>
@@ -261,13 +501,13 @@ export function LeaveRequestsPage() {
               icon={<CheckSquare className="h-5 w-5" />}
               title={
                 hasActiveFilters
-                  ? 'Không tìm thấy yêu cầu phù hợp'
-                  : 'Chưa có yêu cầu nghỉ phép nào'
+                  ? 'Không tìm thấy đơn xin nghỉ phù hợp'
+                  : 'Chưa có đơn xin nghỉ nào'
               }
               description={
                 hasActiveFilters
-                  ? 'Thử điều chỉnh hoặc xóa bộ lọc để xem các yêu cầu khác.'
-                  : 'Các yêu cầu nghỉ phép từ Zalo Bot hoặc quản trị viên sẽ hiển thị tại đây.'
+                  ? 'Thử điều chỉnh hoặc xóa bộ lọc để xem các đơn xin nghỉ khác.'
+                  : 'Tất cả đơn xin nghỉ (nghỉ phép, nghỉ tuần, nghỉ bù, nghỉ không lương...) từ Zalo Bot hoặc quản trị viên sẽ hiển thị tại đây.'
               }
             />
           </div>
@@ -278,11 +518,24 @@ export function LeaveRequestsPage() {
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
+                  {activeTab === 'pending' && (
+                    <TableHead className="w-10">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 cursor-pointer rounded border-input accent-primary"
+                        checked={allCurrentSelected}
+                        onChange={toggleSelectAll}
+                        aria-label="Chọn tất cả đơn trên trang"
+                      />
+                    </TableHead>
+                  )}
                   <TableHead>Mã NV</TableHead>
                   <TableHead>Nhân viên</TableHead>
+                  <TableHead>Chức vụ</TableHead>
                   <TableHead>Loại nghỉ</TableHead>
                   <TableHead>Thời gian nghỉ</TableHead>
                   <TableHead>Số lượng</TableHead>
+                  <TableHead>Lý do</TableHead>
                   <TableHead>Ngày gửi</TableHead>
                   <TableHead>Trạng thái</TableHead>
                   <TableHead className="text-right">Thao tác</TableHead>
@@ -291,11 +544,34 @@ export function LeaveRequestsPage() {
               <TableBody>
                 {requests.map((req) => (
                   <TableRow key={req.id}>
+                    {activeTab === 'pending' && (
+                      <TableCell>
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 cursor-pointer rounded border-input accent-primary"
+                          checked={selectedIds.includes(req.id)}
+                          onChange={() => toggleSelectOne(req.id)}
+                          aria-label={`Chọn đơn của ${req.employee?.fullName ?? req.employeeId}`}
+                        />
+                      </TableCell>
+                    )}
                     <TableCell className="font-medium">
                       {req.employee?.employeeCode ?? '—'}
                     </TableCell>
                     <TableCell>{req.employee?.fullName ?? req.employeeId}</TableCell>
-                    <TableCell>{req.leaveTypeLabel}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {req.employee?.position || '—'}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium">{req.leaveTypeLabel}</span>
+                        {req.excelSymbol && (
+                          <Badge variant="outline" className="font-mono text-[11px] px-1.5 py-0">
+                            {req.excelSymbol}
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
                     <TableCell>
                       <div className="text-sm">
                         {req.startDate === req.endDate
@@ -305,6 +581,11 @@ export function LeaveRequestsPage() {
                       <div className="text-xs text-muted-foreground">{req.sessionLabel}</div>
                     </TableCell>
                     <TableCell>{formatLeaveDuration(req)}</TableCell>
+                    <TableCell className="max-w-xs text-sm text-muted-foreground">
+                      <span className="line-clamp-2" title={req.reason ?? undefined}>
+                        {req.reason?.trim() ? req.reason : '—'}
+                      </span>
+                    </TableCell>
                     <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                       {formatShortDateTime(req.createdAt)}
                     </TableCell>
@@ -312,15 +593,36 @@ export function LeaveRequestsPage() {
                       <LeaveRequestStatusBadge status={req.status} />
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleOpenDetail(req.id)}
-                        aria-label={`Xem chi tiết đơn ${req.id}`}
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        Xem
-                      </Button>
+                      <div className="inline-flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleOpenDetail(req.id)}
+                          aria-label={`Xem chi tiết đơn ${req.id}`}
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          Xem
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleOpenEdit(req)}
+                          aria-label={`Chỉnh sửa đơn ${req.id}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Sửa
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          onClick={() => void handleDeleteRequest(req)}
+                          aria-label={`Xóa đơn ${req.id}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Xóa
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -366,6 +668,15 @@ export function LeaveRequestsPage() {
         requestId={selectedRequestId}
         onOpenChange={setDetailOpen}
         onUpdated={() => void fetchRequests()}
+      />
+
+      {/* Create / Edit Dialog */}
+      <LeaveRequestFormDialog
+        open={formOpen}
+        onOpenChange={setFormOpen}
+        request={editingRequest}
+        employees={employees}
+        onSaved={() => void fetchRequests()}
       />
     </div>
   );

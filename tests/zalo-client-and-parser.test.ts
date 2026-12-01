@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { formatLeaveExcelSymbol } from '../src/domain/leave.js';
 import { ZaloApiError, ZaloBotClient, redactBotToken } from '../src/integrations/zalo/zalo.client.js';
 import { parseZaloLeaveCommand, stripBotMentionPrefix } from '../src/integrations/zalo/zalo.parser.js';
 
@@ -166,7 +167,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       kind: 'PARSED',
       command: 'xnt',
       leaveType: 'WEEKLY',
-      employeeCode: 'NV001',
+      employeeRef: 'NV001',
       startDate: '2026-11-20',
       endDate: '2026-11-20',
       session: 'FULL_DAY',
@@ -181,7 +182,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       kind: 'PARSED',
       command: 'xnp',
       leaveType: 'ANNUAL',
-      employeeCode: 'NV001',
+      employeeRef: 'NV001',
       startDate: '2026-11-20',
       endDate: '2026-11-20',
       session: 'MORNING',
@@ -196,7 +197,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       kind: 'PARSED',
       command: 'xnp',
       leaveType: 'ANNUAL',
-      employeeCode: 'NV001',
+      employeeRef: 'NV001',
       startDate: '2026-11-20',
       endDate: '2026-11-20',
       session: 'AFTERNOON',
@@ -211,7 +212,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       kind: 'PARSED',
       command: 'xnp',
       leaveType: 'ANNUAL',
-      employeeCode: 'NV001',
+      employeeRef: 'NV001',
       startDate: '2026-11-25',
       endDate: '2026-11-28',
       session: 'FULL_DAY',
@@ -223,22 +224,22 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       kind: 'PARSED',
       command: 'xnol',
       leaveType: 'UNPAID',
-      employeeCode: 'NV001',
+      employeeRef: 'NV001',
       startDate: '2026-11-20',
       endDate: '2026-11-20',
       session: 'FULL_DAY',
       reason: 'Việc cá nhân',
     });
 
-    const comp = parseZaloLeaveCommand('xnb NV001 20/11/2026 Lý do: Làm thêm cuối tuần', parserOpts);
+    const comp = parseZaloLeaveCommand('xnb NV001 4 20/11/2026 Lý do: Làm thêm cuối tuần', parserOpts);
     expect(comp).toEqual({
-      kind: 'PARSED',
+      kind: 'COMP_LEAVE',
       command: 'xnb',
-      leaveType: 'COMPENSATORY',
-      employeeCode: 'NV001',
+      employeeRefs: ['NV001'],
+      compHours: 4,
       startDate: '2026-11-20',
       endDate: '2026-11-20',
-      session: 'FULL_DAY',
+      session: 'MORNING',
       reason: 'Làm thêm cuối tuần',
     });
   });
@@ -314,7 +315,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       kind: 'PARSED',
       command: 'xnp',
       leaveType: 'ANNUAL',
-      employeeCode: '3001',
+      employeeRef: '3001',
       startDate: '2026-11-25',
       endDate: '2026-11-26',
       session: 'FULL_DAY',
@@ -326,7 +327,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     ).toEqual({
       kind: 'AMEND',
       command: 'dc',
-      employeeCode: '3001',
+      employeeRef: '3001',
       leaveType: 'ANNUAL',
       oldStartDate: '2026-11-20',
       oldEndDate: '2026-11-20',
@@ -339,7 +340,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     expect(parseZaloLeaveCommand('dc 3001 xnp 20/11 - 22/11', parserOpts)).toEqual({
       kind: 'AMEND',
       command: 'dc',
-      employeeCode: '3001',
+      employeeRef: '3001',
       leaveType: 'ANNUAL',
       oldStartDate: '2026-11-20',
       oldEndDate: '2026-11-20',
@@ -354,7 +355,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       kind: 'PARSED',
       command: 'xnt',
       leaveType: 'WEEKLY',
-      employeeCode: '3001',
+      employeeRef: '3001',
       startDate: '2026-11-20',
       endDate: '2026-11-20',
       session: 'FULL_DAY',
@@ -373,19 +374,19 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     expect(parseZaloLeaveCommand('tracuu 3012', parserOpts)).toEqual({
       kind: 'LOOKUP',
       command: 'tracuu',
-      employeeCode: '3012',
+      employeeRef: '3012',
     });
     expect(parseZaloLeaveCommand('@Bot quản lý lịch nghỉ tracuu', parserOpts)).toEqual({
       kind: 'LOOKUP',
       command: 'tracuu',
-      employeeCode: null,
+      employeeRef: null,
     });
 
     // huy cancel command
     expect(parseZaloLeaveCommand('huy 3012 xnp 20/11', parserOpts)).toEqual({
       kind: 'CANCEL',
       command: 'huy',
-      employeeCode: '3012',
+      employeeRef: '3012',
       leaveType: 'ANNUAL',
       startDate: '2026-11-20',
       endDate: '2026-11-20',
@@ -394,7 +395,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     expect(parseZaloLeaveCommand('@Bot quản lý lịch nghỉ huy 3012 xnb 21/11 0,5 sáng', parserOpts)).toEqual({
       kind: 'CANCEL',
       command: 'huy',
-      employeeCode: '3012',
+      employeeRef: '3012',
       leaveType: 'COMPENSATORY',
       startDate: '2026-11-21',
       endDate: '2026-11-21',
@@ -402,5 +403,184 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
     expect(parseZaloLeaveCommand('huy 3012', parserOpts).kind).toBe('INVALID_SYNTAX');
     expect(parseZaloLeaveCommand('huy 3012 xnp', parserOpts).kind).toBe('INVALID_SYNTAX');
+  });
+
+  it('parses all 6 new leave command types (xbl, xbt, xbh, xts, xct, xl), dc/huy for new types, and formats Excel symbols', () => {
+    const newCommands = [
+      { cmd: 'xbl', type: 'HOLIDAY_COMP', msg: 'xbl 2003 25/11 Lý do: Nghỉ bù lễ' },
+      { cmd: 'xbt', type: 'WEEKLY_COMP', msg: 'xbt 2003 25/11 0,5 sáng Lý do: Bù tuần trực' },
+      { cmd: 'xbh', type: 'INSURANCE', msg: 'xbh 2003 25/11 Lý do: Nghỉ ốm BHXH' },
+      { cmd: 'xts', type: 'MATERNITY', msg: 'xts 2003 25/11-27/11 Lý do: Nghỉ thai sản' },
+      { cmd: 'xct', type: 'BUSINESS_TRIP', msg: 'xct 2003 26/11 0.5 chiều Lý do: Công tác' },
+      { cmd: 'xl', type: 'HOLIDAY', msg: 'xl 2003 25/11 0,5 sáng Lý do: Nghỉ lễ' },
+    ] as const;
+
+    for (const tc of newCommands) {
+      const parsed = parseZaloLeaveCommand(tc.msg, parserOpts);
+      expect(parsed.kind).toBe('PARSED');
+      if (parsed.kind === 'PARSED') {
+        expect(parsed.command).toBe(tc.cmd);
+        expect(parsed.leaveType).toBe(tc.type);
+      }
+    }
+
+    expect(parseZaloLeaveCommand('dc 2003 xbl 25/11 - 26/11', parserOpts)).toEqual({
+      kind: 'AMEND',
+      command: 'dc',
+      employeeRef: '2003',
+      leaveType: 'HOLIDAY_COMP',
+      oldStartDate: '2026-11-25',
+      oldEndDate: '2026-11-25',
+      oldSession: 'FULL_DAY',
+      newStartDate: '2026-11-26',
+      newEndDate: '2026-11-26',
+      newSession: 'FULL_DAY',
+    });
+
+    expect(parseZaloLeaveCommand('huy 2003 xct 27/11 0,5 sáng', parserOpts)).toEqual({
+      kind: 'CANCEL',
+      command: 'huy',
+      employeeRef: '2003',
+      leaveType: 'BUSINESS_TRIP',
+      startDate: '2026-11-27',
+      endDate: '2026-11-27',
+      session: 'MORNING',
+    });
+
+    expect(formatLeaveExcelSymbol('ANNUAL', 'FULL_DAY')).toBe('NP');
+    expect(formatLeaveExcelSymbol('ANNUAL', 'MORNING')).toBe('1/2NP');
+    expect(formatLeaveExcelSymbol('HOLIDAY', 'AFTERNOON')).toBe('1/2L');
+    expect(formatLeaveExcelSymbol('UNPAID', 'FULL_DAY')).toBe('OL');
+    expect(formatLeaveExcelSymbol('UNPAID', 'MORNING')).toBe('1/2OL');
+    expect(formatLeaveExcelSymbol('WEEKLY', 'FULL_DAY')).toBe('NT');
+    expect(formatLeaveExcelSymbol('COMPENSATORY', 'FULL_DAY')).toBe('NB');
+    expect(formatLeaveExcelSymbol('COMPENSATORY', 'FULL_DAY', 4)).toBe('NB-4');
+    expect(formatLeaveExcelSymbol('COMPENSATORY', 'FULL_DAY', 2.5)).toBe('NB-2.5');
+    expect(formatLeaveExcelSymbol('HOLIDAY_COMP', 'FULL_DAY')).toBe('BL');
+    expect(formatLeaveExcelSymbol('WEEKLY_COMP', 'FULL_DAY')).toBe('BT');
+    expect(formatLeaveExcelSymbol('INSURANCE', 'FULL_DAY')).toBe('BH');
+    expect(formatLeaveExcelSymbol('MATERNITY', 'FULL_DAY')).toBe('TS');
+    expect(formatLeaveExcelSymbol('BUSINESS_TRIP', 'FULL_DAY')).toBe('CT');
+  });
+
+  it('parses employee full names (accented, unaccented, short names, multi-employee commas) via Anchor-Based Parsing', () => {
+    expect(parseZaloLeaveCommand('dk Nguyễn Thị Chinh', parserOpts)).toEqual({
+      kind: 'REGISTER',
+      command: 'dk',
+      employeeCode: '',
+      fullName: 'Nguyễn Thị Chinh',
+    });
+
+    expect(parseZaloLeaveCommand('xnt Bùi Thị Hương 30/11', parserOpts)).toEqual({
+      kind: 'PARSED',
+      command: 'xnt',
+      leaveType: 'WEEKLY',
+      employeeRef: 'Bùi Thị Hương',
+      startDate: '2026-11-30',
+      endDate: '2026-11-30',
+      session: 'FULL_DAY',
+      reason: null,
+    });
+
+    expect(parseZaloLeaveCommand('xnp nguyen thi chinh 30/11 0,5 sang Ly do: viec nha', parserOpts)).toEqual({
+      kind: 'PARSED',
+      command: 'xnp',
+      leaveType: 'ANNUAL',
+      employeeRef: 'nguyen thi chinh',
+      startDate: '2026-11-30',
+      endDate: '2026-11-30',
+      session: 'MORNING',
+      reason: 'viec nha',
+    });
+
+    expect(parseZaloLeaveCommand('xnb Bùi Thị Luyến, Lỗ Bá Luật 4 30/11', parserOpts)).toEqual({
+      kind: 'COMP_LEAVE',
+      command: 'xnb',
+      employeeRefs: ['Bùi Thị Luyến', 'Lỗ Bá Luật'],
+      compHours: 4,
+      startDate: '2026-11-30',
+      endDate: '2026-11-30',
+      session: 'MORNING',
+      reason: 'Nghỉ bù 4h',
+    });
+
+    expect(
+      parseZaloLeaveCommand('tc Lưu Văn Công, Hoàng Văn Thiết 29/11 3 Sửa máy cắt', parserOpts),
+    ).toEqual({
+      kind: 'OVERTIME',
+      command: 'tc',
+      employeeRefs: ['Lưu Văn Công', 'Hoàng Văn Thiết'],
+      workDate: '2026-11-29',
+      hours: 3,
+      workDescription: 'Sửa máy cắt',
+    });
+
+    expect(parseZaloLeaveCommand('dc Nguyễn Thị Chinh xnp 30/11 - 01/12', parserOpts)).toEqual({
+      kind: 'AMEND',
+      command: 'dc',
+      employeeRef: 'Nguyễn Thị Chinh',
+      leaveType: 'ANNUAL',
+      oldStartDate: '2026-11-30',
+      oldEndDate: '2026-11-30',
+      oldSession: 'FULL_DAY',
+      newStartDate: '2026-12-01',
+      newEndDate: '2026-12-01',
+      newSession: 'FULL_DAY',
+    });
+
+    expect(parseZaloLeaveCommand('huy Bùi Hương xnp 30/11', parserOpts)).toEqual({
+      kind: 'CANCEL',
+      command: 'huy',
+      employeeRef: 'Bùi Hương',
+      leaveType: 'ANNUAL',
+      startDate: '2026-11-30',
+      endDate: '2026-11-30',
+      session: null,
+    });
+
+    expect(parseZaloLeaveCommand('tracuu Nguyễn Nhật Minh', parserOpts)).toEqual({
+      kind: 'LOOKUP',
+      command: 'tracuu',
+      employeeRef: 'Nguyễn Nhật Minh',
+    });
+  });
+
+  it('supports standardized xn* leave commands (xnl, xnbl, xnbt, xnbh, xnts, xnct) while keeping legacy aliases and detailed hd output < 1900 chars', async () => {
+    const { formatZaloHelpReply } = await import('../src/integrations/zalo/zalo.formatter.js');
+
+    const cases: Array<[string, string, string]> = [
+      ['xnl Trần Thị Thơm A 02/09 0,5 sáng Lý do: Nghỉ lễ', 'xnl', 'HOLIDAY'],
+      ['xnbl Lưu Văn Công 20/11 Lý do: Bù lễ', 'xnbl', 'HOLIDAY_COMP'],
+      ['xnbt Hoàng Văn Thiết 20/11 Lý do: Bù tuần trực', 'xnbt', 'WEEKLY_COMP'],
+      ['xnbh Đỗ Thị Thủy 20/11 Lý do: Nghỉ ốm BHXH', 'xnbh', 'INSURANCE'],
+      ['xnts Nguyễn Thị Lê 20/11-25/11 Lý do: Thai sản', 'xnts', 'MATERNITY'],
+      ['xnct Nguyễn Nhật Minh 20/11 Lý do: Công tác HN', 'xnct', 'BUSINESS_TRIP'],
+      ['xl Trần Thị Thơm A 02/09 Lý do: Nghỉ lễ', 'xl', 'HOLIDAY'],
+      ['xbl Lưu Văn Công 20/11 Lý do: Bù lễ', 'xbl', 'HOLIDAY_COMP'],
+      ['xts Nguyễn Thị Lê 20/11-25/11 Lý do: Thai sản', 'xts', 'MATERNITY'],
+    ];
+    for (const [cmdText, expectedCmd, expectedType] of cases) {
+      const parsed = parseZaloLeaveCommand(cmdText, parserOpts);
+      expect(parsed.kind).toBe('PARSED');
+      if (parsed.kind === 'PARSED') {
+        expect(parsed.command).toBe(expectedCmd);
+        expect(parsed.leaveType).toBe(expectedType);
+      }
+    }
+
+    expect(parseZaloLeaveCommand('dc Lưu Văn Công xnbl 20/11 - 21/11', parserOpts)).toMatchObject({
+      kind: 'AMEND',
+      leaveType: 'HOLIDAY_COMP',
+    });
+    expect(parseZaloLeaveCommand('huy Trần Thị Thơm A xnl 02/09', parserOpts)).toMatchObject({
+      kind: 'CANCEL',
+      leaveType: 'HOLIDAY',
+    });
+
+    const helpText = formatZaloHelpReply();
+    expect(helpText.length).toBeLessThanOrEqual(1900);
+    for (const code of ['xnt', 'xnp', 'xnol', 'xnb', 'xnl', 'xnbl', 'xnbt', 'xnbh', 'xnts', 'xnct']) {
+      expect(helpText).toContain(code);
+    }
   });
 });

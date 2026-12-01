@@ -5,6 +5,9 @@ export interface Employee {
   employeeCode: string;
   fullName: string;
   department: string | null;
+  position: string | null;
+  teamName: string | null;
+  canRegisterZalo: boolean;
   phone: string | null;
   zaloUserId: string | null;
   isActive: boolean;
@@ -64,6 +67,7 @@ export interface LeaveRequest {
   id: string;
   employeeId: string;
   zaloGroupId: string | null;
+  zaloBotId: string | null;
   source: LeaveSource;
   sourceMessageId: string | null;
   rawMessage: string | null;
@@ -73,6 +77,7 @@ export interface LeaveRequest {
   endDate: string;
   dayCount: number;
   durationUnits: number;
+  compHours: number | null;
   weekKey: string | null;
   reason: string | null;
   status: LeaveStatus;
@@ -83,11 +88,17 @@ export interface LeaveRequest {
   updatedAt: string;
 }
 
+export const ADMIN_ROLES = ['SUPER_ADMIN', 'DEPARTMENT_MANAGER'] as const;
+export type AdminRole = (typeof ADMIN_ROLES)[number];
+
 export interface AdminUser {
   id: string;
   username: string;
   passwordHash: string;
   fullName: string;
+  role: AdminRole;
+  department: string | null;
+  isActive: boolean;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -118,10 +129,43 @@ export interface AuditLog {
   createdAt: string;
 }
 
+export type ZaloBotMode = 'disabled' | 'polling' | 'webhook';
+
+export interface ZaloBot {
+  id: string;
+  code: string;
+  name: string;
+  department: string;
+  botName: string | null;
+  mode: ZaloBotMode;
+  isActive: boolean;
+  isDefault: boolean;
+  botTokenEnc: string;
+  webhookSecretEnc: string | null;
+  autoRegisterGroups: boolean;
+  restrictToDepartment: boolean;
+  senderTitle: string;
+  footerText: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BotMessageTemplate {
+  id: string;
+  botId: string;
+  templateKey: string;
+  content: string;
+  updatedAt: string;
+}
+
+export type ZaloGroupType = 'LEAVE' | 'WORK_REPORT' | 'BOTH';
+
 export interface ZaloGroup {
   id: string;
   zaloGroupId: string;
   name: string;
+  botId: string | null;
+  groupType: ZaloGroupType;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -132,6 +176,7 @@ export type ZaloInboxStatus = 'RECEIVED' | 'PROCESSING' | 'PROCESSED' | 'FAILED'
 
 export interface ZaloInboxEvent {
   id: string;
+  botId: string | null;
   source: ZaloInboxSource;
   eventName: string;
   sourceMessageId: string | null;
@@ -145,6 +190,134 @@ export interface ZaloInboxEvent {
   lastError: string | null;
   replySent: boolean;
   processedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkScheduleTemplate {
+  id: string;
+  department: string;
+  name: string;
+  originalFileName: string;
+  sheetName: string;
+  filePath: string;
+  parsedGridJson: string;
+  isActive: boolean;
+  uploadedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkScheduleWeek {
+  id: string;
+  templateId: string;
+  department: string;
+  weekKey: string;
+  weekStart: string;
+  weekEnd: string;
+  copyFilePath: string;
+  lastSyncedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OvertimeRecord {
+  id: string;
+  employeeId: string;
+  workDate: string;
+  hours: number;
+  workDescription: string;
+  recordedByEmployeeId: string | null;
+  source: 'ZALO' | 'ADMIN';
+  sourceMessageId: string | null;
+  createdAt: string;
+}
+
+export interface CompHourTransaction {
+  id: string;
+  employeeId: string;
+  deltaHours: number;
+  reason: string;
+  refOvertimeId: string | null;
+  refLeaveRequestId: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface EmployeeCompHoursSummary {
+  employeeId: string;
+  availableHours: number;
+  pendingHours: number;
+  usableHours: number;
+}
+
+export const WORK_REPORT_TEAM_KEYS = ['TO_MAY', 'TO_CANH_QUAN', 'TO_PHUN_TUOI'] as const;
+export type WorkReportTeamKey = (typeof WORK_REPORT_TEAM_KEYS)[number];
+
+export const WORK_REPORT_TEAM_LABELS: Record<WorkReportTeamKey, string> = {
+  TO_MAY: 'Tổ Máy',
+  TO_CANH_QUAN: 'Tổ Cảnh quan',
+  TO_PHUN_TUOI: 'Tổ Phun tưới & BVTV',
+};
+
+export type WorkReportTemplateKind = 'DAILY_REPORT' | 'DAILY_PLAN';
+export type WorkReportEntryType = 'DONE' | 'NEXT_PLAN';
+
+export interface WorkReportTemplate {
+  id: string;
+  templateKind: WorkReportTemplateKind;
+  name: string;
+  originalFileName: string;
+  filePath: string;
+  isActive: boolean;
+  uploadedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DailyWorkReport {
+  id: string;
+  reportDate: string;
+  reportTemplateId: string | null;
+  reportCopyPath: string | null;
+  planTemplateId: string | null;
+  planCopyPath: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DailyWorkReportEntry {
+  id: string;
+  reportId: string;
+  teamKey: WorkReportTeamKey;
+  entryType: WorkReportEntryType;
+  sortOrder: number;
+  content: string;
+  adjustmentNote: string | null;
+  completionPct: string | null;
+  submittedByEmployeeId: string | null;
+  sourceMessageId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DailyWorkPlanItem {
+  id: string;
+  reportId: string;
+  planDate: string;
+  teamKey: WorkReportTeamKey;
+  employeeId: string | null;
+  employeeDisplayName: string;
+  shiftTime: string | null;
+  task1: string | null;
+  task1Pct: string | null;
+  task2: string | null;
+  task2Pct: string | null;
+  task3: string | null;
+  task3Pct: string | null;
+  note: string | null;
+  submittedByEmployeeId: string | null;
+  sourceMessageId: string | null;
   createdAt: string;
   updatedAt: string;
 }

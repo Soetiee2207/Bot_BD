@@ -8,7 +8,7 @@ export function registerAuthRoutes(app: FastifyInstance, container: AppContainer
   const requireAdmin = createRequireAdminHook(container.services.auth);
 
   // Public login endpoint with strict rate limit per IP.
-  // No public /register route exists (single HCNS manager design).
+  // No public /register route exists (admin-managed accounts only).
   app.post(
     '/api/auth/login',
     {

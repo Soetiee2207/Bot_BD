@@ -68,6 +68,7 @@ describe('Task 05.8 – Automated Weekly Excel Report', () => {
       {
         employeeCode: 'NV901',
         fullName: 'Nguyễn Thị Báo Cáo',
+        position: 'Chuyên viên',
         leaveBalance: { year: 2026, annualLimitDays: 12, monthlyLimitDays: 1, openingBalanceDays: 10 },
       },
       ctx.adminActor,
@@ -167,10 +168,11 @@ describe('Task 05.8 – Automated Weekly Excel Report', () => {
     const empRow = empSheet.getRow(2);
     expect(empRow.getCell(1).value).toBe('NV901');
     expect(empRow.getCell(2).value).toBe('Nguyễn Thị Báo Cáo');
-    expect(empRow.getCell(3).value).toBe(1); // 1 weekly session
-    expect(empRow.getCell(4).value).toBe(1); // 1 clipped annual day (Sun 2026-11-22)
-    expect(empRow.getCell(5).value).toBe(0); // PENDING unpaid excluded
-    expect(empRow.getCell(6).value).toBe(102.5); // 205 * 0.5 compensatory days
+    expect(empRow.getCell(3).value).toBe('Chuyên viên');
+    expect(empRow.getCell(4).value).toBe(1); // 1 weekly session
+    expect(empRow.getCell(5).value).toBe(1); // 1 clipped annual day (Sun 2026-11-22)
+    expect(empRow.getCell(6).value).toBe(0); // PENDING unpaid excluded
+    expect(empRow.getCell(7).value).toBe(102.5); // 205 * 0.5 compensatory days
 
     const detailSheet = wb.getWorksheet('Chi tiết đơn')!;
     // 1 header + 208 requests (including the PENDING request!)

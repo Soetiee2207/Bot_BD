@@ -1,0 +1,86 @@
+import type { LeaveSession, LeaveType } from './api.types';
+
+export interface WorkScheduleTemplateSummary {
+  id: string;
+  department: string;
+  name: string;
+  originalFileName: string;
+  sheetName: string;
+  employeeCount: number;
+  uploadedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkScheduleWeekRange {
+  weekKey: string;
+  isoWeekNumber: number;
+  year: number;
+  weekStart: string;
+  weekEnd: string;
+  dates: string[];
+}
+
+export interface WorkScheduleDayCellLeave {
+  id: string;
+  leaveType: LeaveType;
+  leaveTypeLabel: string;
+  session: LeaveSession;
+  sessionLabel: string;
+  symbol: string;
+  reason: string | null;
+}
+
+export interface WorkScheduleDayCell {
+  date: string;
+  defaultValue: string;
+  defaultBgColor: string | null;
+  defaultTextColor: string | null;
+  defaultBold: boolean;
+  effectiveValue: string;
+  isOverridden: boolean;
+  isWeeklySwapped?: boolean;
+  swappedBgColor?: string | null;
+  leaves: WorkScheduleDayCellLeave[];
+}
+
+export interface WorkScheduleRow {
+  rowNumber: number;
+  stt: string;
+  fullName: string;
+  employeeCode: string;
+  position: string;
+  note: string;
+  totalNb: number;
+  totalNp: number;
+  cells: WorkScheduleDayCell[];
+}
+
+export interface WorkScheduleLegendItem {
+  description: string;
+  code: string;
+  bgColor: string | null;
+}
+
+export interface WorkScheduleLegend {
+  items: WorkScheduleLegendItem[];
+  notes: string[];
+}
+
+export interface WorkScheduleWeekResponse {
+  hasTemplate: boolean;
+  department: string;
+  weekRange: WorkScheduleWeekRange;
+  template: WorkScheduleTemplateSummary | null;
+  header: {
+    companyName: string;
+    scheduleTitle: string;
+    hasTotalNb: boolean;
+    hasTotalNp: boolean;
+    hasNote: boolean;
+  } | null;
+  rows: WorkScheduleRow[];
+  positions?: string[];
+  legend: WorkScheduleLegend | null;
+  lastSyncedAt: string | null;
+}

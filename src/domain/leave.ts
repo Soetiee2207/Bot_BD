@@ -6,7 +6,18 @@ import { dayCountByYear, inclusiveDayCount } from './calendar.js';
  */
 export const UNITS_PER_DAY = 2;
 
-export const LEAVE_TYPES = ['WEEKLY', 'ANNUAL', 'UNPAID', 'COMPENSATORY'] as const;
+export const LEAVE_TYPES = [
+  'WEEKLY',
+  'ANNUAL',
+  'UNPAID',
+  'COMPENSATORY',
+  'HOLIDAY_COMP',
+  'WEEKLY_COMP',
+  'INSURANCE',
+  'MATERNITY',
+  'BUSINESS_TRIP',
+  'HOLIDAY',
+] as const;
 export type LeaveType = (typeof LEAVE_TYPES)[number];
 
 export const LEAVE_SESSIONS = ['MORNING', 'AFTERNOON', 'FULL_DAY'] as const;
@@ -25,10 +36,54 @@ export const LEAVE_STATUS_LABELS: Record<LeaveStatus, string> = {
 
 export const LEAVE_TYPE_LABELS: Record<LeaveType, string> = {
   WEEKLY: 'Nghỉ tuần',
-  ANNUAL: 'Nghỉ phép năm',
+  ANNUAL: 'Nghỉ phép',
   UNPAID: 'Nghỉ không lương',
   COMPENSATORY: 'Nghỉ bù',
+  HOLIDAY_COMP: 'Nghỉ bù lễ',
+  WEEKLY_COMP: 'Bù tuần',
+  INSURANCE: 'Nghỉ bảo hiểm',
+  MATERNITY: 'Nghỉ thai sản',
+  BUSINESS_TRIP: 'Công tác',
+  HOLIDAY: 'Nghỉ lễ',
 };
+
+export const LEAVE_TYPE_EXCEL_CODES: Record<LeaveType, string> = {
+  ANNUAL: 'NP',
+  WEEKLY: 'NT',
+  UNPAID: 'OL',
+  COMPENSATORY: 'NB',
+  HOLIDAY_COMP: 'BL',
+  WEEKLY_COMP: 'BT',
+  INSURANCE: 'BH',
+  MATERNITY: 'TS',
+  BUSINESS_TRIP: 'CT',
+  HOLIDAY: 'L',
+};
+
+/** Formats compensatory hours cleanly without trailing `.0` (e.g. `4`, `2.5`). */
+export function formatCompHoursNumber(hours: number): string {
+  const rounded = Math.round(hours * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}
+
+/**
+ * Formats a leave type & session into the Excel cell code:
+ * - COMPENSATORY with `compHours > 0`: `NB-<hours>` (e.g. `NB-4`, `NB-2.5`)
+ * - FULL_DAY: exact code (e.g. 'NP', 'OL', 'L', 'NT')
+ * - MORNING / AFTERNOON: '1/2' + code (e.g. '1/2NP', '1/2L', '1/2OL')
+ */
+export function formatLeaveExcelSymbol(
+  leaveType: LeaveType,
+  session: LeaveSession,
+  compHours?: number | null,
+): string {
+  if (leaveType === 'COMPENSATORY' && compHours !== undefined && compHours !== null && compHours > 0) {
+    return `NB-${formatCompHoursNumber(compHours)}`;
+  }
+  const code = LEAVE_TYPE_EXCEL_CODES[leaveType];
+  if (session === 'FULL_DAY') return code;
+  return `1/2${code}`;
+}
 
 export const LEAVE_SESSION_LABELS: Record<LeaveSession, string> = {
   MORNING: 'Sáng',
@@ -39,10 +94,14 @@ export const LEAVE_SESSION_LABELS: Record<LeaveSession, string> = {
 export const LEAVE_SOURCES = ['ZALO', 'ADMIN', 'SYSTEM'] as const;
 export type LeaveSource = (typeof LEAVE_SOURCES)[number];
 
-/** Leave types that require an HR (HCNS) decision. WEEKLY is auto-decided. */
-export const TYPES_REQUIRING_APPROVAL: readonly LeaveType[] = ['ANNUAL', 'UNPAID', 'COMPENSATORY'];
-/** Leave types for which a reason is mandatory (confirmed rules #2, #3, #4). */
-export const TYPES_REQUIRING_REASON: readonly LeaveType[] = ['ANNUAL', 'UNPAID', 'COMPENSATORY'];
+/** Leave types that require an HR / department manager decision. WEEKLY is auto-decided. */
+export const TYPES_REQUIRING_APPROVAL: readonly LeaveType[] = LEAVE_TYPES.filter(
+  (t) => t !== 'WEEKLY',
+);
+/** Leave types for which a reason is mandatory. */
+export const TYPES_REQUIRING_REASON: readonly LeaveType[] = LEAVE_TYPES.filter(
+  (t) => t !== 'WEEKLY',
+);
 
 /** Statuses that "occupy" a date slot for overlap detection. */
 export const ACTIVE_STATUSES: readonly LeaveStatus[] = ['SUBMITTED', 'PENDING', 'APPROVED'];

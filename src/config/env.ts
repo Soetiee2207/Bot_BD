@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { DEV_FALLBACK_ENCRYPTION_SECRET } from '../security/crypto.js';
 
 const booleanFromString = z
   .string()
@@ -35,6 +36,12 @@ const envSchema = z.object({
   ZALO_API_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
   ZALO_INBOX_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
   ZALO_INBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(60000).default(1000),
+  ZALO_AUTO_REGISTER_GROUPS: booleanFromString.default(false),
+  ZALO_RELAY_URL: z.string().trim().optional(),
+  ZALO_RELAY_API_KEY: z.string().trim().optional(),
+  ZALO_RELAY_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).max(300000).default(5000),
+  BOT_SECRETS_ENCRYPTION_KEY: z.string().trim().optional(),
+  SERVE_FRONTEND: z.string().optional(),
 
   GOOGLE_SHEETS_ENABLED: booleanFromString.default(false),
   GOOGLE_SHEETS_SPREADSHEET_ID: z.string().trim().optional(),
@@ -47,6 +54,9 @@ const envSchema = z.object({
   WEEKLY_REPORT_STORAGE_DIR: z.string().trim().min(1).default('./data/reports'),
   WEEKLY_REPORT_RETENTION_MONTHS: z.coerce.number().int().min(1).max(120).default(12),
   WEEKLY_REPORT_SCHEDULER_POLL_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
+
+  WORK_SCHEDULE_STORAGE_DIR: z.string().trim().min(1).default('./data/schedules'),
+  WORK_REPORT_STORAGE_DIR: z.string().trim().min(1).default('./data/work-reports'),
 });
 
 export type ZaloMode = 'disabled' | 'polling' | 'webhook';
@@ -65,6 +75,9 @@ export interface AppConfig {
   loginRateLimitWindowMs: number;
   maxLeaveRangeDays: number;
   businessTimezone: string;
+  botSecretsEncryptionKey: string;
+  hasExplicitBotSecretsKey: boolean;
+  serveFrontend: boolean;
   zalo: {
     mode: ZaloMode;
     botToken: string | null;
@@ -74,6 +87,10 @@ export interface AppConfig {
     apiTimeoutMs: number;
     inboxMaxAttempts: number;
     inboxPollIntervalMs: number;
+    autoRegisterGroups: boolean;
+    relayUrl?: string | null;
+    relayApiKey?: string | null;
+    relayPollIntervalMs?: number;
   };
   googleSheets: {
     enabled: boolean;
@@ -88,6 +105,12 @@ export interface AppConfig {
     storageDir: string;
     retentionMonths: number;
     schedulerPollMs: number;
+  };
+  workSchedule: {
+    storageDir: string;
+  };
+  workReport?: {
+    storageDir: string;
   };
 }
 
@@ -108,14 +131,52 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
   const webhookSecret =
     env.ZALO_WEBHOOK_SECRET && env.ZALO_WEBHOOK_SECRET.length > 0 ? env.ZALO_WEBHOOK_SECRET : null;
   const botName = env.ZALO_BOT_NAME && env.ZALO_BOT_NAME.length > 0 ? env.ZALO_BOT_NAME : null;
+  const relayUrl =
+    env.ZALO_RELAY_URL && env.ZALO_RELAY_URL.length > 0
+      ? env.ZALO_RELAY_URL.replace(/\/+$/, '')
+      : null;
+  const relayApiKey =
+    env.ZALO_RELAY_API_KEY && env.ZALO_RELAY_API_KEY.length > 0 ? env.ZALO_RELAY_API_KEY : null;
+
+  if (relayUrl && (!relayApiKey || relayApiKey.length < 8)) {
+    throw new Error(
+      'Invalid environment configuration: ZALO_RELAY_API_KEY (>= 8 chars) is required when ZALO_RELAY_URL is set',
+    );
+  }
+  if (relayApiKey && !relayUrl) {
+    throw new Error(
+      'Invalid environment configuration: ZALO_RELAY_URL is required when ZALO_RELAY_API_KEY is set',
+    );
+  }
+  if (relayUrl) {
+    try {
+      const parsedUrl = new URL(relayUrl);
+      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+        throw new Error('unsupported protocol');
+      }
+    } catch {
+      throw new Error('Invalid environment configuration: ZALO_RELAY_URL must be a valid http(s) URL');
+    }
+  }
+
+  const serveFrontendRaw = env.SERVE_FRONTEND?.trim().toLowerCase();
+  const serveFrontend =
+    serveFrontendRaw === undefined || serveFrontendRaw === ''
+      ? env.NODE_ENV !== 'test'
+      : serveFrontendRaw === 'true' || serveFrontendRaw === '1' || serveFrontendRaw === 'yes';
 
   if (env.ZALO_MODE !== 'disabled' && !botToken) {
     throw new Error('Invalid environment configuration: ZALO_BOT_TOKEN is required when ZALO_MODE is not disabled');
   }
   if (env.ZALO_MODE === 'webhook') {
-    if (!webhookSecret || webhookSecret.length < 8 || webhookSecret.length > 256) {
+    if (!relayUrl && (!webhookSecret || webhookSecret.length < 8 || webhookSecret.length > 256)) {
       throw new Error(
-        'Invalid environment configuration: ZALO_WEBHOOK_SECRET (8-256 chars) is required when ZALO_MODE=webhook',
+        'Invalid environment configuration: ZALO_WEBHOOK_SECRET (8-256 chars) is required when ZALO_MODE=webhook without ZALO_RELAY_URL',
+      );
+    }
+    if (webhookSecret && (webhookSecret.length < 8 || webhookSecret.length > 256)) {
+      throw new Error(
+        'Invalid environment configuration: ZALO_WEBHOOK_SECRET must be 8-256 chars',
       );
     }
   }
@@ -139,6 +200,18 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     }
   }
 
+  const botSecretsKeyRaw =
+    env.BOT_SECRETS_ENCRYPTION_KEY && env.BOT_SECRETS_ENCRYPTION_KEY.length > 0
+      ? env.BOT_SECRETS_ENCRYPTION_KEY
+      : null;
+  if (botSecretsKeyRaw && botSecretsKeyRaw.length < 16) {
+    throw new Error(
+      'Invalid environment configuration: BOT_SECRETS_ENCRYPTION_KEY must be at least 16 characters',
+    );
+  }
+  const hasExplicitBotSecretsKey = Boolean(botSecretsKeyRaw);
+  const botSecretsEncryptionKey = botSecretsKeyRaw ?? DEV_FALLBACK_ENCRYPTION_SECRET;
+
   return {
     nodeEnv: env.NODE_ENV,
     host: env.HOST,
@@ -153,6 +226,9 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     loginRateLimitWindowMs: env.LOGIN_RATE_LIMIT_WINDOW_MINUTES * 60 * 1000,
     maxLeaveRangeDays: env.MAX_LEAVE_RANGE_DAYS,
     businessTimezone: env.BUSINESS_TIMEZONE,
+    botSecretsEncryptionKey,
+    hasExplicitBotSecretsKey,
+    serveFrontend,
     zalo: {
       mode: env.ZALO_MODE,
       botToken,
@@ -162,6 +238,10 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       apiTimeoutMs: env.ZALO_API_TIMEOUT_MS,
       inboxMaxAttempts: env.ZALO_INBOX_MAX_ATTEMPTS,
       inboxPollIntervalMs: env.ZALO_INBOX_POLL_INTERVAL_MS,
+      autoRegisterGroups: env.ZALO_AUTO_REGISTER_GROUPS,
+      relayUrl,
+      relayApiKey,
+      relayPollIntervalMs: env.ZALO_RELAY_POLL_INTERVAL_MS,
     },
     googleSheets: {
       enabled: env.GOOGLE_SHEETS_ENABLED,
@@ -176,6 +256,12 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       storageDir: env.WEEKLY_REPORT_STORAGE_DIR,
       retentionMonths: env.WEEKLY_REPORT_RETENTION_MONTHS,
       schedulerPollMs: env.WEEKLY_REPORT_SCHEDULER_POLL_MS,
+    },
+    workSchedule: {
+      storageDir: env.WORK_SCHEDULE_STORAGE_DIR,
+    },
+    workReport: {
+      storageDir: env.WORK_REPORT_STORAGE_DIR,
     },
   };
 }

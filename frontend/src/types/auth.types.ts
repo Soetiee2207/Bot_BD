@@ -1,7 +1,12 @@
+export type AdminRole = 'SUPER_ADMIN' | 'DEPARTMENT_MANAGER';
+
 export interface AdminUser {
   id: string;
   username: string;
   fullName: string;
+  role: AdminRole;
+  department: string | null;
+  isActive: boolean;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;

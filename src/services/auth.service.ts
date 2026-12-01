@@ -50,7 +50,7 @@ export class AuthService {
   ) {}
 
   /**
-   * Bootstraps the single HCNS manager account (or resets its password when
+   * Bootstraps the primary admin account (or resets its password when
    * `allowReset` is true). Never exposed over HTTP – only used by `admin:init`
    * CLI and test fixtures.
    */
@@ -80,7 +80,7 @@ export class AuthService {
       if (existing) {
         if (!params.allowReset) {
           throw new ConflictError(
-            'Tài khoản quản lý HCNS đã tồn tại. Dùng cờ --reset-password nếu cần đặt lại mật khẩu.',
+            'Tài khoản quản trị đã tồn tại. Dùng cờ --reset-password nếu cần đặt lại mật khẩu.',
             'ADMIN_ALREADY_EXISTS',
           );
         }
@@ -100,6 +100,9 @@ export class AuthService {
         username,
         passwordHash,
         fullName,
+        role: 'SUPER_ADMIN',
+        department: null,
+        isActive: true,
         lastLoginAt: null,
         createdAt: now,
         updatedAt: now,
@@ -136,6 +139,18 @@ export class AuthService {
         );
       });
       throw new UnauthorizedError('Tên đăng nhập hoặc mật khẩu không đúng.', 'INVALID_CREDENTIALS');
+    }
+
+    if (!admin.isActive) {
+      inImmediateTransaction(this.db, () => {
+        this.audit.record(
+          { actorType: 'SYSTEM', adminId: admin.id, ipAddress: meta.ipAddress },
+          AUDIT_ACTIONS.AUTH_LOGIN_FAILED,
+          { type: 'admin_user', id: admin.id },
+          { username: input.username, reason: 'ACCOUNT_DISABLED' },
+        );
+      });
+      throw new ForbiddenError('Tài khoản đã bị vô hiệu hóa.', 'ACCOUNT_DISABLED');
     }
 
     const sessionToken = randomToken(32);
@@ -191,6 +206,10 @@ export class AuthService {
     if (!admin) {
       this.sessions.delete(sessionId);
       throw new UnauthorizedError();
+    }
+    if (!admin.isActive) {
+      this.sessions.delete(sessionId);
+      throw new UnauthorizedError('Tài khoản đã bị vô hiệu hóa.', 'ACCOUNT_DISABLED');
     }
     this.sessions.touch(sessionId, now);
     return { admin: stripPassword(admin), session: { ...session, lastSeenAt: now } };

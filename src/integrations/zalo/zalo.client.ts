@@ -218,3 +218,18 @@ export class ZaloBotClient implements ZaloClientPort {
     return parsed.result;
   }
 }
+
+export function createDisabledZaloClient(
+  reason = 'Zalo integration is disabled (ZALO_MODE=disabled)',
+): ZaloClientPort {
+  const fail = (): never => {
+    throw new ZaloApiError(reason, { retryable: false });
+  };
+  return {
+    getMe: fail,
+    getUpdates: fail,
+    sendMessage: fail,
+    setWebhook: fail,
+    deleteWebhook: fail,
+  };
+}

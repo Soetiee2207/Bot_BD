@@ -15,6 +15,7 @@ export function registerEmployeeRoutes(app: FastifyInstance, container: AppConta
     scope.post('/api/employees', controller.create);
     scope.put('/api/employees/:id', controller.update);
     scope.patch('/api/employees/:id', controller.update);
+    scope.delete('/api/employees/:id', controller.remove);
 
     // Per-year leave balance configuration & manual ledger transactions
     scope.post('/api/employees/:id/balances', controller.createBalanceYear);

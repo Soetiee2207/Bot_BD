@@ -5,10 +5,10 @@ import { runMigrations } from '../database/migrations/index.js';
 import { randomToken } from '../shared/ids.js';
 
 /**
- * Safe CLI bootstrap for the single HCNS admin account.
+ * Safe CLI bootstrap for the admin account.
  *
  * Usage:
- *   ADMIN_INIT_USERNAME=hcns_admin ADMIN_INIT_FULL_NAME="Trưởng phòng HCNS" npm run admin:init
+ *   ADMIN_INIT_USERNAME=admin ADMIN_INIT_FULL_NAME="Quản trị viên hệ thống" npm run admin:init
  *   (or pass --username / --full-name / --reset-password)
  *
  * If ADMIN_INIT_PASSWORD is not provided, a cryptographically random password
@@ -49,11 +49,11 @@ async function main(): Promise<void> {
     runMigrations(db);
     const container = createContainer(db, config);
 
-    const username = (args.username ?? process.env.ADMIN_INIT_USERNAME ?? 'hcns_admin').trim();
+    const username = (args.username ?? process.env.ADMIN_INIT_USERNAME ?? 'admin').trim();
     const fullName = (
       args.fullName ??
       process.env.ADMIN_INIT_FULL_NAME ??
-      'Trưởng phòng HCNS'
+      'Quản trị viên hệ thống'
     ).trim();
     const providedPassword = args.password ?? process.env.ADMIN_INIT_PASSWORD;
     const generated = !providedPassword || providedPassword.trim().length === 0;
@@ -67,7 +67,7 @@ async function main(): Promise<void> {
     });
 
     console.log('====================================================');
-    console.log('✅ Khởi tạo / cập nhật tài khoản Quản lý HCNS thành công');
+    console.log('✅ Khởi tạo / cập nhật tài khoản Quản trị hệ thống thành công');
     console.log(`   ID       : ${admin.id}`);
     console.log(`   Username : ${admin.username}`);
     console.log(`   Họ tên   : ${admin.fullName}`);

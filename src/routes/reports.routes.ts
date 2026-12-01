@@ -1,14 +1,16 @@
 import type { FastifyInstance } from 'fastify';
 import type { AppContainer } from '../container.js';
 import { ReportsController } from '../controllers/reports.controller.js';
-import { createRequireAdminHook } from '../security/http-auth.js';
+import { createRequireAdminHook, createRequireSuperAdminHook } from '../security/http-auth.js';
 
 export function registerReportsRoutes(app: FastifyInstance, container: AppContainer): void {
   const controller = new ReportsController(container);
   const requireAdmin = createRequireAdminHook(container.services.auth);
+  const requireSuperAdmin = createRequireSuperAdminHook();
 
   app.register(async (scope) => {
     scope.addHook('preHandler', requireAdmin);
+    scope.addHook('preHandler', requireSuperAdmin);
 
     scope.get('/api/reports/google-sheets/status', controller.googleSheetsStatus);
     scope.post('/api/reports/google-sheets/sync', controller.syncGoogleSheets);

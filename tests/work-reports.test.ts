@@ -1,0 +1,622 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import ExcelJS from 'exceljs';
+import type { FastifyInstance } from 'fastify';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildApp } from '../src/app.js';
+import { loadConfig } from '../src/config/env.js';
+import { createContainer } from '../src/container.js';
+import { openDatabase } from '../src/database/connection.js';
+import { runMigrations } from '../src/database/migrations/index.js';
+import { parseZaloLeaveCommand } from '../src/integrations/zalo/zalo.parser.js';
+import type { ZaloClientPort, ZaloWebhookEvent } from '../src/integrations/zalo/zalo.types.js';
+import { fixedClock } from '../src/shared/clock.js';
+import { CSRF_HEADER_NAME, SESSION_COOKIE_NAME } from '../src/security/http-auth.js';
+import { DEFAULT_TEST_NOW } from './helpers.js';
+
+function makeGroupMsg(messageId: string, userId: string, groupId: string, text: string): ZaloWebhookEvent {
+  return {
+    event_name: 'message.text.received',
+    message: {
+      message_id: messageId,
+      date: 1794992113433,
+      message_type: 'CHAT_TEXT',
+      chat: { id: groupId, chat_type: 'GROUP' },
+      from: { id: userId, is_bot: false, display_name: 'Tổ trưởng' },
+      text,
+    },
+  };
+}
+
+function sha256File(filePath: string): string {
+  return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+async function createMinimalDailyReportTemplateBuffer(): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Template');
+  ws.mergeCells('A1:F1');
+  ws.getCell('A1').value = 'BÁO CÁO CÔNG VIỆC HẰNG NGÀY – BỘ PHẬN BẢO DƯỠNG';
+  ws.getCell('A3').value = 'Ngày báo cáo';
+  ws.getCell('E3').value = 'Ngày kế hoạch';
+  ws.getCell('A5').value = 'Nhân sự';
+  ws.getCell('B5').value = 'Tổ Máy:';
+  ws.getCell('A6').value = 'Nhân sự';
+  ws.getCell('B6').value = 'Tổ Cảnh quan:';
+  ws.getCell('A7').value = 'Nhân sự';
+  ws.getCell('B7').value = 'Tổ Phun tưới:';
+  ws.getCell('A9').value = '1. TỔ MÁY';
+  ws.getCell('A10').value = 'STT';
+  ws.getCell('A12').value = 'Nghỉ';
+  ws.getCell('A14').value = '2. TỔ CẢNH QUAN';
+  ws.getCell('A15').value = 'STT';
+  ws.getCell('A17').value = 'Nghỉ';
+  ws.getCell('A19').value = '3. TỔ PHUN TƯỚI';
+  ws.getCell('A20').value = 'STT';
+  ws.getCell('A22').value = 'Nghỉ';
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+async function createMinimalDailyPlanTemplateBuffer(): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('PlanTemplate');
+  ws.getCell('A1').value = 'KẾ HOẠCH CÔNG VIỆC';
+  ws.getRow(3).values = ['TỔ', 'TIME', 'Nhân viên', 'CV1', '%', 'CV2', '%', 'CV3', '%', 'Ghi chú'];
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Excel Export', () => {
+  let app: FastifyInstance | null = null;
+  let dbClose: (() => void) | null = null;
+  const tmpDirs: string[] = [];
+
+  afterEach(async () => {
+    if (app) {
+      await app.close();
+      app = null;
+    }
+    if (dbClose) {
+      dbClose();
+      dbClose = null;
+    }
+    while (tmpDirs.length > 0) {
+      fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  const parserOpts = {
+    botNames: ['Bot Bảo Dưỡng'],
+    businessTimezone: 'Asia/Ho_Chi_Minh',
+    now: new Date(DEFAULT_TEST_NOW),
+  };
+
+  it('parses bc, baocaongay, baocaongaybs, kh, and kehoachngay commands accurately', () => {
+    const bc = parseZaloLeaveCommand(
+      `@Bot Bảo Dưỡng bc Tổ Máy 18/11\n- Bảo dưỡng xe cắt cỏ | 80% | thiếu lọc dầu\n- Sửa máy bơm | 100%\nkh:\n- Thay nhớt xe số 2`,
+      parserOpts,
+    );
+    expect(bc).toEqual({
+      kind: 'WORK_REPORT',
+      command: 'bc',
+      isSupplement: false,
+      teamHint: 'Tổ Máy',
+      reportDate: '2026-11-18',
+      doneItems: [
+        { employeeRefs: [], content: 'Bảo dưỡng xe cắt cỏ', timeRange: null, completionPct: '80%', adjustmentNote: 'thiếu lọc dầu' },
+        { employeeRefs: [], content: 'Sửa máy bơm', timeRange: null, completionPct: '100%', adjustmentNote: null },
+      ],
+      nextPlanItems: [{ content: 'Thay nhớt xe số 2' }],
+    });
+
+    const kh = parseZaloLeaveCommand(
+      `kh 19/11\n2003 | Kiểm tra kho | Bảo dưỡng quạt | Chỉnh van\nNguyễn Nhật Minh | Cắt cỏ khu A | Dọn cỏ`,
+      parserOpts,
+    );
+    expect(kh).toEqual({
+      kind: 'DAILY_PLAN',
+      command: 'kh',
+      teamHint: null,
+      planDate: '2026-11-19',
+      rows: [
+        { employeeRef: '2003', task1: 'Kiểm tra kho', task2: 'Bảo dưỡng quạt', task3: 'Chỉnh van', note: null },
+        { employeeRef: 'Nguyễn Nhật Minh', task1: 'Cắt cỏ khu A', task2: 'Dọn cỏ', task3: null, note: null },
+      ],
+    });
+
+    const baocaongay = parseZaloLeaveCommand(
+      `@Bot bao duong  baocaongay  18/11:\n1. 3012, 3004: Cắt green 1-9 4h30 - 9h30\n2. 2003: Bảo dưỡng xe cắt cỏ từ 14h30 - 17h30`,
+      parserOpts,
+    );
+    expect(baocaongay).toEqual({
+      kind: 'WORK_REPORT',
+      command: 'baocaongay',
+      isSupplement: false,
+      teamHint: null,
+      reportDate: '2026-11-18',
+      doneItems: [
+        { employeeRefs: ['3012', '3004'], content: 'Cắt green 1-9', timeRange: '4h30 - 9h30', completionPct: null, adjustmentNote: null },
+        { employeeRefs: ['2003'], content: 'Bảo dưỡng xe cắt cỏ', timeRange: '14h30 - 17h30', completionPct: null, adjustmentNote: null },
+      ],
+      nextPlanItems: [],
+    });
+
+    const baocaongayByName = parseZaloLeaveCommand(
+      `baocaongay 18/11:\n1. Lưu Văn Công, Hoàng Văn Thiết: Cắt green 1-9 4h30 - 9h30\n2. Bảo dưỡng 14:30 - 17:30`,
+      parserOpts,
+    );
+    expect(baocaongayByName).toEqual({
+      kind: 'WORK_REPORT',
+      command: 'baocaongay',
+      isSupplement: false,
+      teamHint: null,
+      reportDate: '2026-11-18',
+      doneItems: [
+        { employeeRefs: ['Lưu Văn Công', 'Hoàng Văn Thiết'], content: 'Cắt green 1-9', timeRange: '4h30 - 9h30', completionPct: null, adjustmentNote: null },
+        { employeeRefs: [], content: 'Bảo dưỡng', timeRange: '14:30 - 17:30', completionPct: null, adjustmentNote: null },
+      ],
+      nextPlanItems: [],
+    });
+
+    const baocaongaybs = parseZaloLeaveCommand(
+      `@Bot bao duong baocaongaybs 18/11\n1. 3012: Sửa máy phát điện 17h30 - 19h00`,
+      parserOpts,
+    );
+    expect(baocaongaybs).toEqual({
+      kind: 'WORK_REPORT',
+      command: 'baocaongaybs',
+      isSupplement: true,
+      teamHint: null,
+      reportDate: '2026-11-18',
+      doneItems: [
+        { employeeRefs: ['3012'], content: 'Sửa máy phát điện', timeRange: '17h30 - 19h00', completionPct: null, adjustmentNote: null },
+      ],
+      nextPlanItems: [],
+    });
+
+    const kehoachngay = parseZaloLeaveCommand(
+      `@Bot bao duong kehoachngay 19/11:\n1. Tưới green\n2. Thay cát bunker\n3. Đỗ Thị Thủy: Cào mép băng cờ | Trồng hoa`,
+      parserOpts,
+    );
+    expect(kehoachngay).toEqual({
+      kind: 'DAILY_PLAN',
+      command: 'kehoachngay',
+      teamHint: null,
+      planDate: '2026-11-19',
+      rows: [
+        { employeeRef: '', task1: 'Tưới green', task2: null, task3: null, note: null },
+        { employeeRef: '', task1: 'Thay cát bunker', task2: null, task3: null, note: null },
+        { employeeRef: 'Đỗ Thị Thủy', task1: 'Cào mép băng cờ', task2: 'Trồng hoa', task3: null, note: null },
+      ],
+    });
+  });
+
+  it('enforces groupType routing, preserves base templates immutably, calculates headcounts, injects approved leaves in KH Excel, and serves /api/work-reports', async () => {
+    const sentMessages: Array<{ chat_id: string; text: string }> = [];
+    const mockClient: ZaloClientPort = {
+      getMe: vi.fn(async () => ({ id: '1906', account_name: 'bot.bd', account_type: 'BASIC', can_join_groups: true })),
+      getUpdates: vi.fn(async () => null),
+      sendMessage: vi.fn(async (params) => {
+        sentMessages.push({ chat_id: params.chat_id, text: params.text });
+        return { message_id: `sent-${sentMessages.length}`, date: Date.now() };
+      }),
+      setWebhook: vi.fn(async () => true),
+      deleteWebhook: vi.fn(async () => ({ url: '', updated_at: Date.now() })),
+    };
+
+    const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hrmb-wr-'));
+    tmpDirs.push(storageDir);
+
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
+      DATABASE_PATH: ':memory:',
+      ZALO_MODE: 'disabled',
+      WORK_REPORT_STORAGE_DIR: storageDir,
+    });
+    const db = openDatabase(':memory:');
+    runMigrations(db);
+    dbClose = () => db.close();
+
+    const container = createContainer(db, config, fixedClock(DEFAULT_TEST_NOW), { zaloClient: mockClient });
+    const admin = await container.services.auth.initializeAdmin({
+      username: 'admin',
+      password: 'StrongPassword123',
+      fullName: 'Admin BD',
+    });
+    const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
+    await container.services.adminUsers.create(
+      {
+        username: 'baoduong',
+        password: 'BdPassword123!',
+        fullName: 'Kim Ngân',
+        role: 'DEPARTMENT_MANAGER',
+        department: 'BD',
+      },
+      adminActor,
+    );
+
+    // Register groups with distinct groupType
+    container.services.zaloGroups.create(
+      { zaloGroupId: 'grp-leave-only', name: 'Nhóm Lịch Nghỉ', groupType: 'LEAVE', isActive: true },
+      adminActor,
+    );
+    container.services.zaloGroups.create(
+      { zaloGroupId: 'grp-work-only', name: 'Nhóm Làm Việc', groupType: 'WORK_REPORT', isActive: true },
+      adminActor,
+    );
+
+    // Create team employees & leader
+    container.services.employees.create(
+      {
+        employeeCode: '2003',
+        fullName: 'Nguyễn Thị Kim Ngân',
+        department: 'BD',
+        teamName: 'Tổ Máy',
+        zaloUserId: 'z-leader-may',
+        canRegisterZalo: true,
+      },
+      adminActor,
+    );
+    container.services.employees.create(
+      {
+        employeeCode: '3001',
+        fullName: 'Trần Máy 2',
+        department: 'BD',
+        teamName: 'Tổ Máy',
+      },
+      adminActor,
+    );
+    container.services.employees.create(
+      {
+        employeeCode: '3012',
+        fullName: 'Nguyễn Nhật Minh',
+        department: 'BD',
+        teamName: 'Tổ Cảnh quan',
+        leaveBalance: { year: 2026, annualLimitDays: 15, monthlyLimitDays: 2, openingBalanceDays: 15 },
+      },
+      adminActor,
+    );
+
+    // Create & approve full-day leave on 2026-11-18 and morning leave on 2026-11-19 for 3012
+    const lv18 = container.services.leaveRequests.create(
+      {
+        employeeCode: '3012',
+        leaveType: 'WEEKLY',
+        session: 'FULL_DAY',
+        startDate: '2026-11-18',
+      },
+      adminActor,
+    );
+    expect(lv18.request.status).toBe('APPROVED');
+
+    // Upload base templates & protect them against deletion
+    const reportTplBuf = await createMinimalDailyReportTemplateBuffer();
+    const planTplBuf = await createMinimalDailyPlanTemplateBuffer();
+    const reportTpl = container.services.workReports.uploadTemplate(
+      { templateKind: 'DAILY_REPORT', name: 'Mẫu BC 2026', fileName: 'bc_base.xlsx', contentBase64: reportTplBuf.toString('base64') },
+      adminActor,
+    );
+    container.services.workReports.uploadTemplate(
+      { templateKind: 'DAILY_PLAN', name: 'Mẫu KH 2026', fileName: 'kh_base.xlsx', contentBase64: planTplBuf.toString('base64') },
+      adminActor,
+    );
+    const baseReportHash = sha256File(reportTpl.filePath);
+
+    expect(() => container.services.workReports.deleteTemplate(reportTpl.id)).toThrow(/Không thể xóa file Excel mẫu gốc/i);
+
+    const { zaloInbox } = container.repositories;
+    const { zaloWorker } = container.integrations;
+
+    // Group type enforcement: bc inside LEAVE rejected; xnt inside WORK_REPORT rejected
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-wrong-grp-bc',
+      zaloChatId: 'grp-leave-only',
+      zaloUserId: 'z-leader-may',
+      payload: makeGroupMsg('msg-wrong-grp-bc', 'z-leader-may', 'grp-leave-only', 'bc Tổ Máy 18/11\n- Test'),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-wrong-grp-xnt',
+      zaloChatId: 'grp-work-only',
+      zaloUserId: 'z-leader-may',
+      payload: makeGroupMsg('msg-wrong-grp-xnt', 'z-leader-may', 'grp-work-only', 'xnt 3001 20/11'),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // Valid bc & kh inside WORK_REPORT group
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-bc-ok',
+      zaloChatId: 'grp-work-only',
+      zaloUserId: 'z-leader-may',
+      payload: makeGroupMsg(
+        'msg-bc-ok',
+        'z-leader-may',
+        'grp-work-only',
+        `bc Tổ Máy 18/11\n- Bảo dưỡng xe cắt cỏ | 90% | chờ lọc dầu\nkh:\n- Rà soát máy phát điện`,
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-kh-ok',
+      zaloChatId: 'grp-work-only',
+      zaloUserId: 'z-leader-may',
+      payload: makeGroupMsg(
+        'msg-kh-ok',
+        'z-leader-may',
+        'grp-work-only',
+        `kh 18/11\n2003 | Kiểm tra hệ thống | Bảo dưỡng bơm | Chốt báo cáo\n3012 | Cắt cỏ | Tỉa cây | Dọn vệ sinh`,
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+
+    expect(sentMessages[0]!.text).toContain('Nhóm Lịch Nghỉ không nhận báo cáo');
+    expect(sentMessages[1]!.text).toContain('Nhóm Làm Việc chỉ nhận lệnh baocaongay');
+    expect(sentMessages[2]!.text).toContain('Đã ghi nhận Báo cáo ngày 18/11 — Tổ Máy');
+    expect(sentMessages[2]!.text).toContain('1. Bảo dưỡng xe cắt cỏ');
+    expect(sentMessages[3]!.text).toContain('Đã ghi nhận Kế hoạch ngày 18/11 — Tổ Máy');
+    expect(sentMessages[3]!.text).toContain('2003 - Nguyễn Thị Kim Ngân');
+
+    // Also test `@Bot bao duong baocaongay`, `baocaongaybs`, and `kehoachngay`
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-baocaongay-ok',
+      zaloChatId: 'grp-work-only',
+      zaloUserId: 'z-leader-may',
+      payload: makeGroupMsg(
+        'msg-baocaongay-ok',
+        'z-leader-may',
+        'grp-work-only',
+        `@Bot bao duong  baocaongay  18/11:\n1. 3001, 2003: Cắt green 18 hố 4h30 - 9h30`,
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-baocaongaybs-ok',
+      zaloChatId: 'grp-work-only',
+      zaloUserId: 'z-leader-may',
+      payload: makeGroupMsg(
+        'msg-baocaongaybs-ok',
+        'z-leader-may',
+        'grp-work-only',
+        `@Bot bao duong baocaongaybs 18/11\n1. 3012: Sửa máy phát điện 17h30 - 19h00`,
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-kehoachngay-ok',
+      zaloChatId: 'grp-work-only',
+      zaloUserId: 'z-leader-may',
+      payload: makeGroupMsg(
+        'msg-kehoachngay-ok',
+        'z-leader-may',
+        'grp-work-only',
+        `@Bot bao duong kehoachngay 19/11:\n1. Tưới green 4h30\n2. Thay cát fairway`,
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    await zaloWorker.drainAvailable();
+
+    expect(sentMessages[4]!.text).toContain('Đã ghi nhận Báo cáo ngày 18/11 — Tổ Máy');
+    expect(sentMessages[4]!.text).toContain('3001 (Trần Máy 2)');
+    expect(sentMessages[4]!.text).toContain('Cắt green 18 hố');
+    expect(sentMessages[4]!.text).toContain('4h30 - 9h30');
+
+    expect(sentMessages[5]!.text).toContain('Đã ghi nhận Báo cáo bổ sung ngày 18/11 — Tổ Máy');
+    expect(sentMessages[5]!.text).toContain('3012 (Nguyễn Nhật Minh)');
+    expect(sentMessages[5]!.text).toContain('Sửa máy phát điện');
+
+    expect(sentMessages[6]!.text).toContain('Đã ghi nhận Kế hoạch ngày 19/11 — Tổ Máy');
+    expect(sentMessages[6]!.text).toContain('1. Tưới green 4h30');
+    expect(sentMessages[6]!.text).toContain('2. Thay cát fairway');
+
+    // Base template must remain untouched on disk!
+    expect(sha256File(reportTpl.filePath)).toBe(baseReportHash);
+
+    // HTTP API verification: GET /api/work-reports?date=2026-11-18 returns report 18/11 + nextDayPlan 19/11
+    app = await buildApp(container);
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'baoduong', password: 'BdPassword123!' },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    const cookieVal = loginRes.cookies.find((c) => c.name === SESSION_COOKIE_NAME)!.value;
+    const csrf = loginRes.json().data.csrfToken as string;
+    const authHeaders = { cookie: `${SESSION_COOKIE_NAME}=${cookieVal}`, [CSRF_HEADER_NAME]: csrf };
+
+    const dailyRes = await app.inject({
+      method: 'GET',
+      url: '/api/work-reports?date=2026-11-18',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+    });
+    expect(dailyRes.statusCode).toBe(200);
+    const dailyData = dailyRes.json().data;
+    expect(dailyData.report.reportCopyPath).toContain('BC_BD_2026-11-18.xlsx');
+    expect(dailyData.report.planCopyPath).toContain('KH_BD_2026-11-18.xlsx');
+    expect(dailyData.nextDate).toBe('2026-11-19');
+    expect(dailyData.nextDayPlan.date).toBe('2026-11-19');
+    expect(dailyData.nextDayPlan.planItems.some((p: { task1: string | null }) => p.task1 === 'Tưới green 4h30')).toBe(true);
+    expect(
+      dailyData.nextDayPlan.layout.blocks.some((b: { teamDisplayName: string; rows: Array<{ employeeDisplayName: string }> }) =>
+        b.teamDisplayName === 'TỔ LÁI MÁY' && b.rows.some((r) => r.employeeDisplayName.includes('Trần Máy 2')),
+      ),
+    ).toBe(true);
+
+    // Blank future date (no plan items saved yet) still returns pre-populated Excel block layout
+    const emptyRes = await app.inject({
+      method: 'GET',
+      url: '/api/work-reports?date=2026-11-25',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+    });
+    expect(emptyRes.statusCode).toBe(200);
+    const emptyData = emptyRes.json().data;
+    expect(emptyData.nextDayPlan.planItems).toEqual([]);
+    expect(emptyData.nextDayPlan.layout.blocks.length).toBeGreaterThanOrEqual(2);
+    expect(emptyData.nextDayPlan.layout.blocks[0].rows.length).toBeGreaterThanOrEqual(1);
+    // Supplemental report entry is appended without erasing earlier items on 2026-11-18
+    expect(dailyData.entries.some((e: { content: string }) => e.content === 'Bảo dưỡng xe cắt cỏ')).toBe(true);
+    expect(
+      dailyData.entries.some(
+        (e: { content: string; adjustmentNote: string | null }) =>
+          e.content.includes('Sửa máy phát điện') && e.adjustmentNote === 'Bổ sung',
+      ),
+    ).toBe(true);
+    expect(dailyData.entries.some((e: { content: string }) => e.content === 'Tưới green 4h30')).toBe(true);
+    // Headcount: Tổ Máy 2/2 present, Tổ Cảnh quan 0/1 present because 3012 has approved FULL_DAY WEEKLY leave
+    const cqHc = dailyData.headcounts.find((h: { teamKey: string }) => h.teamKey === 'TO_CANH_QUAN');
+    expect(cqHc).toMatchObject({ totalEmployees: 1, morningPresent: 0, afternoonPresent: 0 });
+    expect(cqHc.leaveNamesText).toContain('Nghỉ tuần');
+    expect(cqHc.leaveNamesText).not.toContain('WEEKLY');
+
+    // Download generated DAILY_PLAN Excel and verify 3012's row shows approved leave override ("Nghỉ tuần")
+    // as well as full original template styling (#1F4E8C banner, #9DC3E6 headers, merged TỔ/TIME)
+    const dlPlan = await app.inject({
+      method: 'GET',
+      url: '/api/work-reports/download?date=2026-11-18&kind=DAILY_PLAN',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+    });
+    expect(dlPlan.statusCode).toBe(200);
+    const planWb = new ExcelJS.Workbook();
+    await planWb.xlsx.load(dlPlan.rawPayload as unknown as ArrayBuffer);
+    const planWs = planWb.worksheets[0]!;
+    const titleFill = planWs.getCell('A1').fill;
+    expect(titleFill && titleFill.type === 'pattern' ? titleFill.fgColor?.argb : null).toBe('FF1F4E8C');
+    const hdrFill = planWs.getCell('A3').fill;
+    expect(hdrFill && hdrFill.type === 'pattern' ? hdrFill.fgColor?.argb : null).toBe('FF9DC3E6');
+    let foundLeaveOverride = false;
+    planWs.eachRow((row) => {
+      if (String(row.getCell(3).value ?? '').includes('Nguyễn Nhật Minh')) {
+        if (String(row.getCell(4).value ?? '').includes('Nghỉ tuần')) {
+          foundLeaveOverride = true;
+        }
+      }
+    });
+    expect(foundLeaveOverride).toBe(true);
+
+    // Download DAILY_REPORT Excel cleanly and verify Ngày báo cáo = 18/11/2026 & Ngày kế hoạch = 19/11/2026
+    const dlReport = await app.inject({
+      method: 'GET',
+      url: '/api/work-reports/download?date=2026-11-18&kind=DAILY_REPORT',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+    });
+    expect(dlReport.statusCode).toBe(200);
+    const repWb = new ExcelJS.Workbook();
+    await repWb.xlsx.load(dlReport.rawPayload as unknown as ArrayBuffer);
+    const repWs = repWb.worksheets[0]!;
+    expect(repWs.getCell('A1').value).toBe('BÁO CÁO CÔNG VIỆC HẰNG NGÀY – BỘ PHẬN BẢO DƯỠNG');
+    expect(repWs.getCell('A3').value).toBe('Ngày báo cáo');
+    expect(repWs.getCell('B3').value).toBe('18/11/2026');
+    expect(repWs.getCell('E3').value).toBe('Ngày kế hoạch');
+    expect(repWs.getCell('F3').value).toBe('19/11/2026');
+    expect(repWs.getCell('B9').value !== undefined).toBe(true);
+
+    // Task 05 E2E: Name-based kehoachngay fills employee row in Excel & rejects unknown/ambiguous names immediately
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-kh-by-name-bad',
+      zaloChatId: 'grp-work-only',
+      zaloUserId: 'z-leader-may',
+      payload: makeGroupMsg(
+        'msg-kh-by-name-bad',
+        'z-leader-may',
+        'grp-work-only',
+        `kehoachngay 20/11:\n1. Người Không Tồn Tại: Cắt cỏ`,
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-kh-by-name-ok',
+      zaloChatId: 'grp-work-only',
+      zaloUserId: 'z-leader-may',
+      payload: makeGroupMsg(
+        'msg-kh-by-name-ok',
+        'z-leader-may',
+        'grp-work-only',
+        `kehoachngay 20/11:\n1. tran may 2: Cào mép hố 5 | Bơm nước`,
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    await zaloWorker.drainAvailable();
+
+    expect(sentMessages[7]!.text).toContain('Không nhận dạng được nhân viên');
+    expect(sentMessages[8]!.text).toContain('3001 - Trần Máy 2');
+
+    // baocaongay with unknown name must reject immediately without saving partial data
+    const entriesBeforeBadBc = (await container.services.workReports.getDailyView('2026-11-20')).entries.length;
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-bc-by-name-bad',
+      zaloChatId: 'grp-work-only',
+      zaloUserId: 'z-leader-may',
+      payload: makeGroupMsg(
+        'msg-bc-by-name-bad',
+        'z-leader-may',
+        'grp-work-only',
+        `baocaongay 20/11:\n1. tran may 2, Người Lạ Hoắc: Cắt cỏ 4h30 - 9h30`,
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    await zaloWorker.drainAvailable();
+    expect(sentMessages[9]!.text).toContain('Không nhận dạng được nhân viên "Người Lạ Hoắc"');
+    expect((await container.services.workReports.getDailyView('2026-11-20')).entries.length).toBe(entriesBeforeBadBc);
+
+    const dlPlan20 = await app.inject({
+      method: 'GET',
+      url: '/api/work-reports/download?date=2026-11-20&kind=DAILY_PLAN',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+    });
+    expect(dlPlan20.statusCode).toBe(200);
+    const planWb20 = new ExcelJS.Workbook();
+    await planWb20.xlsx.load(dlPlan20.rawPayload as unknown as ArrayBuffer);
+    const planWs20 = planWb20.worksheets[0]!;
+    let foundMatchedByNameTask = false;
+    planWs20.eachRow((row) => {
+      if (
+        String(row.getCell(3).value ?? '').includes('Trần Máy 2') &&
+        String(row.getCell(4).value ?? '').includes('Cào mép hố 5')
+      ) {
+        foundMatchedByNameTask = true;
+      }
+    });
+    expect(foundMatchedByNameTask).toBe(true);
+
+    // Admin DELETE active template returns 409 CONFLICT
+    const delTpl = await app.inject({
+      method: 'DELETE',
+      url: `/api/work-reports/templates/${reportTpl.id}`,
+      headers: authHeaders,
+    });
+    expect(delTpl.statusCode).toBe(409);
+  });
+});

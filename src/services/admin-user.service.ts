@@ -1,0 +1,257 @@
+import { inImmediateTransaction, type Db } from '../database/connection.js';
+import type { AdminUser } from '../domain/entities.js';
+import type { AdminUserRepository, SessionRepository } from '../repositories/auth.repository.js';
+import type { EmployeeRepository } from '../repositories/employee.repository.js';
+import type { WorkScheduleRepository } from '../repositories/work-schedule.repository.js';
+import type { ZaloBotRepository } from '../repositories/zalo-bot.repository.js';
+import { hashPassword } from '../security/password.js';
+import type { Clock } from '../shared/clock.js';
+import { ConflictError, NotFoundError, ValidationError } from '../shared/errors.js';
+import { newId } from '../shared/ids.js';
+import {
+  adminUserCreateSchema,
+  adminUserResetPasswordSchema,
+  adminUserUpdateSchema,
+} from '../validators/admin-user.validators.js';
+import { parseOrThrow } from '../validators/common.js';
+import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.service.js';
+
+export type PublicAdminUser = Omit<AdminUser, 'passwordHash'>;
+
+function stripPassword(admin: AdminUser): PublicAdminUser {
+  const { passwordHash: _ignored, ...rest } = admin;
+  return rest;
+}
+
+export class AdminUserService {
+  constructor(
+    private readonly db: Db,
+    private readonly admins: AdminUserRepository,
+    private readonly sessions: SessionRepository,
+    private readonly employees: EmployeeRepository,
+    private readonly zaloBots: ZaloBotRepository,
+    private readonly audit: AuditService,
+    private readonly clock: Clock,
+    private readonly workSchedules?: WorkScheduleRepository,
+  ) {}
+
+  list(): PublicAdminUser[] {
+    return this.admins.list().map(stripPassword);
+  }
+
+  async create(rawInput: unknown, ctx: ActorContext): Promise<PublicAdminUser> {
+    const input = parseOrThrow(adminUserCreateSchema, rawInput);
+    const passwordHash = await hashPassword(input.password);
+    const now = this.clock.now().toISOString();
+    const department =
+      input.role === 'DEPARTMENT_MANAGER'
+        ? input.department!.trim()
+        : input.department?.trim() || null;
+
+    return inImmediateTransaction(this.db, () => {
+      const existing = this.admins.findByUsername(input.username);
+      if (existing) {
+        throw new ConflictError(
+          `Tên đăng nhập "${input.username}" đã tồn tại.`,
+          'ADMIN_USERNAME_EXISTS',
+        );
+      }
+
+      const admin: AdminUser = {
+        id: newId(),
+        username: input.username,
+        passwordHash,
+        fullName: input.fullName,
+        role: input.role,
+        department,
+        isActive: input.isActive,
+        lastLoginAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.admins.insert(admin);
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.ADMIN_USER_CREATED,
+        { type: 'admin_user', id: admin.id },
+        {
+          username: admin.username,
+          fullName: admin.fullName,
+          role: admin.role,
+          department: admin.department,
+          isActive: admin.isActive,
+        },
+      );
+      return stripPassword(admin);
+    });
+  }
+
+  update(id: string, rawInput: unknown, ctx: ActorContext): PublicAdminUser {
+    const input = parseOrThrow(adminUserUpdateSchema, rawInput);
+
+    return inImmediateTransaction(this.db, () => {
+      const current = this.admins.findById(id);
+      if (!current) {
+        throw new NotFoundError('Không tìm thấy tài khoản quản trị.', 'ADMIN_USER_NOT_FOUND');
+      }
+
+      const nextRole = input.role ?? current.role;
+      const nextIsActive = input.isActive ?? current.isActive;
+      const rawDept =
+        input.department === undefined
+          ? current.department
+          : input.department && input.department.trim().length > 0
+            ? input.department.trim()
+            : null;
+      const nextDepartment = nextRole === 'DEPARTMENT_MANAGER' ? rawDept : rawDept;
+
+      if (nextRole === 'DEPARTMENT_MANAGER' && !nextDepartment) {
+        throw new ValidationError(
+          'Phòng ban là bắt buộc đối với tài khoản Trưởng phòng.',
+          [{ field: 'department', message: 'Phòng ban là bắt buộc.' }],
+          'DEPARTMENT_REQUIRED_FOR_MANAGER',
+        );
+      }
+
+      const wasActiveSuperAdmin = current.role === 'SUPER_ADMIN' && current.isActive;
+      const willBeActiveSuperAdmin = nextRole === 'SUPER_ADMIN' && nextIsActive;
+      if (wasActiveSuperAdmin && !willBeActiveSuperAdmin) {
+        if (this.admins.countActiveSuperAdmins() <= 1) {
+          throw new ConflictError(
+            'Không thể vô hiệu hóa hoặc hạ quyền tài khoản Admin chính duy nhất đang hoạt động.',
+            'LAST_SUPER_ADMIN_REQUIRED',
+          );
+        }
+      }
+
+      const updated: AdminUser = {
+        ...current,
+        fullName: input.fullName ?? current.fullName,
+        role: nextRole,
+        department: nextDepartment,
+        isActive: nextIsActive,
+        updatedAt: this.clock.now().toISOString(),
+      };
+      this.admins.update(updated);
+
+      if (!updated.isActive) {
+        this.sessions.deleteForAdmin(updated.id);
+      }
+
+      const changes: Record<string, { from: unknown; to: unknown }> = {};
+      for (const k of ['fullName', 'role', 'department', 'isActive'] as const) {
+        if (current[k] !== updated[k]) {
+          changes[k] = { from: current[k], to: updated[k] };
+        }
+      }
+
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.ADMIN_USER_UPDATED,
+        { type: 'admin_user', id: updated.id },
+        { changes, sessionsRevoked: !updated.isActive },
+      );
+
+      return stripPassword(updated);
+    });
+  }
+
+  async resetPassword(id: string, rawInput: unknown, ctx: ActorContext): Promise<void> {
+    const input = parseOrThrow(adminUserResetPasswordSchema, rawInput);
+    const newHash = await hashPassword(input.newPassword);
+    const now = this.clock.now().toISOString();
+
+    inImmediateTransaction(this.db, () => {
+      const current = this.admins.findById(id);
+      if (!current) {
+        throw new NotFoundError('Không tìm thấy tài khoản quản trị.', 'ADMIN_USER_NOT_FOUND');
+      }
+
+      this.admins.updatePassword(current.id, newHash, now);
+      this.sessions.deleteForAdmin(current.id);
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.ADMIN_PASSWORD_RESET,
+        { type: 'admin_user', id: current.id },
+        { username: current.username, sessionsInvalidated: true },
+      );
+    });
+  }
+
+  delete(id: string, ctx: ActorContext): void {
+    inImmediateTransaction(this.db, () => {
+      if (ctx.adminId === id) {
+        throw new ConflictError('Không thể xóa tài khoản đang đăng nhập.', 'CANNOT_DELETE_SELF');
+      }
+      const current = this.admins.findById(id);
+      if (!current) {
+        throw new NotFoundError('Không tìm thấy tài khoản quản trị.', 'ADMIN_USER_NOT_FOUND');
+      }
+      if (current.role === 'SUPER_ADMIN' && current.isActive && this.admins.countActiveSuperAdmins() <= 1) {
+        throw new ConflictError(
+          'Không thể xóa tài khoản Admin chính duy nhất đang hoạt động.',
+          'LAST_SUPER_ADMIN_REQUIRED',
+        );
+      }
+      this.sessions.deleteForAdmin(id);
+      try {
+        this.admins.deleteById(id);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('FOREIGN KEY')) {
+          throw new ConflictError(
+            'Tài khoản đã gắn với lịch sử duyệt đơn hoặc giao dịch. Vui lòng dùng nút "Khóa" thay cho Xóa.',
+            'ADMIN_USER_HAS_HISTORY',
+          );
+        }
+        throw err;
+      }
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.ADMIN_USER_DELETED,
+        { type: 'admin_user', id },
+        { username: current.username, role: current.role },
+      );
+    });
+  }
+
+  listDepartments(): string[] {
+    const set = new Map<string, string>();
+    const add = (val: string | null | undefined) => {
+      const trimmed = val?.trim();
+      if (!trimmed) return;
+      const key = trimmed.replace(/\s+/g, ' ').toLowerCase();
+      if (!set.has(key)) set.set(key, trimmed);
+    };
+
+    for (const d of this.employees.listDepartments()) add(d);
+    for (const bot of this.zaloBots.list()) add(bot.department);
+    for (const adm of this.admins.list()) add(adm.department);
+    if (this.workSchedules) {
+      for (const tpl of this.workSchedules.listActiveTemplates()) add(tpl.department);
+    }
+
+    return Array.from(set.values()).sort((a, b) => a.localeCompare(b, 'vi'));
+  }
+
+  listPositions(department?: string): string[] {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    const add = (val: string | null | undefined) => {
+      const trimmed = val?.trim().replace(/\s+/g, ' ');
+      if (!trimmed) return;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(trimmed);
+      }
+    };
+
+    if (this.workSchedules) {
+      for (const p of this.workSchedules.listDepartmentPositions(department)) add(p);
+    }
+    for (const p of this.employees.listPositions(department)) add(p);
+
+    return result;
+  }
+}

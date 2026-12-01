@@ -2,7 +2,9 @@ import { inImmediateTransaction, type Db } from '../../database/connection.js';
 import {
   LEAVE_SESSION_LABELS,
   LEAVE_STATUS_LABELS,
+  LEAVE_TYPE_EXCEL_CODES,
   LEAVE_TYPE_LABELS,
+  LEAVE_TYPES,
   unitsToDays,
   type LeaveSession,
   type LeaveStatus,
@@ -184,7 +186,7 @@ export class GoogleSheetsSyncService {
     const tz = this.options.businessTimezone;
 
     const employees = this.db
-      .prepare('SELECT id, employee_code, full_name, is_active FROM employees ORDER BY employee_code ASC')
+      .prepare('SELECT id, employee_code, full_name, is_active FROM employees WHERE is_deleted = 0 ORDER BY employee_code ASC')
       .all() as Array<{
       id: string;
       employee_code: string;
@@ -222,6 +224,7 @@ export class GoogleSheetsSyncService {
       .prepare(
         `SELECT id, employee_id, leave_type, start_date, end_date, session, duration_units, reason, status, created_at, decided_at
          FROM leave_requests
+         WHERE is_deleted = 0
          ORDER BY created_at DESC, rowid DESC`,
       )
       .all() as Array<{
@@ -261,12 +264,10 @@ export class GoogleSheetsSyncService {
       APPROVED: 0,
       REJECTED: 0,
     };
-    const typeCounts: Record<LeaveType, number> = {
-      WEEKLY: 0,
-      ANNUAL: 0,
-      UNPAID: 0,
-      COMPENSATORY: 0,
-    };
+    const typeCounts = Object.fromEntries(LEAVE_TYPES.map((t) => [t, 0])) as Record<
+      LeaveType,
+      number
+    >;
     for (const r of leaveRequests) {
       statusCounts[r.status] += 1;
       typeCounts[r.leave_type] += 1;
@@ -281,10 +282,10 @@ export class GoogleSheetsSyncService {
       ['Đơn Đang chờ xử lý (PENDING)', statusCounts.PENDING],
       ['Đơn Được chấp thuận (APPROVED)', statusCounts.APPROVED],
       ['Đơn Bị từ chối (REJECTED)', statusCounts.REJECTED],
-      ['Loại Nghỉ tuần (WEEKLY)', typeCounts.WEEKLY],
-      ['Loại Nghỉ phép năm (ANNUAL)', typeCounts.ANNUAL],
-      ['Loại Nghỉ không lương (UNPAID)', typeCounts.UNPAID],
-      ['Loại Nghỉ bù (COMPENSATORY)', typeCounts.COMPENSATORY],
+      ...LEAVE_TYPES.map((t): [string, number] => [
+        `Loại ${LEAVE_TYPE_LABELS[t]} (${LEAVE_TYPE_EXCEL_CODES[t]})`,
+        typeCounts[t],
+      ]),
     ];
 
     // Sheet 2: Nhân viên

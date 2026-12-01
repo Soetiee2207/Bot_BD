@@ -13,6 +13,48 @@ export function getTodayVietnamDate(now: Date = new Date()): string {
   }).format(now);
 }
 
+/** Adds (or subtracts) calendar days to a `YYYY-MM-DD` ISO date string. */
+export function addDaysIso(iso: string, deltaDays: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, d ?? 1) + deltaDays * 86_400_000);
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+/** Formats `YYYY-MM-DD` as `DD/MM`. */
+export function formatDdMm(iso: string): string {
+  return `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+}
+
+/** Formats `YYYY-MM-DD` as `DD/MM/YYYY`. */
+export function formatDdMmYyyy(iso: string): string {
+  return `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+}
+
+/** Formats an ISO timestamp using Vietnamese locale (`vi-VN`), returning `fallback` when empty. */
+export function formatDateTimeVn(iso: string | null | undefined, fallback = '—'): string {
+  if (!iso) return fallback;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString('vi-VN');
+}
+
+/** Formats an ISO timestamp as compact `DD/MM/YYYY, HH:mm` in `vi-VN`. */
+export function formatShortDateTimeVn(iso: string | null | undefined, fallback = '—'): string {
+  if (!iso) return fallback;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString('vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export interface DailyLeaveStats {
   totalApprovedRequests: number;
   fullDayEmployees: number;

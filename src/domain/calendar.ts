@@ -35,6 +35,15 @@ export function yearOf(date: string): number {
   return toUtc(date).getUTCFullYear();
 }
 
+/** Adds (or subtracts) calendar days to a `YYYY-MM-DD` ISO date string in UTC. */
+export function addDaysIso(isoDate: string, deltaDays: number): string {
+  const dt = new Date(toUtc(isoDate).getTime() + deltaDays * DAY_MS);
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
 /**
  * ISO-8601 week key (`YYYY-Www`). Weeks run Monday → Sunday, which matches the
  * confirmed rule "tuần từ Thứ Hai đến Chủ Nhật". The week-year may differ from

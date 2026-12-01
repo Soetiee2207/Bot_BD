@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ChevronDown, KeyRound, LogOut, Menu, PanelLeft } from 'lucide-react';
 import { ChangePasswordDialog } from '@/components/auth/change-password-dialog';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -22,9 +23,14 @@ export interface HeaderProps {
 const PAGE_TITLES: Record<string, string> = {
   '/': 'Tổng quan',
   '/employees': 'Nhân viên',
-  '/leave-requests': 'Nghỉ phép',
+  '/leave-requests': 'Duyệt xin nghỉ',
   '/today-leaves': 'Tình hình nghỉ',
+  '/work-schedules': 'Lịch làm việc',
+  '/work-reports': 'Báo cáo & Kế hoạch công việc',
+  '/overtime': 'Tăng ca & Giờ nghỉ bù',
   '/reports': 'Báo cáo',
+  '/zalo-bots': 'Quản lý Bot Zalo',
+  '/admin-users': 'Quản lý Tài khoản',
 };
 
 function getInitials(name: string): string {
@@ -89,6 +95,13 @@ export function Header({ onToggleDesktopSidebar, onOpenMobileSidebar }: HeaderPr
         <h1 className="text-base font-semibold tracking-tight text-foreground">
           {pageTitle}
         </h1>
+        {user && (
+          <Badge variant={user.role === 'SUPER_ADMIN' ? 'default' : 'secondary'} className="hidden sm:inline-flex">
+            {user.role === 'SUPER_ADMIN'
+              ? 'Admin chính'
+              : `Trưởng phòng${user.department ? ` • ${user.department}` : ''}`}
+          </Badge>
+        )}
       </div>
 
       <DropdownMenu>

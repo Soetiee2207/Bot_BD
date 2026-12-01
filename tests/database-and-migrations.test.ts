@@ -80,19 +80,28 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
     );
   });
 
-  it('enforces single-admin trigger and append-only triggers on leave_transactions and audit_logs', async () => {
+  it('enforces admin role-department constraints and append-only triggers on leave_transactions and audit_logs', async () => {
     ctx = await createTestContext();
     const { db } = ctx.container;
 
-    // Cannot insert a second admin account
+    // Migration 008 allows DEPARTMENT_MANAGER with a department, and blocks one without a department
     expect(() =>
       db
         .prepare(
-          `INSERT INTO admin_users (id, username, password_hash, full_name, last_login_at, created_at, updated_at)
-           VALUES ('a2', 'second_admin', '$argon2id$v=19$m=19456,t=2,p=1$abc$def', 'Second Admin', NULL, '2026-01-01', '2026-01-01')`,
+          `INSERT INTO admin_users (id, username, password_hash, full_name, role, department, is_active, last_login_at, created_at, updated_at)
+           VALUES ('a_bad', 'bad_mgr', '$argon2id$v=19$m=19456,t=2,p=1$abc$def', 'Bad Manager', 'DEPARTMENT_MANAGER', NULL, 1, NULL, '2026-01-01', '2026-01-01')`,
         )
         .run(),
-    ).toThrow(/ONLY_ONE_ADMIN_ALLOWED/);
+    ).toThrow(/DEPARTMENT_REQUIRED_FOR_MANAGER/);
+
+    expect(() =>
+      db
+        .prepare(
+          `INSERT INTO admin_users (id, username, password_hash, full_name, role, department, is_active, last_login_at, created_at, updated_at)
+           VALUES ('a2', 'it_manager', '$argon2id$v=19$m=19456,t=2,p=1$abc$def', 'IT Manager', 'DEPARTMENT_MANAGER', 'IT', 1, NULL, '2026-01-01', '2026-01-01')`,
+        )
+        .run(),
+    ).not.toThrow();
 
     // Audit logs cannot be updated or deleted
     const logs = ctx.container.services.audit.list({ limit: 1 });

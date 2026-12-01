@@ -1,5 +1,11 @@
 import { inImmediateTransaction, type Db } from '../database/connection.js';
 import { todayIn, yearOf } from '../domain/calendar.js';
+import {
+  normAscii,
+  resolveEmployeeName,
+  type EmployeeResolveResult,
+  type ResolveEmployeeOptions,
+} from '../domain/employee-name-resolver.js';
 import type { Employee } from '../domain/entities.js';
 import {
   DEFAULT_ANNUAL_LIMIT_DAYS,
@@ -8,7 +14,7 @@ import {
 } from '../domain/leave.js';
 import type { EmployeeRepository } from '../repositories/employee.repository.js';
 import type { Clock } from '../shared/clock.js';
-import { BusinessRuleError, ConflictError, NotFoundError } from '../shared/errors.js';
+import { BusinessRuleError, ConflictError, ForbiddenError, NotFoundError } from '../shared/errors.js';
 import { newId } from '../shared/ids.js';
 import { employeeCodeSchema, parseOrThrow, zaloUserIdSchema } from '../validators/common.js';
 import {
@@ -46,11 +52,16 @@ export class EmployeeService {
 
       const now = this.clock.now().toISOString();
       const department = input.department && input.department.length > 0 ? input.department : null;
+      const position = input.position && input.position.length > 0 ? input.position : null;
+      const teamName = input.teamName && input.teamName.length > 0 ? input.teamName : null;
       const employee: Employee = {
         id: newId(),
         employeeCode: input.employeeCode,
         fullName: input.fullName,
         department,
+        position,
+        teamName,
+        canRegisterZalo: input.canRegisterZalo ?? false,
         phone: input.phone ?? null,
         zaloUserId: input.zaloUserId ?? null,
         isActive: input.isActive ?? true,
@@ -58,10 +69,21 @@ export class EmployeeService {
         updatedAt: now,
       };
       this.employees.insert(employee);
+      if (employee.zaloUserId) {
+        const defaultBotId = this.employees.findDefaultBotId();
+        this.employees.upsertZaloBotLink({
+          id: newId(),
+          employeeId: employee.id,
+          botId: defaultBotId,
+          zaloUserId: employee.zaloUserId,
+          now,
+        });
+      }
       this.audit.record(ctx, AUDIT_ACTIONS.EMPLOYEE_CREATED, { type: 'employee', id: employee.id }, {
         employeeCode: employee.employeeCode,
         fullName: employee.fullName,
         department: employee.department,
+        position: employee.position,
       });
       if (input.leaveBalance) {
         this.balances.createYear(employee.id, input.leaveBalance, ctx);
@@ -97,23 +119,55 @@ export class EmployeeService {
           : input.department && input.department.length > 0
             ? input.department
             : null;
+      const nextPosition =
+        input.position === undefined
+          ? current.position
+          : input.position && input.position.length > 0
+            ? input.position
+            : null;
+      const nextTeamName =
+        input.teamName === undefined
+          ? current.teamName
+          : input.teamName && input.teamName.length > 0
+            ? input.teamName
+            : null;
 
       const updated: Employee = {
         ...current,
         employeeCode: input.employeeCode ?? current.employeeCode,
         fullName: input.fullName ?? current.fullName,
         department: nextDepartment,
+        position: nextPosition,
+        teamName: nextTeamName,
+        canRegisterZalo: input.canRegisterZalo ?? current.canRegisterZalo,
         phone: input.phone === undefined ? current.phone : input.phone,
         zaloUserId: input.zaloUserId === undefined ? current.zaloUserId : input.zaloUserId,
         isActive: input.isActive ?? current.isActive,
         updatedAt: this.clock.now().toISOString(),
       };
       this.employees.update(updated);
+      if (input.zaloUserId !== undefined) {
+        if (updated.zaloUserId) {
+          const defaultBotId = this.employees.findDefaultBotId();
+          this.employees.upsertZaloBotLink({
+            id: newId(),
+            employeeId: updated.id,
+            botId: defaultBotId,
+            zaloUserId: updated.zaloUserId,
+            now: updated.updatedAt,
+          });
+        } else {
+          this.employees.deleteZaloLinksByEmployee(updated.id);
+        }
+      }
       const changes: Record<string, { from: unknown; to: unknown }> = {};
       for (const key of [
         'employeeCode',
         'fullName',
         'department',
+        'position',
+        'teamName',
+        'canRegisterZalo',
         'phone',
         'zaloUserId',
         'isActive',
@@ -131,18 +185,87 @@ export class EmployeeService {
     return e;
   }
 
+  delete(id: string, ctx: ActorContext): Employee {
+    return inImmediateTransaction(this.db, () => {
+      const current = this.employees.findById(id);
+      if (!current) throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
+      const now = this.clock.now().toISOString();
+      const deletedCode = `${current.employeeCode}__del_${id.slice(0, 8)}`;
+      this.employees.softDelete(id, deletedCode, now);
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.EMPLOYEE_DELETED,
+        { type: 'employee', id },
+        { employeeCode: current.employeeCode, fullName: current.fullName },
+      );
+      return current;
+    });
+  }
+
   findByCode(code: string): Employee | null {
     return this.employees.findByCode(code);
   }
 
-  findByZaloUserId(zaloUserId: string): Employee | null {
-    return this.employees.findByZaloUserId(zaloUserId);
+  findByZaloUserId(zaloUserId: string, botId?: string | null): Employee | null {
+    return this.employees.findByZaloUserId(zaloUserId, botId);
+  }
+
+  getZaloUserIdForBot(employeeId: string, botId?: string | null): string | null {
+    return this.employees.getZaloUserIdForBot(employeeId, botId);
+  }
+
+  listZaloLinksByEmployee(employeeId: string) {
+    return this.employees.listZaloLinksByEmployee(employeeId);
+  }
+
+  listAll(activeOnly = true): Employee[] {
+    return this.employees.listAll(activeOnly);
+  }
+
+  /**
+   * Resolves an employee reference (employeeCode or Vietnamese full/short/fuzzy name).
+   * Searches active employees first; falls back to inactive employees only for clean matches
+   * so inactive staff never collide with active names.
+   */
+  resolveEmployeeByRef(ref: string, opts: ResolveEmployeeOptions = {}): EmployeeResolveResult {
+    const allEmployees = this.employees.listAll(false);
+    if (opts.activeOnly === false) {
+      return resolveEmployeeName(ref, allEmployees, opts);
+    }
+
+    const activeResult = resolveEmployeeName(ref, allEmployees, { ...opts, activeOnly: true });
+    if (activeResult.status === 'MATCHED' || activeResult.status === 'AMBIGUOUS') {
+      return activeResult;
+    }
+
+    const inactivePool = allEmployees.filter((e) => !e.isActive);
+    if (inactivePool.length > 0) {
+      const inactiveResult = resolveEmployeeName(ref, inactivePool, {
+        ...opts,
+        activeOnly: false,
+      });
+      if (
+        inactiveResult.status === 'MATCHED' &&
+        (inactiveResult.matchType === 'CODE' ||
+          inactiveResult.matchType === 'EXACT_ACCENT' ||
+          inactiveResult.matchType === 'EXACT_ASCII' ||
+          inactiveResult.matchType === 'SUBSET')
+      ) {
+        return inactiveResult;
+      }
+    }
+
+    return activeResult;
   }
 
   search(rawQuery: unknown): { items: Employee[]; total: number; page: number; limit: number } {
     const q = parseOrThrow(employeeListQuerySchema, rawQuery);
     const { items, total } = this.employees.search({
       search: q.search || undefined,
+      department: q.department || undefined,
+      position: q.position || undefined,
+      teamName: q.teamName || undefined,
+      canRegisterZalo: q.canRegisterZalo,
       isActive: q.isActive,
       limit: q.limit,
       offset: (q.page - 1) * q.limit,
@@ -162,45 +285,89 @@ export class EmployeeService {
   }
 
   /**
-   * Self-registers a Zalo user ID against an active employee record after
-   * verifying both employeeCode and fullName match.
+   * Self-registers a Zalo user ID against an active employee record (scoped per Bot).
+   * Supports both `dk [Mã NV] [Họ và Tên]` (explicit code + name) and `dk [Họ và Tên]` (name-only via resolver).
    */
   registerZaloUser(
-    params: { employeeCode: unknown; fullName: string; zaloUserId: unknown },
+    params: {
+      employeeCode?: unknown;
+      fullName: string;
+      zaloUserId: unknown;
+      botId?: string | null;
+      isDefaultBot?: boolean;
+    },
     ctx: ActorContext,
   ): ZaloRegistrationResult {
-    const code = parseOrThrow(employeeCodeSchema, params.employeeCode);
     const zaloUserId = parseOrThrow(zaloUserIdSchema, params.zaloUserId);
+    const rawCode = typeof params.employeeCode === 'string' ? params.employeeCode.trim() : '';
+    const botId = params.botId ?? null;
+    const isDefaultBot = params.isDefaultBot ?? (botId === null);
 
     return inImmediateTransaction(this.db, () => {
-      const employee = this.employees.findByCode(code);
-      if (!employee) {
-        throw new NotFoundError(`Không tìm thấy nhân viên có mã ${code}.`, 'EMPLOYEE_NOT_FOUND');
+      let employee: Employee;
+
+      if (rawCode.length > 0) {
+        const code = parseOrThrow(employeeCodeSchema, rawCode);
+        const found = this.employees.findByCode(code);
+        if (!found) {
+          throw new NotFoundError(`Không tìm thấy nhân viên có mã ${code}.`, 'EMPLOYEE_NOT_FOUND');
+        }
+        const exactNameMatch = normalizePersonName(params.fullName) === normalizePersonName(found.fullName);
+        const asciiNameMatch = normAscii(params.fullName) === normAscii(found.fullName);
+        if (!exactNameMatch && !asciiNameMatch) {
+          throw new BusinessRuleError(
+            `Họ và tên "${params.fullName.trim()}" không khớp với hồ sơ nhân viên ${found.employeeCode}.`,
+            'EMPLOYEE_NAME_MISMATCH',
+          );
+        }
+        employee = found;
+      } else {
+        const resolved = this.resolveEmployeeByRef(params.fullName);
+        if (resolved.status === 'AMBIGUOUS') {
+          throw new ConflictError(resolved.message, 'EMPLOYEE_NAME_AMBIGUOUS');
+        }
+        if (resolved.status === 'NOT_FOUND') {
+          throw new NotFoundError(resolved.message, 'EMPLOYEE_NOT_FOUND');
+        }
+        employee = resolved.employee;
       }
+
       if (!employee.isActive) {
         throw new BusinessRuleError(
           `Nhân viên ${employee.employeeCode} đang ở trạng thái không hoạt động.`,
           'EMPLOYEE_INACTIVE',
         );
       }
-      if (normalizePersonName(params.fullName) !== normalizePersonName(employee.fullName)) {
-        throw new BusinessRuleError(
-          `Họ và tên "${params.fullName.trim()}" không khớp với hồ sơ nhân viên ${employee.employeeCode}.`,
-          'EMPLOYEE_NAME_MISMATCH',
+      if (!employee.canRegisterZalo) {
+        throw new ForbiddenError(
+          `Nhân viên ${employee.employeeCode} chưa được cấp quyền định danh Tổ trưởng. Vui lòng liên hệ quản lý Bảo Dưỡng.`,
+          'ZALO_REGISTER_NOT_ALLOWED',
         );
       }
 
-      if (employee.zaloUserId === zaloUserId) {
+      const existingBotLink = this.employees.findZaloLinkByEmployeeAndBot(
+        employee.id,
+        botId,
+        isDefaultBot,
+      );
+      if (existingBotLink === zaloUserId) {
+        this.employees.upsertZaloBotLink({
+          id: newId(),
+          employeeId: employee.id,
+          botId,
+          zaloUserId,
+          now: this.clock.now().toISOString(),
+        });
         return { employee, alreadyLinked: true };
       }
-      if (employee.zaloUserId && employee.zaloUserId !== zaloUserId) {
+      if (existingBotLink && existingBotLink !== zaloUserId) {
         throw new ConflictError(
-          `Mã nhân viên ${employee.employeeCode} đã được liên kết với một tài khoản Zalo khác. Vui lòng liên hệ HCNS để thay đổi.`,
+          `Mã nhân viên ${employee.employeeCode} đã được liên kết với một tài khoản Zalo khác trên bot này. Vui lòng liên hệ quản lý Bảo Dưỡng để thay đổi.`,
           'EMPLOYEE_ZALO_ALREADY_LINKED',
         );
       }
 
-      const existingOwner = this.employees.findByZaloUserId(zaloUserId);
+      const existingOwner = this.employees.findOwnerByBotZaloUserId(zaloUserId, botId, isDefaultBot);
       if (existingOwner && existingOwner.id !== employee.id) {
         throw new ConflictError(
           `Tài khoản Zalo này đã được liên kết với nhân viên ${existingOwner.employeeCode} (${existingOwner.fullName}).`,
@@ -208,22 +375,36 @@ export class EmployeeService {
         );
       }
 
-      const updated: Employee = {
-        ...employee,
+      const now = this.clock.now().toISOString();
+      this.employees.upsertZaloBotLink({
+        id: newId(),
+        employeeId: employee.id,
+        botId,
         zaloUserId,
-        updatedAt: this.clock.now().toISOString(),
-      };
-      this.employees.update(updated);
+        now,
+      });
+
+      let returnedEmployee = employee;
+      if (!employee.zaloUserId || isDefaultBot) {
+        const updated: Employee = {
+          ...employee,
+          zaloUserId,
+          updatedAt: now,
+        };
+        this.employees.update(updated);
+        returnedEmployee = updated;
+      }
+
       this.audit.record(
         ctx,
         AUDIT_ACTIONS.EMPLOYEE_UPDATED,
         { type: 'employee', id: employee.id },
         {
-          changes: { zaloUserId: { from: null, to: zaloUserId } },
+          changes: { zaloUserId: { from: existingBotLink, to: zaloUserId }, botId },
           via: 'ZALO_SELF_REGISTER',
         },
       );
-      return { employee: updated, alreadyLinked: false };
+      return { employee: returnedEmployee, alreadyLinked: false };
     });
   }
 

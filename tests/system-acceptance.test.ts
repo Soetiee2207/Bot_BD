@@ -140,7 +140,7 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
     });
     expect(grpRes.statusCode).toBe(201);
 
-    // Scenario D: HCNS creates employee on Dashboard, then links Zalo User ID
+    // Scenario D: Manager creates team-leader employee on Dashboard, then links Zalo User ID
     const empRes = await app.inject({
       method: 'POST',
       url: '/api/employees',
@@ -148,7 +148,8 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
       payload: {
         employeeCode: 'NV701',
         fullName: 'Đỗ Kiểm Thử',
-        department: 'HCNS',
+        department: 'BD',
+        canRegisterZalo: true,
         leaveBalance: { year: 2026, annualLimitDays: 12, monthlyLimitDays: 1, openingBalanceDays: 10 },
       },
     });
@@ -161,6 +162,18 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
       headers: adminHeaders,
       payload: { zaloUserId: 'zalo-u-701' },
     });
+
+    // Credit 8h overtime comp balance for NV701 so xnb can be used
+    ctx!.container.services.overtime.recordBatch(
+      {
+        employeeCodes: ['NV701'],
+        workDate: '2026-11-15',
+        hours: 8,
+        workDescription: 'Bù trực cuối tuần',
+        source: 'ADMIN',
+      },
+      ctx!.adminActor,
+    );
 
     const sendZaloWebhook = async (msgId: string, text: string) => {
       const res = await app!.inject({
@@ -181,22 +194,28 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
       await ctx!.container.integrations.zaloWorker.trigger();
     };
 
-    // Scenario A: Weekly leave (xnt) 1 full day -> auto-APPROVED + 2nd in same week auto-REJECTED
+    // Scenario A: Weekly leave (xnt) from Zalo stays PENDING until manager approves -> then 2nd in same week auto-REJECTED
     await sendZaloWebhook('msg-w-1', 'xnt NV701 20/11');
+    expect(mocks.sentZaloMessages[0]?.text).toContain('Đang chờ xử lý');
+    const firstWeekly = ctx!.container.services.leaveRequests
+      .list({ employeeId: empId, leaveType: 'WEEKLY', page: 1, limit: 10 })
+      .items[0]!;
+    expect(firstWeekly.status).toBe('PENDING');
+    await app.inject({ method: 'POST', url: `/api/leave-requests/${firstWeekly.id}/approve`, headers: adminHeaders, payload: {} });
+
     await sendZaloWebhook('msg-w-2', 'xnt NV701 21/11');
-    expect(mocks.sentZaloMessages[0]?.text).toContain('Được chấp thuận');
-    expect(mocks.sentZaloMessages[1]?.text).toContain('Bị từ chối');
+    expect(mocks.sentZaloMessages.at(-1)?.text).toContain('Bị từ chối');
 
     // Scenario B: Annual leave (xnp) 0.5 day, 1 day, multi-day 2 days + 1 rejected
     await sendZaloWebhook('msg-a-half', 'xnp NV701 23/11 0,5 sáng Lý do: Khám răng');
     await sendZaloWebhook('msg-a-multi', 'xnp NV701 24/11-25/11 cả ngày Lý do: Việc gia đình');
     await sendZaloWebhook('msg-a-rej', 'xnp NV701 27/11 cả ngày Lý do: Du lịch');
 
-    // Scenario C: Unpaid (xnol) and Compensatory (xnb)
+    // Scenario C: Unpaid (xnol) and Compensatory (xnb 4h)
     await sendZaloWebhook('msg-u-1', 'xnol NV701 28/11 0,5 sáng Lý do: Việc riêng');
-    await sendZaloWebhook('msg-c-1', 'xnb NV701 29/11 0.5 chiều Lý do: Bù trực');
+    await sendZaloWebhook('msg-c-1', 'xnb NV701 4 29/11 Lý do: Bù trực');
 
-    // Verify all 5 are PENDING before HCNS approval and annual balance is still 10
+    // Verify all 5 are PENDING before manager approval and annual balance is still 10
     const empBefore = await app.inject({ method: 'GET', url: `/api/employees/${empId}`, headers: adminHeaders });
     expect(empBefore.json().data.balances[0].remainingAnnualDays).toBe(10);
 
@@ -226,17 +245,21 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
     await app.inject({ method: 'POST', url: `/api/leave-requests/${unpaidReq.id}/approve`, headers: adminHeaders, payload: {} });
     await app.inject({ method: 'POST', url: `/api/leave-requests/${compReq.id}/approve`, headers: adminHeaders, payload: {} });
 
-    // Verify Zalo decision notifications were sent back to group
-    const decisionReplies = mocks.sentZaloMessages.filter((m) => m.text.includes('[KẾT QUẢ DUYỆT ĐƠN]'));
-    expect(decisionReplies.length).toBe(5);
+    // Verify Zalo decision notifications were sent back to both group (6) and direct 1-1 chat (6)
+    const decisionReplies = mocks.sentZaloMessages.filter(
+      (m) => m.text.includes('[ĐÃ DUYỆT]') || m.text.includes('[TỪ CHỐI]'),
+    );
+    expect(decisionReplies.filter((m) => m.chatId !== 'zalo-u-701').length).toBe(6);
+    expect(decisionReplies.filter((m) => m.chatId === 'zalo-u-701').length).toBe(6);
+    expect(decisionReplies.length).toBe(12);
     expect(decisionReplies.some((m) => m.text.includes('Không đủ nhân sự'))).toBe(true);
 
-    // Verify annual balance deducted ONLY for approved ANNUAL (10 - 0.5 - 2 = 7.5)
+    // Verify annual balance deducted ONLY for approved ANNUAL (10 - 0.5 - 2 = 7.5) and comp hours deducted 4h (8 - 4 = 4h)
     const empAfter = await app.inject({ method: 'GET', url: `/api/employees/${empId}`, headers: adminHeaders });
     expect(empAfter.json().data.balances[0].remainingAnnualDays).toBe(7.5);
     expect(empAfter.json().data.balances[0].usedWeeklySessions).toBe(2);
     expect(empAfter.json().data.balances[0].usedUnpaidDays).toBe(0.5);
-    expect(empAfter.json().data.balances[0].usedCompensatoryDays).toBe(0.5);
+    expect(empAfter.json().data.compHoursAvailable).toBe(4);
 
     // Daily Staff Overview query for multi-day 2026-11-25 returns multiReq APPROVED
     const daily25 = await app.inject({
@@ -268,7 +291,7 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
     const beforeInactiveCount = mocks.sentZaloMessages.length;
     await sendZaloWebhook('msg-inactive', '/xnol NV701 30/11 sáng Lý do: Test');
     expect(mocks.sentZaloMessages.length).toBe(beforeInactiveCount + 1);
-    expect(mocks.sentZaloMessages[mocks.sentZaloMessages.length - 1]?.text).toContain('không hoạt động');
+    expect(mocks.sentZaloMessages[mocks.sentZaloMessages.length - 1]?.text).toContain('đang ngừng hoạt động');
   });
 
   it('verifies non-atomic batchClear + batchUpdate failure behavior and recovery in Google Sheets Sync', async () => {

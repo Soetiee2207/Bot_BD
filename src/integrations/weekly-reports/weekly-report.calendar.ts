@@ -1,4 +1,5 @@
-import { isoWeekKey } from '../../domain/calendar.js';
+import { addDaysIso, isoWeekKey } from '../../domain/calendar.js';
+export { addDaysIso };
 import type { LeaveSession } from '../../domain/leave.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -60,15 +61,6 @@ export function getZonedDateTimeParts(timezone: string, now: Date = new Date()):
     weekdayIso,
     isoDate,
   };
-}
-
-export function addDaysIso(isoDate: string, deltaDays: number): string {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  const dt = new Date(Date.UTC(y ?? 0, (m ?? 1) - 1, d ?? 1) + deltaDays * DAY_MS);
-  const yy = dt.getUTCFullYear();
-  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(dt.getUTCDate()).padStart(2, '0');
-  return `${yy}-${mm}-${dd}`;
 }
 
 export function getIsoWeekRange(isoDate: string): IsoWeekRange {

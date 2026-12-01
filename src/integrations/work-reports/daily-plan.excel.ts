@@ -1,0 +1,825 @@
+import fs from 'node:fs';
+import ExcelJS from 'exceljs';
+import {
+  WORK_REPORT_TEAM_LABELS,
+  type DailyWorkPlanItem,
+  type Employee,
+  type LeaveRequest,
+  type WorkReportTeamKey,
+} from '../../domain/entities.js';
+import { LEAVE_SESSION_LABELS, LEAVE_TYPE_LABELS, formatCompHoursNumber } from '../../domain/leave.js';
+import { normalizeSearchKey as normalizeName } from '../../shared/text.js';
+
+export interface ApprovedLeaveForPlan {
+  request: LeaveRequest;
+  employeeCode: string;
+  fullName: string;
+  teamName: string | null;
+}
+
+export interface DailyPlanTemplateRowDef {
+  employeeId: string | null;
+  employeeCode: string | null;
+  employeeDisplayName: string;
+}
+
+export interface DailyPlanLayoutBlock {
+  teamKey: WorkReportTeamKey;
+  teamDisplayName: string;
+  shiftTime: string;
+  teamBgHex: string;
+  teamTextDark: boolean;
+  timeBgHex: string;
+  task1Header: string;
+  task2Header: string;
+  task3Header: string;
+  noteHeader: string;
+  rows: DailyPlanTemplateRowDef[];
+}
+
+export interface DailyPlanLayout {
+  responsiblePerson: string;
+  weatherText: string;
+  rainText: string;
+  blocks: DailyPlanLayoutBlock[];
+}
+
+export interface BuildDailyPlanExcelParams {
+  templateFilePath: string | null;
+  planDate: string; // YYYY-MM-DD
+  items: DailyWorkPlanItem[];
+  approvedLeaves: ApprovedLeaveForPlan[];
+  employees?: Employee[];
+}
+
+function formatDdMmYyyy(iso: string): string {
+  const [y, m, d] = iso.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function formatLeaveLabelForPlan(leave: ApprovedLeaveForPlan): string {
+  const r = leave.request;
+  const base =
+    r.leaveType === 'COMPENSATORY' && r.compHours
+      ? `Nghỉ bù (NB-${formatCompHoursNumber(r.compHours)})`
+      : LEAVE_TYPE_LABELS[r.leaveType];
+  if (r.session === 'FULL_DAY') return base;
+  return `${base} (${LEAVE_SESSION_LABELS[r.session]})`;
+}
+
+function teamExcelName(teamKey: WorkReportTeamKey): string {
+  if (teamKey === 'TO_MAY') return 'TỔ LÁI MÁY';
+  if (teamKey === 'TO_CANH_QUAN') return 'TỔ CẢNH QUAN';
+  return 'TỔ PHUN TƯỚI';
+}
+
+function classifyEmployeePlanBlock(emp: Employee): 'TỔ LÁI MÁY' | 'TỔ CẢNH QUAN' | 'TỔ PHUN TƯỚI' | 'BẢO VỆ THỰC VẬT' | null {
+  const posNorm = normalizeName(emp.position ?? '');
+  const teamNorm = normalizeName(emp.teamName ?? '');
+  if (posNorm === 'tbp' || posNorm === 'ad') return null;
+  if (posNorm === 'bvtv' || (posNorm.includes('bvtv') && !posNorm.includes('phun'))) {
+    return 'BẢO VỆ THỰC VẬT';
+  }
+  if (teamNorm.includes('canh quan') || posNorm.includes('canh quan')) {
+    return 'TỔ CẢNH QUAN';
+  }
+  if (
+    teamNorm.includes('phun') ||
+    teamNorm.includes('tuoi') ||
+    teamNorm.includes('bvtv') ||
+    posNorm.includes('phun') ||
+    posNorm.includes('tuoi') ||
+    posNorm.includes('bvtv')
+  ) {
+    return 'TỔ PHUN TƯỚI';
+  }
+  if (teamNorm.includes('may') || posNorm.includes('may')) {
+    return 'TỔ LÁI MÁY';
+  }
+  return 'TỔ LÁI MÁY';
+}
+
+function teamKeyFromBlockTitle(title: string): WorkReportTeamKey {
+  const norm = normalizeName(title);
+  if (norm.includes('canh quan')) return 'TO_CANH_QUAN';
+  if (norm.includes('phun') || norm.includes('tuoi') || norm.includes('bao ve thuc vat') || norm.includes('bvtv')) {
+    return 'TO_PHUN_TUOI';
+  }
+  return 'TO_MAY';
+}
+
+function defaultBlockStyle(title: string): {
+  teamBgHex: string;
+  teamTextDark: boolean;
+  timeBgHex: string;
+  shiftTime: string;
+  task1Header: string;
+  task2Header: string;
+  task3Header: string;
+  noteHeader: string;
+} {
+  const norm = normalizeName(title);
+  if (norm.includes('canh quan')) {
+    return {
+      teamBgHex: '#92D050',
+      teamTextDark: true,
+      timeBgHex: '#D5EDC4',
+      shiftTime: '3h00-8h00 và 14h30–17h30',
+      task1Header: 'Công việc 1 (3h00-5h00)',
+      task2Header: 'Công việc 2 (5h00-8h00)',
+      task3Header: 'Công việc 3 (14h30-17h30)',
+      noteHeader: 'Ghi chú',
+    };
+  }
+  if (norm.includes('bao ve thuc vat') || norm === 'bvtv') {
+    return {
+      teamBgHex: '#E2F0D9',
+      teamTextDark: true,
+      timeBgHex: '#F0F7EA',
+      shiftTime: '3h00-7h00 và 14h30–17h30',
+      task1Header: 'Công việc 1 (3h00-5h00)',
+      task2Header: 'Công việc 2 (5h00-7h00)',
+      task3Header: 'Công việc 3 (14h30-17h30)',
+      noteHeader: 'Ghi chú',
+    };
+  }
+  if (norm.includes('phun') || norm.includes('tuoi')) {
+    return {
+      teamBgHex: '#B7E1A1',
+      teamTextDark: true,
+      timeBgHex: '#E2F2D6',
+      shiftTime: '3h00-8h00 và 14h30–17h30',
+      task1Header: 'Công việc 1 (3h00-5h00)',
+      task2Header: 'Công việc 2 (5h00-8h00)',
+      task3Header: 'Công việc 3 (14h30-17h30)',
+      noteHeader: 'Ghi chú',
+    };
+  }
+  return {
+    teamBgHex: '#548235',
+    teamTextDark: false,
+    timeBgHex: '#B7DDA0',
+    shiftTime: '3h00-8h00 và 14h30–17h30',
+    task1Header: 'Công việc 1 (3h00-5h00)',
+    task2Header: 'Công việc 2 (5h00-8h00)',
+    task3Header: 'Công việc 3 (14h30-17h30)',
+    noteHeader: 'Ghi chú',
+  };
+}
+
+function cellTextStr(cell: ExcelJS.Cell): string {
+  const v = cell.value;
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'string') return v.trim();
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v).trim();
+  if (typeof v === 'object') {
+    if ('richText' in v && Array.isArray(v.richText)) {
+      return v.richText.map((p) => p.text).join('').trim();
+    }
+    if ('result' in v && v.result !== undefined && v.result !== null) {
+      return String(v.result).trim();
+    }
+  }
+  return '';
+}
+
+function argbToCssHex(argb: string | undefined): string | null {
+  if (!argb) return null;
+  const clean = argb.trim().replace(/^#/, '');
+  if (clean.length === 8) return `#${clean.slice(2)}`;
+  if (clean.length === 6) return `#${clean}`;
+  return null;
+}
+
+export function buildDefaultPlanLayout(employees: Employee[]): DailyPlanLayout {
+  const active = employees.filter((e) => e.isActive);
+  const buckets = new Map<
+    'TỔ LÁI MÁY' | 'TỔ CẢNH QUAN' | 'TỔ PHUN TƯỚI' | 'BẢO VỆ THỰC VẬT',
+    Employee[]
+  >([
+    ['TỔ LÁI MÁY', []],
+    ['TỔ CẢNH QUAN', []],
+    ['TỔ PHUN TƯỚI', []],
+    ['BẢO VỆ THỰC VẬT', []],
+  ]);
+
+  for (const emp of active) {
+    const bucketName = classifyEmployeePlanBlock(emp);
+    if (!bucketName) continue;
+    buckets.get(bucketName)!.push(emp);
+  }
+
+  const order: Array<'TỔ LÁI MÁY' | 'TỔ CẢNH QUAN' | 'TỔ PHUN TƯỚI' | 'BẢO VỆ THỰC VẬT'> = [
+    'TỔ LÁI MÁY',
+    'TỔ CẢNH QUAN',
+    'TỔ PHUN TƯỚI',
+    'BẢO VỆ THỰC VẬT',
+  ];
+
+  const blocks: DailyPlanLayoutBlock[] = [];
+  for (const title of order) {
+    const list = buckets.get(title) ?? [];
+    if (title === 'BẢO VỆ THỰC VẬT' && list.length === 0) continue;
+    const style = defaultBlockStyle(title);
+    blocks.push({
+      teamKey: teamKeyFromBlockTitle(title),
+      teamDisplayName: title,
+      ...style,
+      rows: list.map((emp) => ({
+        employeeId: emp.id,
+        employeeCode: emp.employeeCode,
+        employeeDisplayName: emp.fullName,
+      })),
+    });
+  }
+
+  return {
+    responsiblePerson: 'BÙI VĂN TIỀN',
+    weatherText: '',
+    rainText: '',
+    blocks,
+  };
+}
+
+export async function extractDailyPlanLayout(
+  templateFilePath: string | null,
+  employees: Employee[],
+): Promise<DailyPlanLayout> {
+  if (!templateFilePath || !fs.existsSync(templateFilePath)) {
+    return buildDefaultPlanLayout(employees);
+  }
+
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.readFile(templateFilePath);
+  const ws = wb.worksheets[0];
+  if (!ws || ws.rowCount < 4) {
+    return buildDefaultPlanLayout(employees);
+  }
+
+  const empByCode = new Map(employees.map((e) => [e.employeeCode.trim().toLowerCase(), e]));
+  const empByName = new Map(employees.map((e) => [normalizeName(e.fullName), e]));
+
+  const matchTemplateRowToEmployee = (
+    displayName: string,
+    teamKey: WorkReportTeamKey,
+  ): Employee | null => {
+    const rawTrim = displayName.trim();
+    const byCode = empByCode.get(rawTrim.toLowerCase());
+    if (byCode) return byCode;
+    const normFull = normalizeName(rawTrim);
+    const exact = empByName.get(normFull);
+    if (exact) return exact;
+
+    // Short template names like "C. Chinh", "A. Công", "C. Thơm (A)", "C. Lý (Bà Lý)", "C. Hương (Green)"
+    let clean = normFull
+      .replace(/^(a|c|anh|chi)\.?\s+/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const parenMatch = clean.match(/\(([^)]+)\)/);
+    const parenHint = parenMatch ? parenMatch[1]!.trim() : '';
+    clean = clean.replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+    if (!clean) return null;
+
+    const teamCandidates = employees.filter((e) => {
+      if (!e.isActive) return false;
+      const b = classifyEmployeePlanBlock(e);
+      if (!b) return false;
+      return teamKeyFromBlockTitle(b) === teamKey;
+    });
+    const searchPool = teamCandidates.length > 0 ? teamCandidates : employees.filter((e) => e.isActive);
+
+    // Handle explicit suffix like "(A)" or "(B)" -> "Trần Thị Thơm A" vs "Trần Thị Thơm B"
+    if (parenHint === 'a' || parenHint === 'b') {
+      const targetEnd = `${clean} ${parenHint}`;
+      const matched = searchPool.find((e) => normalizeName(e.fullName).endsWith(targetEnd));
+      if (matched) return matched;
+    }
+
+    // Disambiguate duplicate Hương in Tổ Máy ("C. Hương (Green)" vs "C. Hương (Bunker)")
+    if (clean === 'huong' && teamKey === 'TO_MAY') {
+      if (parenHint.includes('bunker')) {
+        const maiHuong = searchPool.find((e) => normalizeName(e.fullName).includes('mai huong'));
+        if (maiHuong) return maiHuong;
+      } else if (parenHint.includes('green')) {
+        const buiHuong = searchPool.find((e) => normalizeName(e.fullName) === 'bui thi huong');
+        if (buiHuong) return buiHuong;
+      }
+    }
+
+    const tailMatches = searchPool.filter((e) => {
+      const en = normalizeName(e.fullName);
+      return en === clean || en.endsWith(` ${clean}`) || en.endsWith(` ${clean} a`) || en.endsWith(` ${clean} b`);
+    });
+    if (tailMatches.length === 1) return tailMatches[0]!;
+    if (tailMatches.length > 1) {
+      // Exact trailing token preference without suffix
+      const exactTail = tailMatches.find((e) => normalizeName(e.fullName).endsWith(` ${clean}`));
+      return exactTail ?? tailMatches[0]!;
+    }
+    return null;
+  };
+
+  const responsiblePerson = cellTextStr(ws.getCell(2, 3)) || 'BÙI VĂN TIỀN';
+  const weatherText = cellTextStr(ws.getCell(2, 4));
+  const rainText = cellTextStr(ws.getCell(2, 7));
+
+  const blocks: DailyPlanLayoutBlock[] = [];
+  let currentBlock: DailyPlanLayoutBlock | null = null;
+
+  for (let r = 3; r <= ws.rowCount; r += 1) {
+    const colA = cellTextStr(ws.getCell(r, 1));
+    const colB = cellTextStr(ws.getCell(r, 2));
+    const colC = cellTextStr(ws.getCell(r, 3));
+    const colANorm = normalizeName(colA);
+
+    if (colANorm.startsWith('cac diem')) break;
+    // Skip leftover auto-appended fallback leave rows from a previously exported workbook
+    if (colANorm === 'phong bao duong' || /^\d+\s*-\s*\S+/.test(colC)) {
+      continue;
+    }
+
+    if (colANorm === 'to') {
+      currentBlock = {
+        teamKey: 'TO_MAY',
+        teamDisplayName: 'TỔ LÁI MÁY',
+        shiftTime: '3h00-8h00 và 14h30–17h30',
+        teamBgHex: '#548235',
+        teamTextDark: false,
+        timeBgHex: '#B7DDA0',
+        task1Header: cellTextStr(ws.getCell(r, 4)) || 'Công việc 1 (3h00-5h00)',
+        task2Header: cellTextStr(ws.getCell(r, 6)) || 'Công việc 2 (5h00-8h00)',
+        task3Header: cellTextStr(ws.getCell(r, 8)) || 'Công việc 3 (14h30-17h30)',
+        noteHeader: cellTextStr(ws.getCell(r, 10)) || 'Ghi chú',
+        rows: [],
+      };
+      blocks.push(currentBlock);
+      continue;
+    }
+
+    if (!colC) continue;
+    if (!currentBlock) {
+      const style = defaultBlockStyle(colA || 'TỔ LÁI MÁY');
+      currentBlock = {
+        teamKey: teamKeyFromBlockTitle(colA),
+        teamDisplayName: colA || 'TỔ LÁI MÁY',
+        ...style,
+        rows: [],
+      };
+      blocks.push(currentBlock);
+    }
+
+    // Update block's team display, time & colors from first data row of that block
+    if (currentBlock.rows.length === 0 && colA) {
+      const defaults = defaultBlockStyle(colA);
+      const fill1 = ws.getCell(r, 1).fill;
+      const fill2 = ws.getCell(r, 2).fill;
+      const bg1 = fill1 && fill1.type === 'pattern' ? argbToCssHex(fill1.fgColor?.argb) : null;
+      const bg2 = fill2 && fill2.type === 'pattern' ? argbToCssHex(fill2.fgColor?.argb) : null;
+      currentBlock.teamDisplayName = colA;
+      currentBlock.teamKey = teamKeyFromBlockTitle(colA);
+      currentBlock.shiftTime = colB || defaults.shiftTime;
+      currentBlock.teamBgHex = bg1 ?? defaults.teamBgHex;
+      currentBlock.teamTextDark = defaults.teamTextDark;
+      currentBlock.timeBgHex = bg2 ?? defaults.timeBgHex;
+    }
+
+    const matchedEmp = matchTemplateRowToEmployee(colC, currentBlock.teamKey);
+    currentBlock.rows.push({
+      employeeId: matchedEmp?.id ?? null,
+      employeeCode: matchedEmp?.employeeCode ?? null,
+      employeeDisplayName: colC,
+    });
+  }
+
+  if (blocks.length === 0 || blocks.every((b) => b.rows.length === 0)) {
+    return buildDefaultPlanLayout(employees);
+  }
+
+  return {
+    responsiblePerson,
+    weatherText,
+    rainText,
+    blocks,
+  };
+}
+
+export function applyApprovedLeaveToPlanItem(
+  item: Pick<DailyWorkPlanItem, 'task1' | 'task2' | 'task3' | 'note'>,
+  leave: ApprovedLeaveForPlan,
+): { task1: string | null; task2: string | null; task3: string | null; note: string | null } {
+  const label = formatLeaveLabelForPlan(leave);
+  const session = leave.request.session;
+  if (session === 'FULL_DAY') {
+    return {
+      task1: label,
+      task2: label,
+      task3: label,
+      note: item.note || label,
+    };
+  }
+  if (session === 'MORNING') {
+    return {
+      task1: label,
+      task2: label,
+      task3: item.task3,
+      note: item.note || label,
+    };
+  }
+  return {
+    task1: item.task1,
+    task2: item.task2,
+    task3: label,
+    note: item.note || label,
+  };
+}
+
+function cssHexToArgb(hex: string): string {
+  return `FF${hex.replace(/^#/, '').toUpperCase()}`;
+}
+
+interface TemplateSheetMeta {
+  colWidths: number[];
+  fontName: string;
+  row1Height: number;
+  row2Height: number;
+  dataRowHeight: number;
+}
+
+async function extractTemplateMeta(templateFilePath: string | null): Promise<TemplateSheetMeta> {
+  const defaults: TemplateSheetMeta = {
+    colWidths: [15, 22, 19, 38, 6, 38, 6, 38, 6, 18],
+    fontName: 'Arial',
+    row1Height: 28,
+    row2Height: 36,
+    dataRowHeight: 22,
+  };
+  if (!templateFilePath || !fs.existsSync(templateFilePath)) return defaults;
+
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.readFile(templateFilePath);
+  const ws = wb.worksheets[0];
+  if (!ws) return defaults;
+
+  const colWidths = defaults.colWidths.map((w, i) => ws.getColumn(i + 1).width ?? w);
+  const sampleFont = ws.getCell(4, 3).font?.name ?? ws.getCell(3, 1).font?.name ?? defaults.fontName;
+  return {
+    colWidths,
+    fontName: sampleFont,
+    row1Height: ws.getRow(1).height ?? defaults.row1Height,
+    row2Height: ws.getRow(2).height ?? defaults.row2Height,
+    dataRowHeight: ws.getRow(4).height ?? defaults.dataRowHeight,
+  };
+}
+
+function findLeaveForPlanRow(
+  rowDef: DailyPlanTemplateRowDef | null,
+  savedItem: DailyWorkPlanItem | null,
+  leaveByEmpId: Map<string, ApprovedLeaveForPlan>,
+  leaveByName: Map<string, ApprovedLeaveForPlan>,
+): ApprovedLeaveForPlan | undefined {
+  const empId = savedItem?.employeeId ?? rowDef?.employeeId;
+  if (empId) {
+    const found = leaveByEmpId.get(empId);
+    if (found) return found;
+  }
+  const code = rowDef?.employeeCode;
+  if (code) {
+    for (const lv of leaveByEmpId.values()) {
+      if (lv.employeeCode === code) return lv;
+    }
+  }
+  const targetNorm = normalizeName(savedItem?.employeeDisplayName ?? rowDef?.employeeDisplayName ?? '');
+  if (!targetNorm) return undefined;
+  const direct = leaveByName.get(targetNorm);
+  if (direct) return direct;
+  for (const [normFull, lv] of leaveByName.entries()) {
+    if (normFull === targetNorm || targetNorm.endsWith(normFull) || normFull.includes(targetNorm)) {
+      return lv;
+    }
+  }
+  return undefined;
+}
+
+function buildDailyPlanWorkbookFromLayout(
+  params: BuildDailyPlanExcelParams,
+  layout: DailyPlanLayout,
+  meta: TemplateSheetMeta,
+): ExcelJS.Workbook {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(
+    `KH ${params.planDate.slice(8, 10)}-${params.planDate.slice(5, 7)}-${params.planDate.slice(0, 4)}`.slice(
+      0,
+      31,
+    ),
+  );
+
+  ws.columns = meta.colWidths.map((width) => ({ width }));
+
+  const borderThin: Partial<ExcelJS.Borders> = {
+    top: { style: 'thin', color: { argb: 'FF94A3B8' } },
+    left: { style: 'thin', color: { argb: 'FF94A3B8' } },
+    bottom: { style: 'thin', color: { argb: 'FF94A3B8' } },
+    right: { style: 'thin', color: { argb: 'FF94A3B8' } },
+  };
+
+  // Row 1: Title Banner (#1F4E8C) matching original file
+  ws.mergeCells('A1:J1');
+  ws.getCell('A1').value = `KẾ HOẠCH CÔNG VIỆC NGÀY ${formatDdMmYyyy(params.planDate)}`;
+  ws.getCell('A1').font = { name: meta.fontName, bold: true, size: 14, color: { argb: 'FFFFFFFF' } };
+  ws.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F4E8C' } };
+  ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
+  for (let c = 1; c <= 10; c += 1) ws.getCell(1, c).border = borderThin;
+  ws.getRow(1).height = meta.row1Height;
+
+  // Row 2: Responsible person + weather + rain matching form & original file
+  ws.mergeCells('A2:B2');
+  ws.getCell('A2').value = 'Chịu TN chính:';
+  ws.getCell('A2').font = { name: meta.fontName, bold: true, size: 11 };
+  ws.getCell('C2').value = layout.responsiblePerson;
+  ws.getCell('C2').font = { name: meta.fontName, bold: true, size: 11 };
+  ws.mergeCells('D2:F2');
+  ws.getCell('D2').value = layout.weatherText;
+  ws.getCell('D2').font = { name: meta.fontName, bold: true, size: 10 };
+  ws.mergeCells('G2:J2');
+  ws.getCell('G2').value = layout.rainText;
+  ws.getCell('G2').font = { name: meta.fontName, bold: true, size: 10 };
+  for (let c = 1; c <= 10; c += 1) {
+    ws.getCell(2, c).alignment = { vertical: 'middle', wrapText: true };
+    ws.getCell(2, c).border = borderThin;
+  }
+  ws.getRow(2).height = meta.row2Height;
+
+  const usedPlanIds = new Set<string>();
+  const renderedLeaveEmpIds = new Set<string>();
+  const leaveByEmpId = new Map(params.approvedLeaves.map((l) => [l.request.employeeId, l]));
+  const leaveByName = new Map(params.approvedLeaves.map((l) => [normalizeName(l.fullName), l]));
+
+  // Match block rows cleanly with the exact same algorithm as DailyPlanSpreadsheet on the web form
+  const blockRowsMap = layout.blocks.map((block) => {
+    const matchedRows: Array<{
+      rowDef: DailyPlanTemplateRowDef | null;
+      savedItem: DailyWorkPlanItem | null;
+    }> = block.rows.map((rowDef) => {
+      const targetNorm = normalizeName(rowDef.employeeDisplayName);
+      const matched =
+        params.items.find((item) => {
+          if (usedPlanIds.has(item.id) || item.teamKey !== block.teamKey) return false;
+          if (rowDef.employeeId && item.employeeId === rowDef.employeeId) return true;
+          const itemNorm = normalizeName(item.employeeDisplayName);
+          return Boolean(targetNorm && (itemNorm === targetNorm || itemNorm.includes(targetNorm)));
+        }) ?? null;
+      if (matched) usedPlanIds.add(matched.id);
+      return { rowDef, savedItem: matched };
+    });
+    return { block, rows: matchedRows };
+  });
+
+  // Attach remaining items (e.g. Zalo submissions or inline additions) to their corresponding team block
+  for (const entry of blockRowsMap) {
+    const isBvtv = entry.block.teamDisplayName === 'BẢO VỆ THỰC VẬT';
+    if (
+      isBvtv &&
+      blockRowsMap.some(
+        (b) => b.block.teamKey === entry.block.teamKey && b.block.teamDisplayName !== 'BẢO VỆ THỰC VẬT',
+      )
+    ) {
+      continue;
+    }
+    for (const item of params.items) {
+      if (usedPlanIds.has(item.id) || item.teamKey !== entry.block.teamKey) continue;
+      usedPlanIds.add(item.id);
+      entry.rows.push({ rowDef: null, savedItem: item });
+    }
+  }
+
+  // Pre-attach unmatched team-assigned approved leaves into their corresponding team block
+  const preMatchedLeaveEmpIds = new Set<string>();
+  for (const entry of blockRowsMap) {
+    for (const r of entry.rows) {
+      const lv = findLeaveForPlanRow(r.rowDef, r.savedItem, leaveByEmpId, leaveByName);
+      if (lv) preMatchedLeaveEmpIds.add(lv.request.employeeId);
+    }
+  }
+  for (const lv of params.approvedLeaves) {
+    if (preMatchedLeaveEmpIds.has(lv.request.employeeId)) continue;
+    const lvTeamNorm = normalizeName(lv.teamName ?? '');
+    if (!lvTeamNorm) continue;
+    const lvTeamKey = teamKeyFromBlockTitle(lvTeamNorm);
+    const targetBlockEntry =
+      blockRowsMap.find(
+        (b) =>
+          b.block.teamKey === lvTeamKey &&
+          b.block.teamDisplayName !== 'BẢO VỆ THỰC VẬT',
+      ) ?? blockRowsMap.find((b) => b.block.teamKey === lvTeamKey);
+    if (targetBlockEntry) {
+      preMatchedLeaveEmpIds.add(lv.request.employeeId);
+      targetBlockEntry.rows.push({
+        rowDef: {
+          employeeId: lv.request.employeeId,
+          employeeCode: lv.employeeCode,
+          employeeDisplayName: `${lv.fullName}`,
+        },
+        savedItem: null,
+      });
+    }
+  }
+
+  let rowIdx = 3;
+  for (const { block, rows } of blockRowsMap) {
+    const headers = [
+      'TỔ',
+      'TIME',
+      'Nhân viên',
+      block.task1Header,
+      '%',
+      block.task2Header,
+      '%',
+      block.task3Header,
+      '%',
+      block.noteHeader,
+    ];
+    headers.forEach((h, i) => {
+      const cell = ws.getCell(rowIdx, i + 1);
+      cell.value = h;
+      cell.font = { name: meta.fontName, bold: true, size: 10, color: { argb: 'FF000000' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF9DC3E6' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      cell.border = borderThin;
+    });
+    ws.getRow(rowIdx).height = 24;
+    rowIdx += 1;
+
+    const effectiveRows = rows.length > 0 ? rows : [{ rowDef: null, savedItem: null }];
+    const blockStart = rowIdx;
+
+    for (const { rowDef, savedItem } of effectiveRows) {
+      const leave =
+        rowDef || savedItem
+          ? findLeaveForPlanRow(rowDef, savedItem, leaveByEmpId, leaveByName)
+          : undefined;
+      if (leave) renderedLeaveEmpIds.add(leave.request.employeeId);
+
+      const merged = leave
+        ? applyApprovedLeaveToPlanItem(
+            savedItem ?? { task1: null, task2: null, task3: null, note: null },
+            leave,
+          )
+        : savedItem ?? { task1: '', task2: '', task3: '', note: '' };
+
+      const displayName = savedItem?.employeeDisplayName ?? rowDef?.employeeDisplayName ?? '';
+      const leaveLabel = leave ? formatLeaveLabelForPlan(leave) : null;
+      const isFullLeave = leave?.request.session === 'FULL_DAY';
+      const isMorningLeave = leave?.request.session === 'MORNING';
+      const isAfternoonLeave = leave?.request.session === 'AFTERNOON';
+
+      const vals = [
+        block.teamDisplayName,
+        block.shiftTime,
+        displayName,
+        merged.task1 ?? '',
+        savedItem?.task1Pct ?? '',
+        merged.task2 ?? '',
+        savedItem?.task2Pct ?? '',
+        merged.task3 ?? '',
+        savedItem?.task3Pct ?? '',
+        merged.note ?? leaveLabel ?? '',
+      ];
+      vals.forEach((v, cIdx) => {
+        const cell = ws.getCell(rowIdx, cIdx + 1);
+        cell.value = v;
+        cell.border = borderThin;
+        cell.alignment = {
+          horizontal: cIdx === 4 || cIdx === 6 || cIdx === 8 ? 'center' : 'left',
+          vertical: 'middle',
+          wrapText: true,
+        };
+        const isLeaveRed =
+          (cIdx === 3 && (isFullLeave || isMorningLeave)) ||
+          (cIdx === 5 && (isFullLeave || isMorningLeave)) ||
+          (cIdx === 7 && (isFullLeave || isAfternoonLeave));
+        cell.font = {
+          name: meta.fontName,
+          size: 10,
+          bold: cIdx === 2,
+          color: { argb: isLeaveRed ? 'FFDC2626' : 'FF000000' },
+        };
+        if (leave) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFBEB' } };
+        }
+      });
+
+      const maxTextLen = Math.max(
+        String(merged.task1 ?? '').length,
+        String(merged.task2 ?? '').length,
+        String(merged.task3 ?? '').length,
+      );
+      ws.getRow(rowIdx).height = maxTextLen > 45 ? Math.max(meta.dataRowHeight, 34) : meta.dataRowHeight;
+      rowIdx += 1;
+    }
+
+    const blockEnd = rowIdx - 1;
+    if (blockEnd >= blockStart) {
+      if (blockEnd > blockStart) {
+        ws.mergeCells(blockStart, 1, blockEnd, 1);
+        ws.mergeCells(blockStart, 2, blockEnd, 2);
+      }
+      const c1 = ws.getCell(blockStart, 1);
+      c1.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: cssHexToArgb(block.teamBgHex) },
+      };
+      c1.font = {
+        name: meta.fontName,
+        bold: true,
+        size: 10,
+        color: { argb: block.teamTextDark ? 'FF111827' : 'FFFFFFFF' },
+      };
+      c1.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+
+      const c2 = ws.getCell(blockStart, 2);
+      c2.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: cssHexToArgb(block.timeBgHex) },
+      };
+      c2.font = { name: meta.fontName, size: 10, color: { argb: 'FF000000' } };
+      c2.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    }
+  }
+
+  // Remaining items not attached to any block
+  for (const item of params.items) {
+    if (usedPlanIds.has(item.id)) continue;
+    const leave = findLeaveForPlanRow(null, item, leaveByEmpId, leaveByName);
+    if (leave) renderedLeaveEmpIds.add(leave.request.employeeId);
+    const merged = leave ? applyApprovedLeaveToPlanItem(item, leave) : item;
+    const vals = [
+      teamExcelName(item.teamKey),
+      item.shiftTime ?? '3h00-8h00 và 14h30–17h30',
+      item.employeeDisplayName,
+      merged.task1 ?? '',
+      item.task1Pct ?? '',
+      merged.task2 ?? '',
+      item.task2Pct ?? '',
+      merged.task3 ?? '',
+      item.task3Pct ?? '',
+      merged.note ?? '',
+    ];
+    vals.forEach((v, idx) => {
+      const cell = ws.getCell(rowIdx, idx + 1);
+      cell.value = v;
+      cell.font = { name: meta.fontName, size: 10, bold: idx === 2 };
+      cell.alignment = { vertical: 'middle', wrapText: true };
+      cell.border = borderThin;
+    });
+    ws.getRow(rowIdx).height = meta.dataRowHeight;
+    rowIdx += 1;
+  }
+
+  // Fallback unmatched approved leaves (matches bottom rows shown on web form)
+  for (const leave of params.approvedLeaves) {
+    if (renderedLeaveEmpIds.has(leave.request.employeeId)) continue;
+    const merged = applyApprovedLeaveToPlanItem(
+      { task1: null, task2: null, task3: null, note: null },
+      leave,
+    );
+    const label = formatLeaveLabelForPlan(leave);
+    const vals = [
+      leave.teamName ?? 'Phòng Bảo Dưỡng',
+      'Tự động đồng bộ',
+      `${leave.employeeCode} - ${leave.fullName}`,
+      leave.request.session !== 'AFTERNOON' ? label : '',
+      '',
+      leave.request.session !== 'AFTERNOON' ? label : '',
+      '',
+      leave.request.session !== 'MORNING' ? label : '',
+      '',
+      merged.note ?? label,
+    ];
+    vals.forEach((v, idx) => {
+      const cell = ws.getCell(rowIdx, idx + 1);
+      cell.value = v;
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFBEB' } };
+      cell.font = {
+        name: meta.fontName,
+        size: 10,
+        bold: idx === 2 || idx === 3 || idx === 5 || idx === 7,
+        color: { argb: idx >= 3 && idx <= 9 ? 'FF92400E' : 'FF000000' },
+      };
+      cell.alignment = { vertical: 'middle', wrapText: true };
+      cell.border = borderThin;
+    });
+    ws.getRow(rowIdx).height = meta.dataRowHeight;
+    rowIdx += 1;
+  }
+
+  return wb;
+}
+
+export async function buildDailyPlanExcelCopy(params: BuildDailyPlanExcelParams): Promise<Buffer> {
+  const layout = await extractDailyPlanLayout(params.templateFilePath, params.employees ?? []);
+  const meta = await extractTemplateMeta(params.templateFilePath);
+  const wb = buildDailyPlanWorkbookFromLayout(params, layout, meta);
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}

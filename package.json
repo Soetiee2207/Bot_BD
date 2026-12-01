@@ -19,7 +19,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:migrate": "tsx src/scripts/migrate.ts",
-    "admin:init": "tsx src/scripts/admin-init.ts"
+    "admin:init": "tsx src/scripts/admin-init.ts",
+    "accounts:reset": "tsx src/scripts/reset-admin-accounts.ts",
+    "zalo:set-webhook": "tsx scripts/zalo-set-webhook.ts"
   },
   "repository": {
     "type": "git",

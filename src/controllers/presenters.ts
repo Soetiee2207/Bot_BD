@@ -1,5 +1,6 @@
 import type {
   Employee,
+  EmployeeCompHoursSummary,
   LeaveBalanceSummary,
   LeaveRequest,
   LeaveTransaction,
@@ -7,7 +8,9 @@ import type {
 import {
   LEAVE_SESSION_LABELS,
   LEAVE_STATUS_LABELS,
+  LEAVE_TYPE_EXCEL_CODES,
   LEAVE_TYPE_LABELS,
+  formatLeaveExcelSymbol,
   unitsToDays,
 } from '../domain/leave.js';
 
@@ -47,22 +50,39 @@ export function presentTransaction(t: LeaveTransaction) {
   };
 }
 
+export interface EmployeeZaloLinkInfo {
+  botId: string | null;
+  botCode: string | null;
+  botName: string | null;
+  zaloUserId: string;
+  updatedAt: string;
+}
+
 export function presentEmployee(
   e: Employee,
   balances?: LeaveBalanceSummary[],
   transactions?: LeaveTransaction[],
+  compHours?: EmployeeCompHoursSummary,
+  zaloLinks?: EmployeeZaloLinkInfo[],
 ) {
   return {
     id: e.id,
     employeeCode: e.employeeCode,
     fullName: e.fullName,
+    department: e.department,
+    position: e.position,
+    teamName: e.teamName,
+    canRegisterZalo: e.canRegisterZalo,
     phone: e.phone,
     zaloUserId: e.zaloUserId,
     isActive: e.isActive,
+    compHoursAvailable: compHours?.availableHours ?? 0,
+    compHoursPending: compHours?.pendingHours ?? 0,
     createdAt: e.createdAt,
     updatedAt: e.updatedAt,
     ...(balances !== undefined ? { balances: balances.map(presentBalanceSummary) } : {}),
     ...(transactions !== undefined ? { transactions: transactions.map(presentTransaction) } : {}),
+    ...(zaloLinks !== undefined ? { zaloLinks } : {}),
   };
 }
 
@@ -76,22 +96,28 @@ export function presentLeaveRequest(r: LeaveRequest, employee?: Employee | null)
             id: employee.id,
             employeeCode: employee.employeeCode,
             fullName: employee.fullName,
+            department: employee.department,
+            position: employee.position,
             phone: employee.phone,
           },
         }
       : {}),
     zaloGroupId: r.zaloGroupId,
+    zaloBotId: r.zaloBotId,
     source: r.source,
     sourceMessageId: r.sourceMessageId,
     rawMessage: r.rawMessage,
     leaveType: r.leaveType,
     leaveTypeLabel: LEAVE_TYPE_LABELS[r.leaveType],
+    leaveTypeCode: LEAVE_TYPE_EXCEL_CODES[r.leaveType],
+    excelSymbol: formatLeaveExcelSymbol(r.leaveType, r.session, r.compHours),
     session: r.session,
     sessionLabel: LEAVE_SESSION_LABELS[r.session],
     startDate: r.startDate,
     endDate: r.endDate,
     dayCount: r.dayCount,
     durationUnits: r.durationUnits,
+    compHours: r.compHours ?? null,
     // Weekly leave is tracked in sessions (buổi), not converted to annual leave days.
     ...(r.leaveType === 'WEEKLY'
       ? { durationSessions: r.durationUnits }

@@ -1,4 +1,5 @@
 import { apiClient } from './api.client';
+import { downloadBlob } from '@/lib/file-utils';
 import type { WeeklyReportItem } from '@/types/weekly-report.types';
 
 export const weeklyReportService = {
@@ -11,13 +12,6 @@ export const weeklyReportService = {
     const response = await apiClient.get<Blob>(`/reports/weekly/${id}/download`, {
       responseType: 'blob',
     });
-    const url = URL.createObjectURL(response.data);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', fileName);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadBlob(response.data, fileName);
   },
 };

@@ -7,6 +7,16 @@ import { MIGRATION_004_SQL } from './004_weekly_reports.js';
 import { MIGRATION_005_SQL } from './005_weekly_one_day_per_week.js';
 import { MIGRATION_006_SQL } from './006_department_and_default_balances.js';
 import { MIGRATION_007_SQL } from './007_allow_self_cancel_leave_request.js';
+import { MIGRATION_008_SQL } from './008_multi_bot_and_rbac.js';
+import { MIGRATION_009_SQL } from './009_employee_position.js';
+import { MIGRATION_010_SQL } from './010_leave_types_and_work_schedules.js';
+import { MIGRATION_011_SQL } from './011_department_positions.js';
+import { MIGRATION_012_SQL } from './012_single_department_baoduong.js';
+import { MIGRATION_013_SQL } from './013_team_leader_and_team_name.js';
+import { MIGRATION_014_SQL } from './014_overtime_and_comp_hours.js';
+import { MIGRATION_015_SQL } from './015_work_reports_and_daily_plans.js';
+import { MIGRATION_016_SQL } from './016_soft_delete_support.js';
+import { MIGRATION_017_SQL } from './017_employee_zalo_bot_links.js';
 
 export interface Migration {
   version: number;
@@ -24,6 +34,16 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 5, name: 'weekly_one_day_per_week', sql: MIGRATION_005_SQL, disableForeignKeys: true },
   { version: 6, name: 'department_and_default_balances', sql: MIGRATION_006_SQL },
   { version: 7, name: 'allow_self_cancel_leave_request', sql: MIGRATION_007_SQL },
+  { version: 8, name: 'multi_bot_and_rbac', sql: MIGRATION_008_SQL },
+  { version: 9, name: 'employee_position', sql: MIGRATION_009_SQL },
+  { version: 10, name: 'leave_types_and_work_schedules', sql: MIGRATION_010_SQL, disableForeignKeys: true },
+  { version: 11, name: 'department_positions', sql: MIGRATION_011_SQL },
+  { version: 12, name: 'single_department_baoduong', sql: MIGRATION_012_SQL },
+  { version: 13, name: 'team_leader_and_team_name', sql: MIGRATION_013_SQL },
+  { version: 14, name: 'overtime_and_comp_hours', sql: MIGRATION_014_SQL },
+  { version: 15, name: 'work_reports_and_daily_plans', sql: MIGRATION_015_SQL },
+  { version: 16, name: 'soft_delete_support', sql: MIGRATION_016_SQL },
+  { version: 17, name: 'employee_zalo_bot_links', sql: MIGRATION_017_SQL },
 ];
 
 export interface MigrationResult {

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import fs from 'node:fs';
 
 const rawToken = process.env.ZALO_BOT_TOKEN?.trim();
 
@@ -117,9 +118,7 @@ async function runSend(chatId: string, text: string): Promise<SendMessageRespons
   return res;
 }
 
-import fs from 'fs';
-
-async function runListen(maxMinutes: number = 5): Promise<void> {
+async function runListen(maxMinutes: number = 5, saveEventPath?: string): Promise<void> {
   console.log(`\n--- Listening for events (up to ${maxMinutes} minutes) ---`);
   console.log('Send a message in the Zalo group (@mention bot or reply to bot) or 1-1 chat...');
   const deadline = Date.now() + maxMinutes * 60 * 1000;
@@ -134,12 +133,13 @@ async function runListen(maxMinutes: number = 5): Promise<void> {
         const pretty = redact(JSON.stringify(res, null, 2));
         console.log(pretty);
 
-        // Save raw event to file for inspection
-        try {
-          fs.writeFileSync('docs/tasks/last_zalo_event.json', pretty, 'utf8');
-          console.log('[SAVED] Saved payload to docs/tasks/last_zalo_event.json');
-        } catch (saveErr) {
-          console.error('Could not save event file:', saveErr);
+        if (saveEventPath) {
+          try {
+            fs.writeFileSync(saveEventPath, pretty, 'utf8');
+            console.log(`[SAVED] Saved payload to ${saveEventPath}`);
+          } catch (saveErr) {
+            console.error('Could not save event file:', saveErr);
+          }
         }
 
         // Handle single object or array
@@ -190,7 +190,9 @@ async function main() {
       await runPoll(timeout);
     } else if (cmd === 'listen') {
       const minutes = Number(process.argv[3]) || 3;
-      await runListen(minutes);
+      const saveIdx = process.argv.indexOf('--save-event');
+      const saveEventPath = saveIdx >= 0 ? process.argv[saveIdx + 1]?.trim() : undefined;
+      await runListen(minutes, saveEventPath);
     } else if (cmd === 'send') {
       const chatId = process.argv[3];
       const text = process.argv.slice(4).join(' ') || 'Smoke test message from Bot_HRMB';

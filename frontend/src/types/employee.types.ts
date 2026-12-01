@@ -1,13 +1,27 @@
 import type { LeaveBalanceSummary, LeaveTransaction } from './leave-balance.types';
 
+export interface EmployeeZaloBotLink {
+  botId: string | null;
+  botCode: string | null;
+  botName: string | null;
+  zaloUserId: string;
+  updatedAt: string;
+}
+
 export interface Employee {
   id: string;
   employeeCode: string;
   fullName: string;
   department: string | null;
+  position: string | null;
+  teamName: string | null;
+  canRegisterZalo: boolean;
   phone: string | null;
   zaloUserId: string | null;
+  zaloLinks?: EmployeeZaloBotLink[];
   isActive: boolean;
+  compHoursAvailable?: number;
+  compHoursPending?: number;
   createdAt: string;
   updatedAt: string;
   balances?: LeaveBalanceSummary[];
@@ -16,6 +30,10 @@ export interface Employee {
 
 export interface EmployeeListParams {
   search?: string;
+  department?: string;
+  position?: string;
+  teamName?: string;
+  canRegisterZalo?: 'true' | 'false';
   isActive?: 'true' | 'false';
   page?: number;
   limit?: number;
@@ -36,6 +54,9 @@ export interface CreateEmployeePayload {
   employeeCode: string;
   fullName: string;
   department?: string | null;
+  position?: string | null;
+  teamName?: string | null;
+  canRegisterZalo?: boolean;
   phone?: string | null;
   zaloUserId?: string | null;
   isActive?: boolean;
@@ -45,6 +66,9 @@ export interface UpdateEmployeePayload {
   employeeCode?: string;
   fullName?: string;
   department?: string | null;
+  position?: string | null;
+  teamName?: string | null;
+  canRegisterZalo?: boolean;
   phone?: string | null;
   zaloUserId?: string | null;
   isActive?: boolean;

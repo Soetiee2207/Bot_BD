@@ -1,11 +1,14 @@
 import type { Db } from '../database/connection.js';
-import type { AdminUser, AuditActorType, AuditLog, Session } from '../domain/entities.js';
+import type { AdminRole, AdminUser, AuditActorType, AuditLog, Session } from '../domain/entities.js';
 
 interface AdminRow {
   id: string;
   username: string;
   password_hash: string;
   full_name: string;
+  role: AdminRole;
+  department: string | null;
+  is_active: number;
   last_login_at: string | null;
   created_at: string;
   updated_at: string;
@@ -16,6 +19,9 @@ const mapAdmin = (r: AdminRow): AdminUser => ({
   username: r.username,
   passwordHash: r.password_hash,
   fullName: r.full_name,
+  role: r.role ?? 'SUPER_ADMIN',
+  department: r.department ?? null,
+  isActive: r.is_active === undefined ? true : r.is_active === 1,
   lastLoginAt: r.last_login_at,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -28,13 +34,52 @@ export class AdminUserRepository {
     return (this.db.prepare('SELECT COUNT(*) AS c FROM admin_users').get() as { c: number }).c;
   }
 
+  countActiveSuperAdmins(): number {
+    return (
+      this.db
+        .prepare("SELECT COUNT(*) AS c FROM admin_users WHERE role = 'SUPER_ADMIN' AND is_active = 1")
+        .get() as { c: number }
+    ).c;
+  }
+
   insert(a: AdminUser): void {
     this.db
       .prepare(
-        `INSERT INTO admin_users (id, username, password_hash, full_name, last_login_at, created_at, updated_at)
-         VALUES (@id, @username, @passwordHash, @fullName, @lastLoginAt, @createdAt, @updatedAt)`,
+        `INSERT INTO admin_users (id, username, password_hash, full_name, role, department, is_active, last_login_at, created_at, updated_at)
+         VALUES (@id, @username, @passwordHash, @fullName, @role, @department, @isActive, @lastLoginAt, @createdAt, @updatedAt)`,
       )
-      .run(a);
+      .run({
+        ...a,
+        isActive: a.isActive ? 1 : 0,
+      });
+  }
+
+  update(a: AdminUser): void {
+    this.db
+      .prepare(
+        `UPDATE admin_users
+         SET full_name = @fullName,
+             role = @role,
+             department = @department,
+             is_active = @isActive,
+             updated_at = @updatedAt
+         WHERE id = @id`,
+      )
+      .run({
+        id: a.id,
+        fullName: a.fullName,
+        role: a.role,
+        department: a.department,
+        isActive: a.isActive ? 1 : 0,
+        updatedAt: a.updatedAt,
+      });
+  }
+
+  list(): AdminUser[] {
+    const rows = this.db
+      .prepare('SELECT * FROM admin_users ORDER BY role ASC, created_at ASC')
+      .all() as AdminRow[];
+    return rows.map(mapAdmin);
   }
 
   findByUsername(username: string): AdminUser | null {
@@ -47,6 +92,10 @@ export class AdminUserRepository {
   findById(id: string): AdminUser | null {
     const row = this.db.prepare('SELECT * FROM admin_users WHERE id = ?').get(id) as AdminRow | undefined;
     return row ? mapAdmin(row) : null;
+  }
+
+  deleteById(id: string): void {
+    this.db.prepare('DELETE FROM admin_users WHERE id = ?').run(id);
   }
 
   findFirst(): AdminUser | null {

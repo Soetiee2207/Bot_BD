@@ -6,4 +6,5 @@ export interface NavItem {
   path: string;
   label: string;
   icon: ComponentType<LucideProps>;
+  superAdminOnly?: boolean;
 }

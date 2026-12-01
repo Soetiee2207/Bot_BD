@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
+import { MIGRATIONS } from '../src/database/migrations/index.js';
 import {
   CSRF_HEADER_NAME,
   SESSION_COOKIE_NAME,
@@ -62,7 +63,7 @@ describe('Task 03 – REST API Foundation & Security Integration Tests', () => {
 
     const health = await app.inject({ method: 'GET', url: '/api/health' });
     expect(health.statusCode).toBe(200);
-    expect(health.json()).toMatchObject({ status: 'ok', database: 'connected', schemaVersion: 7 });
+    expect(health.json()).toMatchObject({ status: 'ok', database: 'connected', schemaVersion: MIGRATIONS.length });
 
     const unauth = await app.inject({ method: 'GET', url: '/api/employees' });
     expect(unauth.statusCode).toBe(401);
@@ -233,6 +234,58 @@ describe('Task 03 – REST API Foundation & Security Integration Tests', () => {
       remainingAnnualDays: 10.5,
       usedUnpaidDays: 0,
     });
+
+    // 7. Edit approved ANNUAL leave request via PATCH /api/leave-requests/:id and verify balance adjusted
+    const editLeave = await app.inject({
+      method: 'PATCH',
+      url: `/api/leave-requests/${leaveData.id}`,
+      headers: authHeaders,
+      payload: {
+        session: 'FULL_DAY',
+        startDate: '2026-11-25',
+        endDate: '2026-11-26',
+        reason: 'Sửa thành 2 ngày cả ngày',
+      },
+    });
+    expect(editLeave.statusCode).toBe(200);
+    expect(editLeave.json().data.durationDays).toBe(2);
+
+    const empAfterEdit = await app.inject({
+      method: 'GET',
+      url: `/api/employees/${empId}`,
+      headers: { cookie: cookieHeader },
+    });
+    expect(empAfterEdit.json().data.balances[0].remainingAnnualDays).toBe(10);
+
+    // 8. Delete approved leave request via DELETE /api/leave-requests/:id and verify balance refunded
+    const delLeave = await app.inject({
+      method: 'DELETE',
+      url: `/api/leave-requests/${leaveData.id}`,
+      headers: authHeaders,
+    });
+    expect(delLeave.statusCode).toBe(200);
+
+    const empAfterDelLeave = await app.inject({
+      method: 'GET',
+      url: `/api/employees/${empId}`,
+      headers: { cookie: cookieHeader },
+    });
+    expect(empAfterDelLeave.json().data.balances[0].remainingAnnualDays).toBe(12);
+
+    // 9. Delete employee via DELETE /api/employees/:id and confirm it disappears cleanly
+    const delEmp = await app.inject({
+      method: 'DELETE',
+      url: `/api/employees/${empId}`,
+      headers: authHeaders,
+    });
+    expect(delEmp.statusCode).toBe(200);
+
+    const getDeletedEmp = await app.inject({
+      method: 'GET',
+      url: `/api/employees/${empId}`,
+      headers: { cookie: cookieHeader },
+    });
+    expect(getDeletedEmp.statusCode).toBe(404);
   });
 
   it('supports PATCH approve/reject with empty JSON body and enforces login rate limiting (429)', async () => {
@@ -296,5 +349,86 @@ describe('Task 03 – REST API Foundation & Security Integration Tests', () => {
     expect(rateLimited.statusCode).toBe(429);
     expect(rateLimited.json().error.code).toBe('RATE_LIMITED');
     expect(rateLimited.json().error.message).toMatch(/Thao tác quá nhiều lần/);
+  });
+
+  it('batch-approves pending leave requests and notifies both Zalo group and direct 1-1 employee chat', async () => {
+    const sentMessages: Array<{ chat_id: string; text: string }> = [];
+    ctx = await createTestContext({
+      configOverrides: {
+        zalo: {
+          mode: 'polling',
+          botToken: 'test-token',
+          webhookSecret: null,
+          botName: 'Bot test',
+          pollingTimeoutSeconds: 20,
+          apiTimeoutMs: 5000,
+          inboxMaxAttempts: 5,
+          inboxPollIntervalMs: 1000,
+          autoRegisterGroups: false,
+        },
+      },
+    });
+    vi.spyOn(ctx.container.integrations.zaloClient, 'sendMessage').mockImplementation(async (params) => {
+      sentMessages.push({ chat_id: params.chat_id, text: params.text });
+      return { message_id: `m-${sentMessages.length}`, date: Date.now() };
+    });
+    app = await buildApp(ctx.container);
+    const { authHeaders } = await loginAsAdmin(app, ctx.adminCredentials);
+    const admin = ctx.container.repositories.admins.findByUsername(ctx.adminCredentials.username);
+    const adminActor = { actorType: 'ADMIN' as const, adminId: admin?.id ?? null, ipAddress: null };
+
+    const group = ctx.container.services.zaloGroups.create(
+      { zaloGroupId: 'zgr-batch-01', name: 'Nhóm Batch', isActive: true },
+      adminActor,
+    );
+    ctx.container.services.employees.create(
+      {
+        employeeCode: 'NV_BATCH',
+        fullName: 'Nhân Viên Batch',
+        zaloUserId: 'zuser-batch-01',
+      },
+      adminActor,
+    );
+
+    const r1 = ctx.container.services.leaveRequests.create(
+      {
+        employeeCode: 'NV_BATCH',
+        leaveType: 'UNPAID',
+        session: 'FULL_DAY',
+        startDate: '2026-12-10',
+        reason: 'Việc gia đình 1',
+        source: 'ZALO',
+        zaloGroupId: group.id,
+        sourceMessageId: 'msg-b1',
+      },
+      { actorType: 'BOT', adminId: null, ipAddress: null },
+    ).request;
+    const r2 = ctx.container.services.leaveRequests.create(
+      {
+        employeeCode: 'NV_BATCH',
+        leaveType: 'COMPENSATORY',
+        session: 'MORNING',
+        startDate: '2026-12-11',
+        reason: 'Nghỉ bù 2',
+        source: 'ADMIN',
+      },
+      adminActor,
+    ).request;
+
+    const batchRes = await app.inject({
+      method: 'POST',
+      url: '/api/leave-requests/batch-approve',
+      headers: authHeaders,
+      payload: { ids: [r1.id, r2.id, 'non-existent-id'] },
+    });
+    expect(batchRes.statusCode).toBe(200);
+    const body = batchRes.json().data;
+    expect(body.approvedCount).toBe(2);
+    expect(body.failedCount).toBe(1);
+    expect(body.failed[0].id).toBe('non-existent-id');
+
+    // r1 (ZALO) sends to group AND 1-1 DM; r2 (ADMIN) sends 1-1 DM to linked zaloUserId
+    expect(sentMessages.filter((m) => m.chat_id === 'zgr-batch-01')).toHaveLength(1);
+    expect(sentMessages.filter((m) => m.chat_id === 'zuser-batch-01')).toHaveLength(2);
   });
 });

@@ -1,0 +1,133 @@
+export type WorkReportTeamKey = 'TO_MAY' | 'TO_CANH_QUAN' | 'TO_PHUN_TUOI';
+export type WorkReportTemplateKind = 'DAILY_REPORT' | 'DAILY_PLAN';
+export type WorkReportEntryType = 'DONE' | 'NEXT_PLAN';
+
+export const WORK_REPORT_TEAM_LABELS: Record<WorkReportTeamKey, string> = {
+  TO_MAY: 'Tổ Máy',
+  TO_CANH_QUAN: 'Tổ Cảnh quan',
+  TO_PHUN_TUOI: 'Tổ Phun tưới & BVTV',
+};
+
+export interface WorkReportTemplate {
+  id: string;
+  templateKind: WorkReportTemplateKind;
+  name: string;
+  originalFileName: string;
+  filePath: string;
+  isActive: boolean;
+  uploadedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DailyWorkReport {
+  id: string;
+  reportDate: string;
+  reportTemplateId: string | null;
+  reportCopyPath: string | null;
+  planTemplateId: string | null;
+  planCopyPath: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DailyWorkReportEntry {
+  id: string;
+  reportId: string;
+  teamKey: WorkReportTeamKey;
+  entryType: WorkReportEntryType;
+  sortOrder: number;
+  content: string;
+  adjustmentNote: string | null;
+  completionPct: string | null;
+  submittedByEmployeeId: string | null;
+  sourceMessageId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DailyWorkPlanItem {
+  id: string;
+  reportId: string;
+  planDate: string;
+  teamKey: WorkReportTeamKey;
+  employeeId: string | null;
+  employeeDisplayName: string;
+  shiftTime: string | null;
+  task1: string | null;
+  task1Pct: string | null;
+  task2: string | null;
+  task2Pct: string | null;
+  task3: string | null;
+  task3Pct: string | null;
+  note: string | null;
+  submittedByEmployeeId: string | null;
+  sourceMessageId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamHeadcountSummary {
+  teamKey: WorkReportTeamKey;
+  teamLabel: string;
+  totalEmployees: number;
+  morningPresent: number;
+  afternoonPresent: number;
+  leaveNamesText: string;
+}
+
+export interface DailyWorkApprovedLeave {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  teamName: string | null;
+  leaveType: string;
+  session: string;
+  compHours: number | null;
+}
+
+export interface DailyPlanTemplateRowDef {
+  employeeId: string | null;
+  employeeCode: string | null;
+  employeeDisplayName: string;
+}
+
+export interface DailyPlanLayoutBlock {
+  teamKey: WorkReportTeamKey;
+  teamDisplayName: string;
+  shiftTime: string;
+  teamBgHex: string;
+  teamTextDark: boolean;
+  timeBgHex: string;
+  task1Header: string;
+  task2Header: string;
+  task3Header: string;
+  noteHeader: string;
+  rows: DailyPlanTemplateRowDef[];
+}
+
+export interface DailyPlanLayout {
+  responsiblePerson: string;
+  weatherText: string;
+  rainText: string;
+  blocks: DailyPlanLayoutBlock[];
+}
+
+export interface DailyWorkViewResponse {
+  date: string;
+  nextDate: string;
+  report: DailyWorkReport | null;
+  entries: DailyWorkReportEntry[];
+  planItems: DailyWorkPlanItem[];
+  headcounts: TeamHeadcountSummary[];
+  nextDateHeadcounts?: TeamHeadcountSummary[];
+  approvedLeaves: DailyWorkApprovedLeave[];
+  nextDayPlan?: {
+    date: string;
+    report: DailyWorkReport | null;
+    planItems: DailyWorkPlanItem[];
+    approvedLeaves: DailyWorkApprovedLeave[];
+    layout?: DailyPlanLayout;
+  };
+  templates: WorkReportTemplate[];
+}

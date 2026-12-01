@@ -1,0 +1,531 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Clock, Pencil, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { EmptyState } from '@/components/common/EmptyState';
+import { ErrorState } from '@/components/common/ErrorState';
+import { LoadingState } from '@/components/common/LoadingState';
+import { getTodayVietnamDate } from '@/lib/date-vn';
+import { normalizeApiError } from '@/services/api.client';
+import { employeeService } from '@/services/employee.service';
+import { overtimeService } from '@/services/overtime.service';
+import type { Employee } from '@/types/employee.types';
+import type { OvertimeRecordItem } from '@/types/overtime.types';
+
+export function OvertimePage() {
+  const [records, setRecords] = useState<OvertimeRecordItem[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+
+  // Add overtime modal
+  const [addOpen, setAddOpen] = useState(false);
+  const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
+  const [empFilter, setEmpFilter] = useState('');
+  const [codesText, setCodesText] = useState('');
+  const [workDate, setWorkDate] = useState(getTodayVietnamDate());
+  const [hours, setHours] = useState('2');
+  const [workDesc, setWorkDesc] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  // Edit overtime modal
+  const [editingRec, setEditingRec] = useState<OvertimeRecordItem | null>(null);
+  const [editDate, setEditDate] = useState('');
+  const [editHours, setEditHours] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
+
+  // Adjust comp hours modal
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [adjustEmpId, setAdjustEmpId] = useState('');
+  const [deltaHours, setDeltaHours] = useState('1');
+  const [adjustReason, setAdjustReason] = useState('');
+  const [adjusting, setAdjusting] = useState(false);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setErrorMessage(null);
+    try {
+      const [otRes, empRes] = await Promise.all([
+        overtimeService.list({
+          from: fromDate || undefined,
+          to: toDate || undefined,
+          limit: 100,
+        }),
+        employeeService.listAll({ isActive: 'true' }),
+      ]);
+      setRecords(otRes.data);
+      setEmployees(empRes);
+      if (empRes.length > 0) {
+        setAdjustEmpId((prev) => prev || empRes[0]!.id);
+      }
+    } catch (err) {
+      setErrorMessage(normalizeApiError(err).message);
+    } finally {
+      setLoading(false);
+    }
+  }, [fromDate, toDate]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const toggleSelectedEmployee = (employeeCode: string) => {
+    setSelectedCodes((prev) =>
+      prev.includes(employeeCode) ? prev.filter((c) => c !== employeeCode) : [...prev, employeeCode],
+    );
+  };
+
+  const handleCreateOvertime = async (e: FormEvent) => {
+    e.preventDefault();
+    const typedRefs = codesText
+      .split(/[,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const employeeCodes = [...new Set([...selectedCodes, ...typedRefs])];
+    const numHours = Number(hours.replace(',', '.'));
+    if (employeeCodes.length === 0 || !workDate || !Number.isFinite(numHours) || numHours <= 0 || !workDesc.trim()) {
+      toast.error('Vui lòng chọn hoặc nhập tên/mã nhân viên, ngày, số giờ (> 0) và công việc.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await overtimeService.create({
+        employeeCodes,
+        workDate,
+        hours: numHours,
+        workDescription: workDesc.trim(),
+      });
+      toast.success('Đã ghi nhận tăng ca và cộng giờ nghỉ bù.');
+      setAddOpen(false);
+      setSelectedCodes([]);
+      setEmpFilter('');
+      setCodesText('');
+      setWorkDesc('');
+      await loadData();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAdjust = async (e: FormEvent) => {
+    e.preventDefault();
+    const num = Number(deltaHours.replace(',', '.'));
+    if (!adjustEmpId || !Number.isFinite(num) || num === 0 || !adjustReason.trim()) {
+      toast.error('Vui lòng chọn nhân viên, nhập số giờ khác 0 và lý do.');
+      return;
+    }
+    setAdjusting(true);
+    try {
+      await overtimeService.adjustEmployee(adjustEmpId, {
+        deltaHours: num,
+        reason: adjustReason.trim(),
+      });
+      toast.success('Đã điều chỉnh quỹ giờ nghỉ bù.');
+      setAdjustOpen(false);
+      setAdjustReason('');
+      await loadData();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setAdjusting(false);
+    }
+  };
+
+  const openEditModal = (rec: OvertimeRecordItem) => {
+    setEditingRec(rec);
+    setEditDate(rec.workDate);
+    setEditHours(String(rec.hours));
+    setEditDesc(rec.workDescription);
+  };
+
+  const handleUpdateOvertime = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingRec) return;
+    const numHours = Number(editHours.replace(',', '.'));
+    if (!editDate || !Number.isFinite(numHours) || numHours <= 0 || !editDesc.trim()) {
+      toast.error('Vui lòng nhập đầy đủ ngày, số giờ (> 0) và nội dung công việc.');
+      return;
+    }
+    setEditSaving(true);
+    try {
+      await overtimeService.update(editingRec.id, {
+        workDate: editDate,
+        hours: numHours,
+        workDescription: editDesc.trim(),
+      });
+      toast.success('Đã cập nhật bản ghi tăng ca.');
+      setEditingRec(null);
+      await loadData();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const handleDeleteOvertime = async (rec: OvertimeRecordItem) => {
+    const label = rec.employee ? `${rec.employee.employeeCode} - ${rec.employee.fullName}` : rec.employeeId;
+    if (!window.confirm(`Xác nhận xóa bản ghi tăng ca +${rec.hours}h ngày ${rec.workDate} của ${label}?`)) {
+      return;
+    }
+    try {
+      await overtimeService.delete(rec.id);
+      toast.success('Đã xóa bản ghi tăng ca và cập nhật quỹ giờ nghỉ bù.');
+      await loadData();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            type="date"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            className="w-40 bg-background"
+            aria-label="Từ ngày"
+          />
+          <span className="text-xs text-muted-foreground">→</span>
+          <Input
+            type="date"
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            className="w-40 bg-background"
+            aria-label="Đến ngày"
+          />
+          <Button variant="outline" size="sm" onClick={() => void loadData()} disabled={loading}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            Lọc
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => setAdjustOpen(true)}>
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Điều chỉnh giờ nghỉ bù
+          </Button>
+          <Button size="sm" onClick={() => setAddOpen(true)}>
+            <Plus className="h-3.5 w-3.5" />
+            Ghi nhận tăng ca (tc)
+          </Button>
+        </div>
+      </div>
+
+      <div className="rounded-lg border bg-background">
+        {loading ? (
+          <div className="p-4">
+            <LoadingState rows={5} />
+          </div>
+        ) : errorMessage ? (
+          <div className="p-4">
+            <ErrorState title="Không tải được lịch sử tăng ca" message={errorMessage} onRetry={() => void loadData()} />
+          </div>
+        ) : records.length === 0 ? (
+          <EmptyState
+            className="border-0 py-12"
+            icon={<Clock className="h-5 w-5" />}
+            title="Chưa có bản ghi tăng ca nào"
+            description='Nhân sự có quyền dk có thể nhắn "tc [Tên 1, Tên 2] [Ngày] [Số giờ] [Công việc]" trên Zalo hoặc thêm trực tiếp tại đây.'
+          />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead>Ngày tăng ca</TableHead>
+                <TableHead>Mã NV</TableHead>
+                <TableHead>Họ và tên</TableHead>
+                <TableHead>Tổ</TableHead>
+                <TableHead>Số giờ</TableHead>
+                <TableHead>Nội dung công việc</TableHead>
+                <TableHead>Nguồn</TableHead>
+                <TableHead className="text-right">Thao tác</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {records.map((rec) => (
+                <TableRow key={rec.id}>
+                  <TableCell className="text-xs font-medium">{rec.workDate}</TableCell>
+                  <TableCell className="font-medium">{rec.employee?.employeeCode ?? '—'}</TableCell>
+                  <TableCell>{rec.employee?.fullName ?? rec.employeeId}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {rec.employee?.teamName || '—'}
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="default">+{rec.hours}h</Badge>
+                  </TableCell>
+                  <TableCell className="text-sm">{rec.workDescription}</TableCell>
+                  <TableCell>
+                    <Badge variant="outline">{rec.source}</Badge>
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <div className="inline-flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => openEditModal(rec)}
+                        aria-label={`Sửa tăng ca ${rec.id}`}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Sửa
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        onClick={() => void handleDeleteOvertime(rec)}
+                        aria-label={`Xóa tăng ca ${rec.id}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Xóa
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </div>
+
+      {/* ADD OVERTIME MODAL */}
+      <Dialog open={addOpen} onOpenChange={setAddOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Ghi nhận Tăng ca (cộng giờ nghỉ bù)</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={(e) => void handleCreateOvertime(e)} className="space-y-3">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-medium">
+                  Chọn nhân viên ({selectedCodes.length} đã chọn) *
+                </label>
+                {selectedCodes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCodes([])}
+                    className="text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    Bỏ chọn tất cả
+                  </button>
+                )}
+              </div>
+              <Input
+                value={empFilter}
+                onChange={(e) => setEmpFilter(e.target.value)}
+                placeholder="Tìm nhanh theo tên, tổ hoặc mã NV..."
+              />
+              <div className="max-h-40 overflow-y-auto rounded-md border p-2 space-y-1">
+                {employees
+                  .filter((emp) => {
+                    const q = empFilter.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      emp.fullName.toLowerCase().includes(q) ||
+                      emp.employeeCode.toLowerCase().includes(q) ||
+                      (emp.teamName ?? '').toLowerCase().includes(q)
+                    );
+                  })
+                  .map((emp) => {
+                    const checked = selectedCodes.includes(emp.employeeCode);
+                    return (
+                      <label
+                        key={emp.id}
+                        className="flex items-center gap-2 rounded px-1.5 py-1 text-xs cursor-pointer hover:bg-muted/50"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSelectedEmployee(emp.employeeCode)}
+                          className="h-3.5 w-3.5"
+                        />
+                        <span className="font-medium">{emp.fullName}</span>
+                        <span className="text-muted-foreground">
+                          ({emp.employeeCode}
+                          {emp.teamName ? ` • ${emp.teamName}` : ''})
+                        </span>
+                      </label>
+                    );
+                  })}
+              </div>
+              <Input
+                value={codesText}
+                onChange={(e) => setCodesText(e.target.value)}
+                placeholder="Hoặc gõ thêm Tên / Mã NV cách nhau dấu phẩy (vd: Lưu Văn Công, Hoàng Văn Thiết)"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium">Ngày tăng ca *</label>
+                <Input
+                  type="date"
+                  value={workDate}
+                  onChange={(e) => setWorkDate(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium">Số giờ tăng ca *</label>
+                <Input
+                  value={hours}
+                  onChange={(e) => setHours(e.target.value)}
+                  placeholder="vd: 4 hoặc 2.5"
+                  required
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="block text-xs font-medium">Công việc thực hiện *</label>
+              <Input
+                value={workDesc}
+                onChange={(e) => setWorkDesc(e.target.value)}
+                placeholder="vd: Sửa máy cắt green hố 7"
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>
+                Hủy
+              </Button>
+              <Button type="submit" disabled={saving}>
+                {saving ? 'Đang lưu...' : 'Lưu tăng ca'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* ADJUST COMP HOURS MODAL */}
+      <Dialog open={adjustOpen} onOpenChange={setAdjustOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Điều chỉnh quỹ giờ nghỉ bù</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={(e) => void handleAdjust(e)} className="space-y-3">
+            <div className="space-y-1">
+              <label className="block text-xs font-medium">Nhân viên *</label>
+              <Select value={adjustEmpId} onValueChange={setAdjustEmpId}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Chọn nhân viên" />
+                </SelectTrigger>
+                <SelectContent>
+                  {employees.map((emp) => (
+                    <SelectItem key={emp.id} value={emp.id}>
+                      {emp.employeeCode} - {emp.fullName} (Hiện còn: {emp.compHoursAvailable ?? 0}h)
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <label className="block text-xs font-medium">Số giờ điều chỉnh (+ tăng / - giảm) *</label>
+              <Input
+                value={deltaHours}
+                onChange={(e) => setDeltaHours(e.target.value)}
+                placeholder="vd: 2 hoặc -1.5"
+                required
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block text-xs font-medium">Lý do điều chỉnh *</label>
+              <Input
+                value={adjustReason}
+                onChange={(e) => setAdjustReason(e.target.value)}
+                placeholder="vd: Nhập số dư giờ nghỉ bù đầu kỳ"
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setAdjustOpen(false)}>
+                Hủy
+              </Button>
+              <Button type="submit" disabled={adjusting}>
+                {adjusting ? 'Đang lưu...' : 'Xác nhận'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* EDIT OVERTIME MODAL */}
+      <Dialog open={Boolean(editingRec)} onOpenChange={(o) => !o && setEditingRec(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              Sửa bản ghi tăng ca ({editingRec?.employee?.employeeCode} - {editingRec?.employee?.fullName})
+            </DialogTitle>
+          </DialogHeader>
+          <form onSubmit={(e) => void handleUpdateOvertime(e)} className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium">Ngày tăng ca *</label>
+                <Input
+                  type="date"
+                  value={editDate}
+                  onChange={(e) => setEditDate(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium">Số giờ tăng ca *</label>
+                <Input
+                  value={editHours}
+                  onChange={(e) => setEditHours(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="block text-xs font-medium">Công việc thực hiện *</label>
+              <Input
+                value={editDesc}
+                onChange={(e) => setEditDesc(e.target.value)}
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setEditingRec(null)}>
+                Hủy
+              </Button>
+              <Button type="submit" disabled={editSaving}>
+                {editSaving ? 'Đang lưu...' : 'Lưu thay đổi'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

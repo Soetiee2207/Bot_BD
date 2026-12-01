@@ -11,13 +11,16 @@ export interface ApiErrorResponse {
   };
 }
 
-export interface BackendHealthResponse {
-  status: 'ok' | string;
-  database: 'connected' | 'error' | string;
-  schemaVersion: number;
-  timestamp: string;
-}
-
 export type LeaveStatus = 'SUBMITTED' | 'PENDING' | 'APPROVED' | 'REJECTED';
-export type LeaveType = 'WEEKLY' | 'ANNUAL' | 'UNPAID' | 'COMPENSATORY';
+export type LeaveType =
+  | 'WEEKLY'
+  | 'ANNUAL'
+  | 'UNPAID'
+  | 'COMPENSATORY'
+  | 'HOLIDAY_COMP'
+  | 'WEEKLY_COMP'
+  | 'INSURANCE'
+  | 'MATERNITY'
+  | 'BUSINESS_TRIP'
+  | 'HOLIDAY';
 export type LeaveSession = 'MORNING' | 'AFTERNOON' | 'FULL_DAY';

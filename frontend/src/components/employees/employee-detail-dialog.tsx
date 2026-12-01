@@ -33,23 +33,20 @@ import { LeaveBalanceAdjustDialog } from '@/components/employees/leave-balance-a
 import { LeaveBalanceYearDialog } from '@/components/employees/leave-balance-year-dialog';
 import { normalizeApiError } from '@/services/api.client';
 import { employeeService } from '@/services/employee.service';
+import { overtimeService } from '@/services/overtime.service';
+import { formatDateTimeVn as formatDateTime } from '@/lib/date-vn';
 import type { Employee } from '@/types/employee.types';
 import type {
   LeaveBalanceSummary,
   LeaveTransactionType,
 } from '@/types/leave-balance.types';
+import type { EmployeeCompHourDetail } from '@/types/overtime.types';
 
 export interface EmployeeDetailDialogProps {
   employeeId: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onEdit: (employee: Employee) => void;
-}
-
-function formatDateTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString('vi-VN');
 }
 
 function getTransactionTypeMeta(type: LeaveTransactionType): {
@@ -75,6 +72,7 @@ export function EmployeeDetailDialog({
   onEdit,
 }: EmployeeDetailDialogProps) {
   const [employee, setEmployee] = useState<Employee | null>(null);
+  const [compDetail, setCompDetail] = useState<EmployeeCompHourDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
@@ -87,8 +85,12 @@ export function EmployeeDetailDialog({
     setLoading(true);
     setErrorMessage(null);
     try {
-      const data = await employeeService.getById(id);
+      const [data, comp] = await Promise.all([
+        employeeService.getById(id),
+        overtimeService.getEmployeeDetail(id).catch(() => null),
+      ]);
       setEmployee(data);
+      setCompDetail(comp);
       const years = (data.balances ?? []).map((b) => b.year).sort((a, b) => b - a);
       setSelectedYear((prev) => {
         if (prev !== null && years.includes(prev)) return prev;
@@ -98,6 +100,7 @@ export function EmployeeDetailDialog({
       const normalized = normalizeApiError(error);
       setErrorMessage(normalized.message);
       setEmployee(null);
+      setCompDetail(null);
     } finally {
       setLoading(false);
     }
@@ -153,7 +156,7 @@ export function EmployeeDetailDialog({
             <Tabs defaultValue="balance" className="w-full">
               <TabsList className="grid w-full grid-cols-3">
                 <TabsTrigger value="info">Thông tin chung</TabsTrigger>
-                <TabsTrigger value="balance">Quỹ phép năm</TabsTrigger>
+                <TabsTrigger value="balance">Quỹ phép &amp; Nghỉ bù</TabsTrigger>
                 <TabsTrigger value="transactions">Lịch sử giao dịch</TabsTrigger>
               </TabsList>
 
@@ -175,13 +178,56 @@ export function EmployeeDetailDialog({
                 </div>
                 <Separator />
                 <div className="flex items-center justify-between">
+                  <span className="text-xs text-muted-foreground">Chức vụ</span>
+                  <span className="font-medium">{employee.position || '—'}</span>
+                </div>
+                <Separator />
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-muted-foreground">Tổ chuyên môn</span>
+                  <span className="font-medium">{employee.teamName || '—'}</span>
+                </div>
+                <Separator />
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-muted-foreground">Quyền dk</span>
+                  <Badge variant={employee.canRegisterZalo ? 'default' : 'secondary'}>
+                    {employee.canRegisterZalo ? 'Được phép' : 'Không'}
+                  </Badge>
+                </div>
+                <Separator />
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-muted-foreground">Quỹ giờ nghỉ bù</span>
+                  <span className="font-semibold text-primary">
+                    {employee.compHoursAvailable ?? 0}h
+                    {(employee.compHoursPending ?? 0) > 0
+                      ? ` (đang chờ duyệt ${employee.compHoursPending}h)`
+                      : ''}
+                  </span>
+                </div>
+                <Separator />
+                <div className="flex items-center justify-between">
                   <span className="text-xs text-muted-foreground">Số điện thoại</span>
                   <span>{employee.phone || '—'}</span>
                 </div>
                 <Separator />
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">Zalo User ID</span>
-                  <span className="font-mono text-xs">{employee.zaloUserId || '—'}</span>
+                <div className="flex items-start justify-between gap-4">
+                  <span className="shrink-0 text-xs text-muted-foreground">Zalo User ID</span>
+                  {employee.zaloLinks && employee.zaloLinks.length > 0 ? (
+                    <div className="flex flex-col items-end gap-1">
+                      {employee.zaloLinks.map((link) => (
+                        <div
+                          key={`${link.botId ?? 'default'}-${link.zaloUserId}`}
+                          className="flex flex-wrap items-center justify-end gap-1.5"
+                        >
+                          <Badge variant="outline" className="text-[11px] font-normal">
+                            {link.botName ?? link.botCode ?? 'Mặc định'}
+                          </Badge>
+                          <span className="font-mono text-xs">{link.zaloUserId}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="font-mono text-xs">{employee.zaloUserId || '—'}</span>
+                  )}
                 </div>
                 <Separator />
                 <div className="flex items-center justify-between">
@@ -322,7 +368,7 @@ export function EmployeeDetailDialog({
                         </strong>
                       </span>
                       <span>
-                        Nghỉ bù:{' '}
+                        Nghỉ bù đã dùng:{' '}
                         <strong className="text-foreground">
                           {activeBalance.usedCompensatoryDays} ngày
                         </strong>
@@ -330,6 +376,40 @@ export function EmployeeDetailDialog({
                     </div>
                   </div>
                 )}
+
+                <Separator />
+
+                {/* Quỹ giờ nghỉ bù (tăng ca / xnb) */}
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-foreground">
+                    Quỹ giờ nghỉ bù (tăng ca / xnb)
+                  </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="rounded-md border p-3">
+                      <div className="text-xs text-muted-foreground">Hiện có</div>
+                      <div className="mt-1 text-lg font-semibold">
+                        {compDetail?.summary.availableHours ?? employee.compHoursAvailable ?? 0} giờ
+                      </div>
+                    </div>
+                    <div className="rounded-md border p-3">
+                      <div className="text-xs text-muted-foreground">Đang chờ duyệt (xnb)</div>
+                      <div className="mt-1 text-lg font-semibold text-amber-700">
+                        {compDetail?.summary.pendingHours ?? employee.compHoursPending ?? 0} giờ
+                      </div>
+                    </div>
+                    <div className="rounded-md border border-emerald-500/40 bg-emerald-50/70 p-3">
+                      <div className="text-xs font-medium text-emerald-800">Còn khả dụng</div>
+                      <div className="mt-1 text-lg font-semibold text-emerald-700">
+                        {compDetail?.summary.usableHours ??
+                          Math.max(
+                            0,
+                            (employee.compHoursAvailable ?? 0) - (employee.compHoursPending ?? 0),
+                          )}{' '}
+                        giờ
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </TabsContent>
 
               {/* Tab 3: Lịch sử giao dịch */}
@@ -412,6 +492,57 @@ export function EmployeeDetailDialog({
                     </Table>
                   </div>
                 )}
+
+                <Separator className="my-2" />
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-foreground">
+                      Sổ cái giao dịch giờ nghỉ bù (Còn khả dụng:{' '}
+                      {compDetail?.summary.usableHours ??
+                        Math.max(
+                          0,
+                          (employee.compHoursAvailable ?? 0) - (employee.compHoursPending ?? 0),
+                        )}
+                      h)
+                    </span>
+                  </div>
+                  {!compDetail || compDetail.transactions.length === 0 ? (
+                    <div className="rounded-md border px-3 py-4 text-center text-xs text-muted-foreground">
+                      Chưa phát sinh giao dịch tăng ca hoặc nghỉ bù giờ nào.
+                    </div>
+                  ) : (
+                    <div className="rounded-md border">
+                      <Table>
+                        <TableHeader>
+                          <TableRow className="hover:bg-transparent">
+                            <TableHead>Thời gian</TableHead>
+                            <TableHead>Thay đổi</TableHead>
+                            <TableHead>Nội dung / Lý do</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {compDetail.transactions.map((ctx) => (
+                            <TableRow key={ctx.id}>
+                              <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                                {formatDateTime(ctx.createdAt)}
+                              </TableCell>
+                              <TableCell
+                                className={
+                                  ctx.deltaHours > 0
+                                    ? 'font-medium text-emerald-700'
+                                    : 'font-medium text-destructive'
+                                }
+                              >
+                                {ctx.deltaHours > 0 ? `+${ctx.deltaHours}h` : `${ctx.deltaHours}h`}
+                              </TableCell>
+                              <TableCell className="text-xs">{ctx.reason}</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </div>
               </TabsContent>
             </Tabs>
           )}

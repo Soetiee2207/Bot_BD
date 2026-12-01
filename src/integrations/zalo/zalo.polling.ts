@@ -5,10 +5,13 @@ import type { ZaloInboxWorker } from './zalo.inbox-worker.js';
 import type { ZaloClientPort } from './zalo.types.js';
 
 export interface ZaloPollingRunnerOptions {
+  botId?: string | null;
+  botCode?: string;
   timeoutSeconds: number;
   maxAttempts: number;
   errorBackoffMs?: number;
   secretsToRedact?: Array<string | null | undefined>;
+  getSecretsToRedact?: () => Array<string | null | undefined>;
   logger?: Logger;
 }
 
@@ -61,7 +64,11 @@ export class ZaloPollingRunner {
     if (!event) return false;
 
     const msg = event.message;
+    const secrets = this.opts.getSecretsToRedact
+      ? this.opts.getSecretsToRedact()
+      : this.opts.secretsToRedact;
     this.inbox.enqueue({
+      botId: this.opts.botId ?? null,
       source: 'POLLING',
       eventName: event.event_name ?? 'unknown',
       sourceMessageId: msg?.message_id ?? null,
@@ -70,7 +77,7 @@ export class ZaloPollingRunner {
       payload: event,
       maxAttempts: this.opts.maxAttempts,
       nowIso: this.clock.now().toISOString(),
-      secretsToRedact: this.opts.secretsToRedact,
+      secretsToRedact: secrets,
     });
 
     void this.worker.trigger();
@@ -84,7 +91,10 @@ export class ZaloPollingRunner {
       } catch (err) {
         if (!this.running) break;
         const msg = err instanceof Error ? err.message : String(err);
-        this.opts.logger?.error({ err: msg }, 'Zalo polling error; backing off');
+        this.opts.logger?.error(
+          { botId: this.opts.botId ?? null, botCode: this.opts.botCode ?? null, err: msg },
+          'Zalo polling error; backing off',
+        );
         await new Promise((resolve) => setTimeout(resolve, this.errorBackoffMs));
       }
     }

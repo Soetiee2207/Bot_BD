@@ -1,0 +1,18 @@
+{
+  "name": "bot-bao-duong-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "24/7 free Cloudflare Worker + D1 webhook relay for Bot_HRMB local Node.js deployment",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init": "wrangler d1 execute bot-bao-duong-db --remote --file=./schema.sql",
+    "db:init:local": "wrangler d1 execute bot-bao-duong-db --local --file=./schema.sql",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261127.1",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.10.0"
+  }
+}

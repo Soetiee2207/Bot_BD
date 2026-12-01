@@ -23,17 +23,32 @@ async function start(): Promise<void> {
   const container = createContainer(db, config);
   const app = await buildApp(container);
 
-  if (config.zalo.mode !== 'disabled') {
-    const recovered = container.integrations.zaloWorker.start();
-    logger.info({ zaloMode: config.zalo.mode, recovered }, 'Zalo inbox worker started');
-  }
-  if (config.zalo.mode === 'polling' && container.integrations.zaloPolling) {
-    container.integrations.zaloPolling.start();
-    logger.info(
-      { timeoutSeconds: config.zalo.pollingTimeoutSeconds },
-      'Zalo long-polling runner started (local/dev only)',
+  if (config.nodeEnv === 'production' && !config.hasExplicitBotSecretsKey) {
+    logger.warn(
+      'BOT_SECRETS_ENCRYPTION_KEY is not set in production; using fallback key. Set a strong random passphrase in .env!',
     );
   }
+
+  const recovered = container.integrations.zaloWorker.start();
+  container.integrations.zaloBotManager.startAll();
+  if (container.integrations.zaloRelayPuller) {
+    container.integrations.zaloRelayPuller.start();
+    logger.info(
+      {
+        relayUrl: config.zalo.relayUrl,
+        pollIntervalMs: config.zalo.relayPollIntervalMs,
+      },
+      'Zalo 24/7 Cloudflare Worker relay puller started',
+    );
+  }
+  logger.info(
+    {
+      zaloMode: config.zalo.mode,
+      recovered,
+      activeBots: container.repositories.zaloBots.list({ isActive: true }).length,
+    },
+    'Zalo inbox worker & multi-bot manager started',
+  );
   if (config.googleSheets.enabled && container.integrations.googleSheetsRunner) {
     container.integrations.googleSheetsRunner.start();
     logger.info(
@@ -61,7 +76,8 @@ async function start(): Promise<void> {
     try {
       container.integrations.weeklyReportScheduler?.stop();
       container.integrations.googleSheetsRunner?.stop();
-      await container.integrations.zaloPolling?.stop();
+      await container.integrations.zaloRelayPuller?.stop();
+      await container.integrations.zaloBotManager.stopAll();
       await container.integrations.zaloWorker.stop();
       await app.close();
       db.close();

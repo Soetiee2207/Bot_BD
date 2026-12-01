@@ -1,23 +1,52 @@
 import type { LeaveSession } from '../../domain/leave.js';
-import type { Employee, LeaveBalanceSummary, LeaveRequest } from '../../domain/entities.js';
+import type {
+  Employee,
+  EmployeeCompHoursSummary,
+  LeaveBalanceSummary,
+  LeaveRequest,
+} from '../../domain/entities.js';
 import {
   LEAVE_SESSION_LABELS,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
   WEEKLY_MAX_UNITS_PER_WEEK,
+  formatCompHoursNumber,
   unitsToDays,
 } from '../../domain/leave.js';
-import type { AmendScheduleResult, CancelRequestResult, CreateLeaveResult } from '../../services/leave-request.service.js';
+import type {
+  AmendScheduleResult,
+  CancelRequestResult,
+  CreateLeaveResult,
+} from '../../services/leave-request.service.js';
 import { ZALO_MAX_MESSAGE_LENGTH } from './zalo.client.js';
+import {
+  buildDefaultHelpContent,
+  type BotTemplateContext,
+  type BotTemplateRenderer,
+} from './zalo.templates.js';
+
+export interface BotFormatterContext {
+  bot: BotTemplateContext;
+  renderer: BotTemplateRenderer;
+}
 
 function formatIsoDateVn(iso: string): string {
   const [y, m, d] = iso.split('-');
   return `${d}/${m}/${y}`;
 }
 
+function formatShortDateVn(iso: string): string {
+  const [, m, d] = iso.split('-');
+  return `${d}/${m}`;
+}
+
 function truncateZaloText(text: string): string {
   if (text.length <= ZALO_MAX_MESSAGE_LENGTH) return text;
   return `${text.slice(0, ZALO_MAX_MESSAGE_LENGTH - 3)}...`;
+}
+
+function finalizeZaloReply(lines: string[]): string {
+  return truncateZaloText(lines.filter((l) => l !== undefined).join('\n').trim());
 }
 
 export interface LeaveReplyContext {
@@ -38,197 +67,241 @@ export interface EmployeeLeaveLookupData {
   availableThroughMonthUnits: number | null;
   pendingAnnualUnits: number;
   pendingRequestCount: number;
+  compHoursSummary?: EmployeeCompHoursSummary | null;
+}
+
+export function formatZaloBatchReply(
+  lines: string[],
+  header = '📋 KẾT QUẢ GHI NHẬN',
+): string {
+  return truncateZaloText([header, ...lines].join('\n'));
 }
 
 export function formatLeaveCreatedReply(
   employee: Employee,
   result: CreateLeaveResult,
   context?: LeaveReplyContext,
+  botCtx?: BotFormatterContext,
 ): string {
   const r = result.request;
   const dateText =
     r.startDate === r.endDate
-      ? formatIsoDateVn(r.startDate)
-      : `${formatIsoDateVn(r.startDate)} - ${formatIsoDateVn(r.endDate)}`;
-  const durationText = `${unitsToDays(r.durationUnits)} ngày (${r.durationUnits} buổi)`;
+      ? formatShortDateVn(r.startDate)
+      : `${formatShortDateVn(r.startDate)}-${formatShortDateVn(r.endDate)}`;
+  const durationText =
+    r.leaveType === 'COMPENSATORY' && r.compHours
+      ? `${formatCompHoursNumber(r.compHours)}h (NB-${formatCompHoursNumber(r.compHours)})`
+      : `${unitsToDays(r.durationUnits)} ngày`;
   const statusLabel = LEAVE_STATUS_LABELS[r.status];
 
-  const headerIcon = r.status === 'REJECTED' ? '➖' : '✅';
-  const statusIcon = r.status === 'APPROVED' ? '✅' : r.status === 'REJECTED' ? '➖' : '⏳';
-
-  const lines: string[] = [
-    `${headerIcon} [${LEAVE_STATUS_LABELS.SUBMITTED}] Đơn ${LEAVE_TYPE_LABELS[r.leaveType]} - ${employee.fullName} (${employee.employeeCode})`,
-    `• Thời gian: ${dateText} (${LEAVE_SESSION_LABELS[r.session]} - ${durationText})`,
-  ];
-
-  if (r.reason) {
-    lines.push(`• Lý do: ${r.reason}`);
-  }
-
-  lines.push(`• Trạng thái: ${statusIcon} ${statusLabel}`);
-
+  const extraLines: string[] = [];
   if (result.outcome === 'WEEKLY_AUTO_REJECTED' && r.rejectionReason) {
-    lines.push(`• Ghi chú: ${r.rejectionReason}`);
+    if (!botCtx) {
+      extraLines.push(`• Lý do: ${r.rejectionReason}`);
+    }
     if (context?.annualRemainingUnits !== undefined && context.annualRemainingUnits !== null) {
       if (context.annualRemainingUnits <= 0) {
-        lines.push(
-          `⚠️ Cảnh báo thành viên ${employee.fullName} (${employee.employeeCode}): Bạn đã hết cả nghỉ tuần lẫn phép năm! Hiện chỉ có thể xin nghỉ không lương.`,
-          `👉 Vui lòng soạn lại đơn bằng cú pháp: xnol ${employee.employeeCode} ${r.startDate.slice(8, 10)}/${r.startDate.slice(5, 7)} Lý do: [Nội dung]`,
+        extraLines.push(
+          `👉 Hết nghỉ tuần & phép năm. Dùng: xnol ${employee.fullName} ${formatShortDateVn(r.startDate)} Lý do: ...`,
         );
       } else {
-        lines.push(
-          `💡 Thành viên ${employee.fullName} (${employee.employeeCode}) đã hết nghỉ tuần tuần này (còn ${unitsToDays(context.annualRemainingUnits)} ngày phép khả dụng). Có thể soạn lại bằng xnp hoặc xnol.`,
+        extraLines.push(
+          `💡 Còn ${unitsToDays(context.annualRemainingUnits)} ngày phép năm (dùng xnp hoặc xnol).`,
         );
       }
     }
-  } else if (result.outcome === 'PENDING_APPROVAL') {
-    lines.push('• Đơn đang chờ Trưởng phòng HCNS xét duyệt.');
   }
 
-  // Balance & near-exhaustion warnings
   if (r.leaveType === 'WEEKLY' && r.status === 'APPROVED' && context?.weeklyUsedUnits !== undefined) {
     const maxUnits = context.weeklyMaxUnits ?? WEEKLY_MAX_UNITS_PER_WEEK;
     const remainingUnits = Math.max(0, maxUnits - context.weeklyUsedUnits);
     if (remainingUnits === 0) {
-      lines.push(`⚠️ Lưu ý: Bạn đã dùng hết hạn mức nghỉ tuần này (${context.weeklyUsedUnits}/${maxUnits} buổi).`);
-    } else if (remainingUnits === 1) {
-      lines.push(`⚠️ Lưu ý: Tuần này bạn chỉ còn ${remainingUnits} buổi nghỉ tuần.`);
+      extraLines.push(`⚠️ Tuần này đã hết hạn mức nghỉ tuần.`);
     }
   } else if (r.leaveType === 'ANNUAL' && r.status === 'PENDING' && context?.annualRemainingUnits !== undefined) {
     if (context.annualRemainingUnits === null) {
-      lines.push('⚠️ Cảnh báo: Nhân viên chưa được cấu hình quỹ phép năm.');
+      extraLines.push('⚠️ Chưa cấu hình quỹ phép năm.');
     } else {
       const totalPending = context.annualPendingUnits ?? r.durationUnits;
       const projectedAfter = context.annualRemainingUnits - totalPending;
       if (projectedAfter < 0) {
-        lines.push(
-          `⚠️ Cảnh báo thiếu quỹ phép: Còn ${unitsToDays(context.annualRemainingUnits)} ngày (${context.annualRemainingUnits} buổi), tổng số buổi sắp nghỉ là ${totalPending} buổi!`,
+        extraLines.push(
+          `⚠️ Quỹ phép không đủ nếu duyệt hết đơn chờ (còn ${unitsToDays(context.annualRemainingUnits)} ngày, chờ ${unitsToDays(totalPending)} ngày).`,
         );
-      } else if (projectedAfter === 0) {
-        lines.push('⚠️ Cảnh báo suýt soát: Sau khi duyệt các đơn hiện có, quỹ phép năm của bạn sẽ về 0 buổi.');
       } else if (projectedAfter <= 4) {
-        lines.push(
-          `⚠️ Cảnh báo suýt soát: Quỹ phép năm chỉ còn ${unitsToDays(projectedAfter)} ngày (${projectedAfter} buổi) nếu các đơn chờ đều được duyệt.`,
-        );
+        extraLines.push(`⚠️ Quỹ phép dự kiến còn ${unitsToDays(projectedAfter)} ngày sau duyệt.`);
       }
     }
   }
 
-  return truncateZaloText(lines.join('\n'));
-}
+  if (botCtx) {
+    const templateKey =
+      result.outcome === 'WEEKLY_AUTO_APPROVED'
+        ? 'leave_created_approved'
+        : result.outcome === 'WEEKLY_AUTO_REJECTED'
+          ? 'leave_created_rejected'
+          : 'leave_created_pending';
 
-export function formatZaloErrorReply(message: string, isSyntaxError = false): string {
-  const title = isSyntaxError ? '⚠️ Sai cú pháp:' : '⚠️ Không thể xử lý yêu cầu:';
-  return truncateZaloText(`${title}\n${message}`);
-}
+    return botCtx.renderer.renderForBot(botCtx.bot, templateKey, {
+      employeeName: employee.fullName,
+      employeeCode: employee.employeeCode,
+      leaveTypeLabel: LEAVE_TYPE_LABELS[r.leaveType],
+      dateText,
+      sessionLabel: LEAVE_SESSION_LABELS[r.session],
+      durationText,
+      reasonLine: r.reason ? `• Lý do: ${r.reason}` : '',
+      statusLabel,
+      rejectionReason: r.rejectionReason ?? '',
+      extraNotes: extraLines.join('\n'),
+    });
+  }
 
-export function formatZaloHelpReply(): string {
-  const lines = [
-    '📋 HƯỚNG DẪN CÚ PHÁP BOT XIN NGHỈ:',
-    '',
-    '1. Đăng ký liên kết Zalo (lần đầu):',
-    'dk [Mã NV] [Họ và Tên]',
-    'Ví dụ: dk 3012 Nguyễn Nhật Minh',
-    '',
-    '2. Tra cứu số buổi nghỉ còn lại:',
-    'tracuu [Mã NV]',
-    'Ví dụ: tracuu 3012 (hoặc gõ tracuu nếu đã liên kết)',
-    '',
-    '3. Xin nghỉ tuần (chỉ nghỉ cả ngày, tối đa 1 ngày/tuần):',
-    'xnt [Mã NV] [Ngày/Tháng]',
-    'Ví dụ: xnt 3012 20/11',
-    '',
-    '4. Xin nghỉ phép năm (không nhập buổi = Cả ngày; nửa buổi = 0,5 Sáng/Chiều):',
-    'xnp [Mã NV] [Ngày hoặc Từ-Đến] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do: [Nội dung]',
-    'Ví dụ: xnp 3012 25/11 0,5 sáng Lý do: Việc gia đình',
-    '',
-    '5. Xin nghỉ không lương (không nhập buổi = Cả ngày):',
-    'xnol [Mã NV] [Ngày/Tháng] [0,5 Sáng/Chiều] Lý do: [Nội dung]',
-    'Ví dụ: xnol 3012 20/11 Lý do: Việc cá nhân',
-    '',
-    '6. Xin nghỉ bù (không nhập buổi = Cả ngày):',
-    'xnb [Mã NV] [Ngày/Tháng] [0,5 Sáng/Chiều] Lý do: [Nội dung]',
-    'Ví dụ: xnb 3012 21/11 Lý do: Làm thêm cuối tuần',
-    '',
-    '7. Đính chính ngày nghỉ:',
-    'dc [Mã NV] [xnt/xnp/xnol/xnb] [Ngày cũ (Buổi)] - [Ngày mới (Buổi)]',
-    'Ví dụ: dc 3012 xnp 20/11 0,5 sáng - 21/11 0,5 chiều',
-    '',
-    '8. Hủy buổi nghỉ (được chấp thuận ngay):',
-    'huy [Mã NV] [xnt/xnp/xnol/xnb] [Ngày/Tháng]',
-    'Ví dụ: huy 3012 xnp 20/11',
-    '',
-    '9. Xem hướng dẫn: hd (hoặc intro cho người mới)',
+  const icon = r.status === 'REJECTED' ? '❌' : r.status === 'APPROVED' ? '✅' : '⏳';
+  const sessionNote = r.session === 'FULL_DAY' ? '' : ` • ${LEAVE_SESSION_LABELS[r.session]}`;
+  const reasonNote = r.reason ? ` • Lý do: ${r.reason}` : '';
+
+  const lines: string[] = [
+    `${icon} ${employee.employeeCode} - ${employee.fullName} | ${LEAVE_TYPE_LABELS[r.leaveType]} ${dateText}${sessionNote} (${durationText})`,
+    `• Trạng thái: ${statusLabel}${reasonNote}`,
+    ...extraLines,
   ];
-  return truncateZaloText(lines.join('\n'));
+
+  return finalizeZaloReply(lines);
 }
 
-export function formatZaloIntroReply(): string {
-  const lines = [
-    '👋 CHÀO MỪNG BẠN ĐẾN VỚI BOT QUẢN LÝ LỊCH NGHỈ HRMB!',
-    'Dưới đây là hướng dẫn từng bước cho người mới bắt đầu:',
-    '',
-    '📌 BƯỚC 1: Đăng ký liên kết Zalo (chỉ làm 1 lần đầu)',
-    '• Nhắn: dk [Mã NV] [Họ và Tên]',
-    '• Ví dụ: dk 3012 Nguyễn Nhật Minh',
-    '• Lưu ý: Nhập đúng Mã NV và Họ tên theo hồ sơ nhân sự HCNS.',
-    '',
-    '📌 BƯỚC 2: Tra cứu quỹ nghỉ hiện có',
-    '• Nhắn: tracuu (hoặc tracuu [Mã NV])',
-    '• Dùng để kiểm tra số buổi nghỉ tuần và số ngày phép năm còn lại.',
-    '',
-    '📌 BƯỚC 3: Gửi đơn xin nghỉ',
-    '• Nghỉ tuần (cả ngày, tối đa 1 ngày/tuần, tự động duyệt):',
-    '  xnt [Mã NV] [dd/mm]  (VD: xnt 3012 20/11)',
-    '• Nghỉ phép năm (chờ HCNS duyệt):',
-    '  xnp [Mã NV] [dd/mm] [0,5 sáng/chiều hoặc bỏ trống = cả ngày] Lý do: [Nội dung]',
-    '  VD: xnp 3012 25/11 0,5 sáng Lý do: Việc gia đình',
-    '• Nghỉ không lương / Nghỉ bù:',
-    '  xnol [Mã NV] [dd/mm] Lý do: ...  |  xnb [Mã NV] [dd/mm] Lý do: ...',
-    '',
-    '📌 BƯỚC 4: Đổi lịch hoặc Hủy đơn khi có thay đổi',
-    '• Đính chính: dc [Mã NV] [xnt/xnp/xnol/xnb] [Ngày cũ] - [Ngày mới]',
-    '• Hủy buổi nghỉ (chấp thuận ngay): huy [Mã NV] [xnt/xnp/xnol/xnb] [dd/mm]',
-    '',
-    '💡 Mẹo: Nhắn hd bất cứ lúc nào để xem nhanh bảng cú pháp.',
-  ];
-  return truncateZaloText(lines.join('\n'));
+export function formatZaloErrorReply(
+  message: string,
+  isSyntaxError = false,
+  botCtx?: BotFormatterContext,
+): string {
+  if (botCtx) {
+    return botCtx.renderer.renderForBot(
+      botCtx.bot,
+      isSyntaxError ? 'error_syntax' : 'error_business',
+      { errorMessage: message },
+    );
+  }
+  const title = isSyntaxError ? '⚠️ Sai cú pháp:' : '❌ Không xử lý được:';
+  return finalizeZaloReply([title, message]);
 }
 
-export function formatZaloAmendReply(employee: Employee, result: AmendScheduleResult): string {
+export function formatZaloUnlinkedUserReply(botCtx?: BotFormatterContext): string {
+  if (botCtx) {
+    return botCtx.renderer.renderForBot(botCtx.bot, 'error_unlinked_user');
+  }
+  return formatZaloErrorReply(
+    'Zalo chưa định danh Tổ trưởng.\nNhắn: dk [Họ và Tên] (hoặc "hd" xem cú pháp).',
+  );
+}
+
+export function formatZaloDepartmentMismatchReply(
+  employee: Employee,
+  botCtx?: BotFormatterContext,
+): string {
+  if (botCtx) {
+    return botCtx.renderer.renderForBot(botCtx.bot, 'error_department_mismatch', {
+      employeeName: employee.fullName,
+      employeeCode: employee.employeeCode,
+      employeeDepartment: employee.department ?? 'Chưa phân bộ phận',
+    });
+  }
+  return formatZaloErrorReply(
+    `Nhân viên ${employee.employeeCode} (${employee.fullName}) không thuộc phòng Bảo Dưỡng.`,
+  );
+}
+
+export function formatZaloGroupRegisteredReply(botCtx?: BotFormatterContext): string {
+  if (botCtx) {
+    const introBody = botCtx.renderer.renderForBot(botCtx.bot, 'intro');
+    return botCtx.renderer.renderForBot(botCtx.bot, 'group_registered', { introBody });
+  }
+  return `✅ Đã ghi nhận nhóm vào hệ thống Bảo Dưỡng.\n\n${formatZaloHelpReply()}`;
+}
+
+export function formatZaloHelpReply(botCtx?: BotFormatterContext): string {
+  if (botCtx) {
+    return botCtx.renderer.renderForBot(botCtx.bot, 'help');
+  }
+  return finalizeZaloReply([buildDefaultHelpContent('Tag @Bot trước lệnh')]);
+}
+
+export function formatZaloIntroReply(botCtx?: BotFormatterContext): string {
+  if (botCtx) {
+    return botCtx.renderer.renderForBot(botCtx.bot, 'intro');
+  }
+  return finalizeZaloReply([
+    '👋 Bot Phòng Bảo Dưỡng xin chào!',
+    '• Nhân sự được cấp quyền dk nhắn: dk [Họ và Tên] để định danh.',
+    '• Có thể gõ không dấu hoặc thiếu chữ đệm; nếu trùng tên vui lòng ghi đủ họ tên.',
+    '• Sau đó nhắn các lệnh xin nghỉ (xnt, xnp, xnol, xnb, xnl, xnbl, xnbt, xnbh, xnts, xnct), tăng ca (tc) hoặc báo cáo (baocaongay / kehoachngay).',
+    '• Gõ "hd" bất kỳ lúc nào để xem hướng dẫn chi tiết từng lệnh & ví dụ soạn tin.',
+  ]);
+}
+
+export function formatZaloAmendReply(
+  employee: Employee,
+  result: AmendScheduleResult,
+  botCtx?: BotFormatterContext,
+): string {
   const { previous, updated } = result;
   const oldDateText =
     previous.startDate === previous.endDate
-      ? formatIsoDateVn(previous.startDate)
-      : `${formatIsoDateVn(previous.startDate)} - ${formatIsoDateVn(previous.endDate)}`;
+      ? formatShortDateVn(previous.startDate)
+      : `${formatShortDateVn(previous.startDate)}-${formatShortDateVn(previous.endDate)}`;
   const newDateText =
     updated.startDate === updated.endDate
-      ? formatIsoDateVn(updated.startDate)
-      : `${formatIsoDateVn(updated.startDate)} - ${formatIsoDateVn(updated.endDate)}`;
-  const durationText = `${unitsToDays(updated.durationUnits)} ngày (${updated.durationUnits} buổi)`;
+      ? formatShortDateVn(updated.startDate)
+      : `${formatShortDateVn(updated.startDate)}-${formatShortDateVn(updated.endDate)}`;
+  const durationText = `${unitsToDays(updated.durationUnits)} ngày`;
   const statusIcon = updated.status === 'APPROVED' ? '✅' : '⏳';
 
-  const lines = [
-    `✅ [ĐÍNH CHÍNH NGÀY NGHỈ] ${LEAVE_TYPE_LABELS[updated.leaveType]} - ${employee.fullName} (${employee.employeeCode})`,
-    `• Thời gian cũ: ${oldDateText} (${LEAVE_SESSION_LABELS[previous.session]})`,
-    `• Thời gian mới: ${newDateText} (${LEAVE_SESSION_LABELS[updated.session]} - ${durationText})`,
-    `• Trạng thái: ${statusIcon} ${LEAVE_STATUS_LABELS[updated.status]}`,
-  ];
-  return truncateZaloText(lines.join('\n'));
+  if (botCtx) {
+    return botCtx.renderer.renderForBot(botCtx.bot, 'leave_amended', {
+      employeeName: employee.fullName,
+      employeeCode: employee.employeeCode,
+      actionVerb: updated.status === 'APPROVED' ? 'đã cập nhật' : 'đã ghi nhận đính chính',
+      leaveTypeLabel: LEAVE_TYPE_LABELS[updated.leaveType],
+      oldDateText,
+      oldSessionLabel: LEAVE_SESSION_LABELS[previous.session],
+      newDateText,
+      newSessionLabel: LEAVE_SESSION_LABELS[updated.session],
+      durationText,
+      statusIcon,
+      statusLabel: LEAVE_STATUS_LABELS[updated.status],
+    });
+  }
+
+  return finalizeZaloReply([
+    `${statusIcon} [ĐÍNH CHÍNH] ${employee.employeeCode} - ${employee.fullName}`,
+    `• ${LEAVE_TYPE_LABELS[updated.leaveType]}: ${oldDateText} → ${newDateText} (${LEAVE_SESSION_LABELS[updated.session]})`,
+    `• Trạng thái: ${LEAVE_STATUS_LABELS[updated.status]}`,
+  ]);
 }
 
-export function formatZaloRegistrationReply(employee: Employee, alreadyLinked: boolean): string {
-  if (alreadyLinked) {
-    return truncateZaloText(
-      `✅ Tài khoản Zalo của bạn đã được liên kết sẵn với nhân viên ${employee.fullName} (${employee.employeeCode}). Bạn có thể gửi đơn xin nghỉ ngay (nhắn hd để xem cú pháp).`,
+export function formatZaloRegistrationReply(
+  employee: Employee,
+  alreadyLinked: boolean,
+  botCtx?: BotFormatterContext,
+): string {
+  if (botCtx) {
+    return botCtx.renderer.renderForBot(
+      botCtx.bot,
+      alreadyLinked ? 'register_already_linked' : 'register_success',
+      {
+        employeeName: employee.fullName,
+        employeeCode: employee.employeeCode,
+      },
     );
   }
-  const lines = [
-    '✅ Đăng ký liên kết Zalo thành công!',
-    `• Nhân viên: ${employee.fullName} (${employee.employeeCode})`,
-    '• Bây giờ bạn có thể gửi đơn xin nghỉ bằng xnt, xnp, xnol, xnb hoặc tracuu (nhắn hd để xem hướng dẫn).',
-  ];
-  return truncateZaloText(lines.join('\n'));
+  if (alreadyLinked) {
+    return finalizeZaloReply([
+      `✅ Zalo đã liên kết sẵn Tổ trưởng: ${employee.employeeCode} - ${employee.fullName}. Nhắn "hd" để xem cú pháp.`,
+    ]);
+  }
+  return finalizeZaloReply([
+    `✅ Định danh thành công: ${employee.employeeCode} - ${employee.fullName}.`,
+    '• Có thể nhắn lệnh xin nghỉ, tăng ca (tc), báo cáo (baocaongay / kehoachngay) lên nhóm. Gõ "hd" để xem cú pháp.',
+  ]);
 }
 
 export function formatZaloAnnualExhaustedReject(
@@ -241,31 +314,40 @@ export function formatZaloAnnualExhaustedReject(
     requestedUnits: number;
     weeklyExhausted: boolean;
   },
+  botCtx?: BotFormatterContext,
 ): string {
   const dateText =
     params.startDate === params.endDate
-      ? formatIsoDateVn(params.startDate)
-      : `${formatIsoDateVn(params.startDate)} - ${formatIsoDateVn(params.endDate)}`;
-  const shortDateText =
-    params.startDate === params.endDate
-      ? `${params.startDate.slice(8, 10)}/${params.startDate.slice(5, 7)}`
-      : `${params.startDate.slice(8, 10)}/${params.startDate.slice(5, 7)}-${params.endDate.slice(8, 10)}/${params.endDate.slice(5, 7)}`;
+      ? formatShortDateVn(params.startDate)
+      : `${formatShortDateVn(params.startDate)}-${formatShortDateVn(params.endDate)}`;
+  const suggestionLine = params.weeklyExhausted
+    ? '👉 Hết nghỉ tuần & phép năm — chuyển sang: xnol'
+    : '👉 Quỹ phép năm không đủ — chuyển sang: xnol hoặc xnt';
 
-  const lines: string[] = [
-    `➖ [Bị từ chối] Đơn Nghỉ phép năm - ${employee.fullName} (${employee.employeeCode})`,
-    `• Thời gian yêu cầu: ${dateText} (${LEAVE_SESSION_LABELS[params.session]} - ${unitsToDays(params.requestedUnits)} ngày / ${params.requestedUnits} buổi)`,
-    '• Trạng thái: ➖ Bị từ chối',
-    `• Lý do: Thành viên ${employee.fullName} (${employee.employeeCode}) đã hết hoặc không đủ quỹ phép năm khả dụng (còn ${unitsToDays(params.availableUnits)} ngày / ${params.availableUnits} buổi).`,
-    params.weeklyExhausted
-      ? '⚠️ Cảnh báo: Bạn đã hết cả nghỉ tuần và quỹ phép năm, hiện chỉ có thể xin nghỉ không lương!'
-      : '⚠️ Quỹ phép năm không đủ! Bạn chỉ có thể xin nghỉ không lương (hoặc nghỉ tuần nếu còn hạn mức).',
-    `👉 Vui lòng soạn lại đơn bằng cú pháp: xnol ${employee.employeeCode} ${shortDateText} Lý do: [Nội dung]`,
-  ];
+  if (botCtx) {
+    return botCtx.renderer.renderForBot(botCtx.bot, 'leave_annual_exhausted', {
+      employeeName: employee.fullName,
+      employeeCode: employee.employeeCode,
+      dateText,
+      shortDateText: dateText,
+      sessionLabel: LEAVE_SESSION_LABELS[params.session],
+      requestedText: `${unitsToDays(params.requestedUnits)} ngày`,
+      availableText: `${unitsToDays(params.availableUnits)} ngày`,
+      suggestionLine,
+    });
+  }
 
-  return truncateZaloText(lines.join('\n'));
+  return finalizeZaloReply([
+    `❌ ${employee.employeeCode} - ${employee.fullName} | Không đủ phép năm (${dateText})`,
+    `• Còn: ${unitsToDays(params.availableUnits)} ngày | Yêu cầu: ${unitsToDays(params.requestedUnits)} ngày`,
+    suggestionLine,
+  ]);
 }
 
-export function formatZaloLookupReply(data: EmployeeLeaveLookupData): string {
+export function formatZaloLookupReply(
+  data: EmployeeLeaveLookupData,
+  botCtx?: BotFormatterContext,
+): string {
   const {
     employee,
     year,
@@ -277,107 +359,126 @@ export function formatZaloLookupReply(data: EmployeeLeaveLookupData): string {
     availableThroughMonthUnits,
     pendingAnnualUnits,
     pendingRequestCount,
+    compHoursSummary,
   } = data;
 
   const weeklyRemaining = Math.max(0, weeklyMaxUnits - weeklyUsedUnits);
-  const deptText = employee.department ? ` - ${employee.department}` : '';
-  const lines: string[] = [
-    `📊 TRA CỨU QUỸ NGHỈ - ${employee.fullName} (${employee.employeeCode}${deptText})`,
-    '',
-    `🗓️ Nghỉ tuần (${weekKey}):`,
-    `• Đã dùng: ${weeklyUsedUnits}/${weeklyMaxUnits} buổi (${unitsToDays(weeklyUsedUnits)}/${unitsToDays(weeklyMaxUnits)} ngày)`,
-    `• Còn lại tuần này: ${weeklyRemaining} buổi (${unitsToDays(weeklyRemaining)} ngày)`,
-    '',
-    `📅 Nghỉ phép năm (${year}):`,
+  const compAvail = formatCompHoursNumber(compHoursSummary?.availableHours ?? 0);
+  const compPending = formatCompHoursNumber(compHoursSummary?.pendingHours ?? 0);
+
+  const bodyLines: string[] = [
+    `• Nghỉ tuần (${weekKey}): đã dùng ${unitsToDays(weeklyUsedUnits)}/${unitsToDays(weeklyMaxUnits)} ngày (còn ${unitsToDays(weeklyRemaining)} ngày)`,
   ];
 
   if (annualSummary) {
     const effectiveAvailable = availableThroughMonthUnits ?? annualSummary.remainingAnnualUnits;
     const projectedAfter = effectiveAvailable - pendingAnnualUnits;
-    lines.push(
-      `• Hạn mức năm: ${unitsToDays(annualSummary.annualLimitUnits)} ngày (${unitsToDays(annualSummary.monthlyLimitUnits)} ngày/tháng, cộng dồn)`,
-      `• Đã sử dụng: ${unitsToDays(annualSummary.usedAnnualUnits)} ngày (${annualSummary.usedAnnualUnits} buổi)`,
-      `• Tổng dư cả năm: ${unitsToDays(annualSummary.remainingAnnualUnits)} ngày (${annualSummary.remainingAnnualUnits} buổi)`,
-      `• Khả dụng đến tháng ${month}/${year}: ${unitsToDays(effectiveAvailable)} ngày (${effectiveAvailable} buổi)`,
-      `• Đang chờ duyệt: ${unitsToDays(pendingAnnualUnits)} ngày (${pendingAnnualUnits} buổi)`,
-      `• Dự kiến còn sau duyệt: ${unitsToDays(projectedAfter)} ngày (${projectedAfter} buổi)`,
+    bodyLines.push(
+      `• Phép năm ${year} (T${month}): khả dụng ${unitsToDays(effectiveAvailable)} ngày | chờ duyệt ${unitsToDays(pendingAnnualUnits)} ngày | còn ${unitsToDays(projectedAfter)} ngày`,
     );
   } else {
-    lines.push(`• Chưa cấu hình quỹ phép năm ${year}.`);
+    bodyLines.push(`• Phép năm ${year}: chưa cấu hình`);
   }
 
-  lines.push(
-    '',
-    `📌 Thống kê khác năm ${year}:`,
-    `• Nghỉ không lương đã duyệt: ${unitsToDays(annualSummary?.usedUnpaidUnits ?? 0)} ngày (${annualSummary?.usedUnpaidUnits ?? 0} buổi)`,
-    `• Nghỉ bù đã duyệt: ${unitsToDays(annualSummary?.usedCompensatoryUnits ?? 0)} ngày (${annualSummary?.usedCompensatoryUnits ?? 0} buổi)`,
-    `• Đơn đang chờ HCNS duyệt: ${pendingRequestCount} đơn`,
+  bodyLines.push(
+    `• Quỹ nghỉ bù: ${compAvail}h (đang chờ duyệt: ${compPending}h)`,
+    `• Đơn đang chờ duyệt: ${pendingRequestCount} đơn`,
   );
 
-  // Near-exhaustion warnings
-  if (weeklyRemaining === 0) {
-    lines.push(`⚠️ Cảnh báo: Tuần ${weekKey} đã hết hạn mức nghỉ tuần.`);
-  } else if (weeklyRemaining === 1) {
-    lines.push(`⚠️ Lưu ý: Tuần ${weekKey} chỉ còn 1 buổi nghỉ tuần.`);
+  if (botCtx) {
+    return botCtx.renderer.renderForBot(botCtx.bot, 'leave_lookup', {
+      employeeName: employee.fullName,
+      employeeCode: employee.employeeCode,
+      lookupBody: bodyLines.join('\n'),
+    });
   }
 
-  if (annualSummary) {
-    const projectedAfter = annualSummary.remainingAnnualUnits - pendingAnnualUnits;
-    if (projectedAfter < 0) {
-      lines.push(
-        `⚠️ Cảnh báo thiếu quỹ phép: Tổng số buổi sắp nghỉ (${pendingAnnualUnits} buổi) vượt quá phép còn lại (${annualSummary.remainingAnnualUnits} buổi)!`,
-      );
-    } else if (projectedAfter <= 4) {
-      lines.push(
-        `⚠️ Cảnh báo suýt soát: Quỹ phép năm ${year} chỉ còn ${unitsToDays(projectedAfter)} ngày (${projectedAfter} buổi) nếu duyệt hết các đơn đang chờ.`,
-      );
-    }
-  }
-
-  return truncateZaloText(lines.join('\n'));
+  return finalizeZaloReply([
+    `📊 TRA CỨU: ${employee.employeeCode} - ${employee.fullName}`,
+    ...bodyLines,
+  ]);
 }
 
 export function formatApprovalDecisionMessage(
   employee: Employee | null | undefined,
   r: LeaveRequest,
+  botCtx?: BotFormatterContext,
 ): string {
   const dateText =
     r.startDate === r.endDate
       ? formatIsoDateVn(r.startDate)
       : `${formatIsoDateVn(r.startDate)} - ${formatIsoDateVn(r.endDate)}`;
-  const durationText = `${unitsToDays(r.durationUnits)} ngày (${r.durationUnits} buổi)`;
-  const empText = employee ? `${employee.fullName} (${employee.employeeCode})` : r.employeeId;
+  const durationText =
+    r.leaveType === 'COMPENSATORY' && r.compHours
+      ? `${formatCompHoursNumber(r.compHours)}h (NB-${formatCompHoursNumber(r.compHours)})`
+      : `${unitsToDays(r.durationUnits)} ngày`;
+  const empText = employee ? `${employee.employeeCode} - ${employee.fullName}` : r.employeeId;
   const statusLabel = LEAVE_STATUS_LABELS[r.status];
-  const icon = r.status === 'APPROVED' ? '✅' : '➖';
 
-  const lines: string[] = [
-    `${icon} [KẾT QUẢ DUYỆT ĐƠN] ${LEAVE_TYPE_LABELS[r.leaveType]} - ${empText}`,
-    `• Thời gian: ${dateText} (${LEAVE_SESSION_LABELS[r.session]} - ${durationText})`,
-    `• Trạng thái: ${icon} ${statusLabel}`,
-  ];
-
-  if (r.status === 'REJECTED' && r.rejectionReason) {
-    lines.push(`• Lý do từ chối: ${r.rejectionReason}`);
+  if (botCtx) {
+    return botCtx.renderer.renderForBot(
+      botCtx.bot,
+      r.status === 'APPROVED' ? 'approval_approved' : 'approval_rejected',
+      {
+        employeeText: empText,
+        leaveTypeLabel: LEAVE_TYPE_LABELS[r.leaveType],
+        dateText,
+        sessionLabel: LEAVE_SESSION_LABELS[r.session],
+        durationText,
+        statusLabel,
+        rejectionReasonLine:
+          r.status === 'REJECTED' && r.rejectionReason ? `• Lý do: ${r.rejectionReason}` : '',
+      },
+    );
   }
 
-  return truncateZaloText(lines.join('\n'));
+  const icon = r.status === 'APPROVED' ? '✅' : '❌';
+  const lines: string[] = [
+    `${icon} [${r.status === 'APPROVED' ? 'ĐÃ DUYỆT' : 'TỪ CHỐI'}] ${empText} | ${LEAVE_TYPE_LABELS[r.leaveType]} ${dateText} (${durationText})`,
+  ];
+  if (r.status === 'REJECTED' && r.rejectionReason) {
+    lines.push(`• Lý do: ${r.rejectionReason}`);
+  }
+  return finalizeZaloReply(lines);
 }
 
-export function formatZaloCancelReply(employee: Employee, result: CancelRequestResult): string {
+export function formatZaloCancelReply(
+  employee: Employee,
+  result: CancelRequestResult,
+  botCtx?: BotFormatterContext,
+): string {
   const { previous, cancelled } = result;
   const dateText =
     cancelled.startDate === cancelled.endDate
-      ? formatIsoDateVn(cancelled.startDate)
-      : `${formatIsoDateVn(cancelled.startDate)} - ${formatIsoDateVn(cancelled.endDate)}`;
-  const durationText = `${unitsToDays(cancelled.durationUnits)} ngày (${cancelled.durationUnits} buổi)`;
+      ? formatShortDateVn(cancelled.startDate)
+      : `${formatShortDateVn(cancelled.startDate)}-${formatShortDateVn(cancelled.endDate)}`;
+  const durationText =
+    cancelled.leaveType === 'COMPENSATORY' && cancelled.compHours
+      ? `${formatCompHoursNumber(cancelled.compHours)}h`
+      : `${unitsToDays(cancelled.durationUnits)} ngày`;
+
+  let extraNote = '';
+  if (previous.status === 'APPROVED' && cancelled.leaveType === 'ANNUAL') {
+    extraNote = `• Đã hoàn ${unitsToDays(cancelled.durationUnits)} ngày phép năm.`;
+  } else if (previous.status === 'APPROVED' && cancelled.leaveType === 'COMPENSATORY' && cancelled.compHours) {
+    extraNote = `• Đã hoàn ${formatCompHoursNumber(cancelled.compHours)}h nghỉ bù.`;
+  }
+
+  if (botCtx) {
+    return botCtx.renderer.renderForBot(botCtx.bot, 'leave_cancelled', {
+      employeeName: employee.fullName,
+      employeeCode: employee.employeeCode,
+      leaveTypeLabel: LEAVE_TYPE_LABELS[cancelled.leaveType],
+      dateText,
+      sessionLabel: LEAVE_SESSION_LABELS[cancelled.session],
+      durationText,
+      extraNotes: extraNote,
+    });
+  }
 
   const lines = [
-    `✅ [ĐÃ HỦY BUỔI NGHỈ] ${LEAVE_TYPE_LABELS[cancelled.leaveType]} - ${employee.fullName} (${employee.employeeCode})`,
-    `• Thời gian đã hủy: ${dateText} (${LEAVE_SESSION_LABELS[cancelled.session]} - ${durationText})`,
-    '• Trạng thái: ✅ Hủy đơn được chấp thuận ngay',
+    `✅ [ĐÃ HỦY] ${employee.employeeCode} - ${employee.fullName} | ${LEAVE_TYPE_LABELS[cancelled.leaveType]} ${dateText} (${durationText})`,
   ];
-  if (previous.status === 'APPROVED' && cancelled.leaveType === 'ANNUAL') {
-    lines.push(`• Quỹ phép năm: Đã hoàn lại ${unitsToDays(cancelled.durationUnits)} ngày (${unitsToDays(cancelled.durationUnits) === 1 ? '2 buổi' : `${cancelled.durationUnits} buổi`}).`);
-  }
-  return truncateZaloText(lines.join('\n'));
+  if (extraNote) lines.push(extraNote);
+  return finalizeZaloReply(lines);
 }

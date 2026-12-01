@@ -37,10 +37,16 @@ export function LeaveRequestStatusBadge({ status }: { status: LeaveStatus }) {
 }
 
 export const LEAVE_TYPE_OPTIONS: Array<{ value: LeaveType; label: string }> = [
-  { value: 'WEEKLY', label: 'Nghỉ tuần' },
-  { value: 'ANNUAL', label: 'Nghỉ phép' },
-  { value: 'UNPAID', label: 'Nghỉ không lương' },
-  { value: 'COMPENSATORY', label: 'Nghỉ bù' },
+  { value: 'WEEKLY', label: 'Nghỉ tuần (NT)' },
+  { value: 'ANNUAL', label: 'Nghỉ phép (NP)' },
+  { value: 'UNPAID', label: 'Nghỉ không lương (OL)' },
+  { value: 'COMPENSATORY', label: 'Nghỉ bù (NB)' },
+  { value: 'HOLIDAY_COMP', label: 'Nghỉ bù lễ (BL)' },
+  { value: 'WEEKLY_COMP', label: 'Bù tuần (BT)' },
+  { value: 'INSURANCE', label: 'Nghỉ bảo hiểm (BH)' },
+  { value: 'MATERNITY', label: 'Nghỉ thai sản (TS)' },
+  { value: 'BUSINESS_TRIP', label: 'Công tác (CT)' },
+  { value: 'HOLIDAY', label: 'Nghỉ lễ (L)' },
 ];
 
 export const LEAVE_STATUS_OPTIONS: Array<{ value: LeaveStatus; label: string }> = [
@@ -50,7 +56,12 @@ export const LEAVE_STATUS_OPTIONS: Array<{ value: LeaveStatus; label: string }> 
   { value: 'REJECTED', label: 'Bị từ chối' },
 ];
 
-export function formatLeaveDuration(req: Pick<LeaveRequest, 'leaveType' | 'durationSessions' | 'durationDays'>): string {
+export function formatLeaveDuration(
+  req: Pick<LeaveRequest, 'leaveType' | 'durationSessions' | 'durationDays' | 'compHours' | 'excelSymbol'>,
+): string {
+  if (req.leaveType === 'COMPENSATORY' && req.compHours && req.compHours > 0) {
+    return `${req.compHours} giờ (${req.excelSymbol || `NB-${req.compHours}`})`;
+  }
   if (req.leaveType === 'WEEKLY') {
     return `${req.durationSessions ?? 0} buổi`;
   }

@@ -1,0 +1,474 @@
+import { z } from 'zod';
+import { inImmediateTransaction, type Db } from '../database/connection.js';
+import type {
+  CompHourTransaction,
+  Employee,
+  EmployeeCompHoursSummary,
+  LeaveRequest,
+  OvertimeRecord,
+} from '../domain/entities.js';
+import { formatCompHoursNumber } from '../domain/leave.js';
+import type { EmployeeRepository } from '../repositories/employee.repository.js';
+import type { OvertimeRepository } from '../repositories/overtime.repository.js';
+import type { Clock } from '../shared/clock.js';
+import { BusinessRuleError, NotFoundError, ValidationError } from '../shared/errors.js';
+import { newId } from '../shared/ids.js';
+import { employeeCodeSchema, isoDateSchema, paginationSchema, parseOrThrow } from '../validators/common.js';
+import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.service.js';
+
+const overtimeBatchCreateSchema = z.object({
+  employeeCodes: z.array(employeeCodeSchema).min(1, 'Cần ít nhất 1 mã nhân viên.').max(100),
+  workDate: isoDateSchema,
+  hours: z.coerce
+    .number({ error: 'Số giờ tăng ca phải là số.' })
+    .positive('Số giờ tăng ca phải lớn hơn 0.')
+    .max(24, 'Số giờ tăng ca tối đa 24 giờ mỗi ngày.'),
+  workDescription: z.string().trim().min(1, 'Nội dung công việc tăng ca là bắt buộc.').max(500),
+  recordedByEmployeeId: z.string().trim().min(1).nullish(),
+  source: z.enum(['ZALO', 'ADMIN']).default('ADMIN'),
+  sourceMessageId: z.string().trim().min(1).max(200).nullish(),
+});
+
+const overtimeListQuerySchema = paginationSchema.extend({
+  employeeId: z.string().trim().min(1).max(64).optional(),
+  from: isoDateSchema.optional(),
+  to: isoDateSchema.optional(),
+});
+
+const compHourAdjustSchema = z.object({
+  deltaHours: z.coerce
+    .number({ error: 'Số giờ điều chỉnh phải là số.' })
+    .refine((v) => Number.isFinite(v) && v !== 0, 'Số giờ điều chỉnh phải khác 0.')
+    .refine((v) => Math.abs(v) <= 200, 'Số giờ điều chỉnh không vượt quá ±200 giờ.'),
+  reason: z.string().trim().min(1, 'Lý do điều chỉnh là bắt buộc.').max(500),
+});
+
+const overtimeUpdateSchema = z.object({
+  workDate: isoDateSchema.optional(),
+  hours: z.coerce
+    .number({ error: 'Số giờ tăng ca phải là số.' })
+    .positive('Số giờ tăng ca phải lớn hơn 0.')
+    .max(24, 'Số giờ tăng ca tối đa 24 giờ mỗi ngày.')
+    .optional(),
+  workDescription: z.string().trim().min(1, 'Nội dung công việc tăng ca là bắt buộc.').max(500).optional(),
+});
+
+export interface OvertimeRecordOutcome {
+  employee: Employee;
+  record: OvertimeRecord;
+  balance: EmployeeCompHoursSummary;
+  duplicate: boolean;
+}
+
+export class OvertimeService {
+  constructor(
+    private readonly db: Db,
+    private readonly overtimeRepo: OvertimeRepository,
+    private readonly employees: EmployeeRepository,
+    private readonly audit: AuditService,
+    private readonly clock: Clock,
+  ) {}
+
+  getBalance(employeeId: string): EmployeeCompHoursSummary {
+    return this.overtimeRepo.getBalance(employeeId);
+  }
+
+  getBalancesMap(employeeIds: string[]): Map<string, EmployeeCompHoursSummary> {
+    return this.overtimeRepo.getBalancesMap(employeeIds);
+  }
+
+  getEmployeeCompHourDetail(employeeId: string): {
+    summary: EmployeeCompHoursSummary;
+    transactions: CompHourTransaction[];
+  } {
+    const emp = this.employees.findById(employeeId);
+    if (!emp) {
+      throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
+    }
+    return {
+      summary: this.overtimeRepo.getBalance(employeeId),
+      transactions: this.overtimeRepo.listTransactions(employeeId),
+    };
+  }
+
+  listRecords(rawQuery: unknown): {
+    items: Array<OvertimeRecord & { employee: Employee | null }>;
+    total: number;
+    page: number;
+    limit: number;
+  } {
+    const q = parseOrThrow(overtimeListQuerySchema, rawQuery);
+    const { items, total } = this.overtimeRepo.listRecords({
+      employeeId: q.employeeId,
+      from: q.from,
+      to: q.to,
+      limit: q.limit,
+      offset: (q.page - 1) * q.limit,
+    });
+    const empCache = new Map<string, Employee | null>();
+    const enriched = items.map((rec) => {
+      if (!empCache.has(rec.employeeId)) {
+        empCache.set(rec.employeeId, this.employees.findById(rec.employeeId));
+      }
+      return {
+        ...rec,
+        employee: empCache.get(rec.employeeId) ?? null,
+      };
+    });
+    return { items: enriched, total, page: q.page, limit: q.limit };
+  }
+
+  recordBatch(
+    rawInput: unknown,
+    ctx: ActorContext,
+  ): {
+    succeeded: OvertimeRecordOutcome[];
+    failed: Array<{ employeeCode: string; reason: string }>;
+  } {
+    const input = parseOrThrow(overtimeBatchCreateSchema, rawInput);
+    const hours = Math.round(input.hours * 100) / 100;
+
+    return inImmediateTransaction(this.db, () => {
+      const now = this.clock.now().toISOString();
+      const seenCodes = new Set<string>();
+      const succeeded: OvertimeRecordOutcome[] = [];
+      const failed: Array<{ employeeCode: string; reason: string }> = [];
+
+      for (const rawCode of input.employeeCodes) {
+        const codeKey = rawCode.trim().toLowerCase();
+        if (seenCodes.has(codeKey)) continue;
+        seenCodes.add(codeKey);
+
+        const employee = this.employees.findByCode(rawCode);
+        if (!employee) {
+          failed.push({ employeeCode: rawCode, reason: `Không tìm thấy nhân viên mã ${rawCode}.` });
+          continue;
+        }
+        if (!employee.isActive) {
+          failed.push({
+            employeeCode: employee.employeeCode,
+            reason: `Nhân viên ${employee.employeeCode} đang ngừng hoạt động.`,
+          });
+          continue;
+        }
+
+        if (input.sourceMessageId) {
+          const existing = this.overtimeRepo.findBySourceMessageAndEmployee(
+            input.source,
+            input.sourceMessageId,
+            employee.id,
+          );
+          if (existing) {
+            succeeded.push({
+              employee,
+              record: existing,
+              balance: this.overtimeRepo.getBalance(employee.id),
+              duplicate: true,
+            });
+            continue;
+          }
+        }
+
+        const record: OvertimeRecord = {
+          id: newId(),
+          employeeId: employee.id,
+          workDate: input.workDate,
+          hours,
+          workDescription: input.workDescription,
+          recordedByEmployeeId: input.recordedByEmployeeId ?? null,
+          source: input.source,
+          sourceMessageId: input.sourceMessageId ?? null,
+          createdAt: now,
+        };
+        this.overtimeRepo.insertRecord(record);
+
+        const tx: CompHourTransaction = {
+          id: newId(),
+          employeeId: employee.id,
+          deltaHours: hours,
+          reason: `Tăng ca ${input.workDate}: ${input.workDescription}`,
+          refOvertimeId: record.id,
+          refLeaveRequestId: null,
+          createdBy: ctx.adminId,
+          createdAt: now,
+        };
+        this.overtimeRepo.insertTransaction(tx);
+
+        const balance = this.overtimeRepo.getBalance(employee.id);
+        this.audit.record(
+          ctx,
+          AUDIT_ACTIONS.OVERTIME_RECORDED,
+          { type: 'overtime_record', id: record.id },
+          {
+            employeeId: employee.id,
+            employeeCode: employee.employeeCode,
+            workDate: record.workDate,
+            hours: record.hours,
+            workDescription: record.workDescription,
+            availableHoursAfter: balance.availableHours,
+          },
+        );
+
+        succeeded.push({ employee, record, balance, duplicate: false });
+      }
+
+      return { succeeded, failed };
+    });
+  }
+
+  adjustCompHours(
+    employeeId: string,
+    rawInput: unknown,
+    ctx: ActorContext,
+  ): { transaction: CompHourTransaction; summary: EmployeeCompHoursSummary } {
+    const input = parseOrThrow(compHourAdjustSchema, rawInput);
+    const deltaHours = Math.round(input.deltaHours * 100) / 100;
+
+    return inImmediateTransaction(this.db, () => {
+      const emp = this.employees.findById(employeeId);
+      if (!emp) {
+        throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
+      }
+      const current = this.overtimeRepo.getBalance(employeeId);
+      if (current.availableHours + deltaHours < -0.001) {
+        throw new ValidationError(
+          `Không thể điều chỉnh giảm ${Math.abs(deltaHours)}h vì nhân viên chỉ còn ${formatCompHoursNumber(current.availableHours)}h nghỉ bù.`,
+        );
+      }
+
+      const now = this.clock.now().toISOString();
+      const tx: CompHourTransaction = {
+        id: newId(),
+        employeeId,
+        deltaHours,
+        reason: input.reason,
+        refOvertimeId: null,
+        refLeaveRequestId: null,
+        createdBy: ctx.adminId,
+        createdAt: now,
+      };
+      this.overtimeRepo.insertTransaction(tx);
+      const summary = this.overtimeRepo.getBalance(employeeId);
+
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.COMP_HOURS_ADJUSTED,
+        { type: 'employee', id: employeeId },
+        {
+          employeeCode: emp.employeeCode,
+          deltaHours,
+          reason: input.reason,
+          availableHoursAfter: summary.availableHours,
+        },
+      );
+
+      return { transaction: tx, summary };
+    });
+  }
+
+  getById(id: string): OvertimeRecord {
+    const rec = this.overtimeRepo.findById(id);
+    if (!rec) {
+      throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
+    }
+    return rec;
+  }
+
+  updateRecord(id: string, rawInput: unknown, ctx: ActorContext): OvertimeRecord {
+    const input = parseOrThrow(overtimeUpdateSchema, rawInput);
+    return inImmediateTransaction(this.db, () => {
+      const current = this.overtimeRepo.findById(id);
+      if (!current) {
+        throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
+      }
+      const nextWorkDate = input.workDate ?? current.workDate;
+      const nextHours =
+        input.hours !== undefined ? Math.round(input.hours * 100) / 100 : current.hours;
+      const nextDesc = input.workDescription ?? current.workDescription;
+      const deltaHours = Math.round((nextHours - current.hours) * 100) / 100;
+
+      if (deltaHours < 0) {
+        const balance = this.overtimeRepo.getBalance(current.employeeId);
+        if (balance.availableHours + deltaHours < -0.001) {
+          throw new BusinessRuleError(
+            `Không thể giảm số giờ tăng ca xuống ${nextHours}h vì nhân viên chỉ còn ${formatCompHoursNumber(balance.availableHours)}h nghỉ bù khả dụng.`,
+            'INSUFFICIENT_COMP_HOURS',
+          );
+        }
+      }
+
+      this.overtimeRepo.updateRecord({
+        id,
+        workDate: nextWorkDate,
+        hours: nextHours,
+        workDescription: nextDesc,
+      });
+
+      if (Math.abs(deltaHours) >= 0.001) {
+        const tx: CompHourTransaction = {
+          id: newId(),
+          employeeId: current.employeeId,
+          deltaHours,
+          reason: `Điều chỉnh bản ghi tăng ca ${nextWorkDate}: ${current.hours}h -> ${nextHours}h`,
+          refOvertimeId: id,
+          refLeaveRequestId: null,
+          createdBy: ctx.adminId,
+          createdAt: this.clock.now().toISOString(),
+        };
+        this.overtimeRepo.insertTransaction(tx);
+      }
+
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.OVERTIME_UPDATED,
+        { type: 'overtime_record', id },
+        {
+          employeeId: current.employeeId,
+          from: { workDate: current.workDate, hours: current.hours, workDescription: current.workDescription },
+          to: { workDate: nextWorkDate, hours: nextHours, workDescription: nextDesc },
+        },
+      );
+
+      return this.overtimeRepo.findById(id)!;
+    });
+  }
+
+  deleteRecord(id: string, ctx: ActorContext): OvertimeRecord {
+    return inImmediateTransaction(this.db, () => {
+      const current = this.overtimeRepo.findById(id);
+      if (!current) {
+        throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
+      }
+
+      const balance = this.overtimeRepo.getBalance(current.employeeId);
+      if (balance.availableHours - current.hours < -0.001) {
+        throw new BusinessRuleError(
+          `Không thể xóa bản ghi tăng ca ${current.hours}h vì nhân viên đã dùng quỹ nghỉ bù (chỉ còn ${formatCompHoursNumber(balance.availableHours)}h).`,
+          'INSUFFICIENT_COMP_HOURS',
+        );
+      }
+
+      const tx: CompHourTransaction = {
+        id: newId(),
+        employeeId: current.employeeId,
+        deltaHours: -Math.round(current.hours * 100) / 100,
+        reason: `Xóa bản ghi tăng ca ${current.workDate}: ${current.workDescription}`,
+        refOvertimeId: id,
+        refLeaveRequestId: null,
+        createdBy: ctx.adminId,
+        createdAt: this.clock.now().toISOString(),
+      };
+      this.overtimeRepo.insertTransaction(tx);
+      this.overtimeRepo.softDeleteRecord(id);
+
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.OVERTIME_DELETED,
+        { type: 'overtime_record', id },
+        { employeeId: current.employeeId, workDate: current.workDate, hours: current.hours },
+      );
+
+      return current;
+    });
+  }
+
+  /** Must be called inside the caller's `BEGIN IMMEDIATE` approval transaction. */
+  deductOnLeaveApproval(request: LeaveRequest, ctx: ActorContext): void {
+    if (request.leaveType !== 'COMPENSATORY' || !request.compHours || request.compHours <= 0) {
+      return;
+    }
+    if (this.overtimeRepo.hasDeductionForLeaveRequest(request.id)) {
+      return;
+    }
+
+    const balance = this.overtimeRepo.getBalance(request.employeeId);
+    if (balance.availableHours + 0.001 < request.compHours) {
+      throw new BusinessRuleError(
+        `Số giờ nghỉ bù không đủ (còn ${formatCompHoursNumber(balance.availableHours)}h, yêu cầu ${formatCompHoursNumber(request.compHours)}h).`,
+        'INSUFFICIENT_COMP_HOURS',
+        {
+          availableHours: balance.availableHours,
+          requestedHours: request.compHours,
+        },
+      );
+    }
+
+    const tx: CompHourTransaction = {
+      id: newId(),
+      employeeId: request.employeeId,
+      deltaHours: -Math.round(request.compHours * 100) / 100,
+      reason: `Trừ giờ nghỉ bù cho đơn ${request.startDate}`,
+      refOvertimeId: null,
+      refLeaveRequestId: request.id,
+      createdBy: ctx.adminId,
+      createdAt: this.clock.now().toISOString(),
+    };
+    this.overtimeRepo.insertTransaction(tx);
+  }
+
+  /**
+   * Adjusts compensatory hours when an APPROVED leave request is edited by admin.
+   * Must run inside the caller's `BEGIN IMMEDIATE` transaction.
+   */
+  recalculateForLeaveUpdate(
+    oldReq: LeaveRequest,
+    newReq: LeaveRequest,
+    ctx: ActorContext,
+  ): void {
+    const oldDeducted =
+      oldReq.leaveType === 'COMPENSATORY' ? this.overtimeRepo.netDeductedForLeaveRequest(oldReq.id) : 0;
+    const newNeeded =
+      newReq.leaveType === 'COMPENSATORY' && newReq.compHours && newReq.compHours > 0
+        ? Math.round(newReq.compHours * 100) / 100
+        : 0;
+    const deltaHours = Math.round((oldDeducted - newNeeded) * 100) / 100;
+    if (Math.abs(deltaHours) < 0.001) return;
+
+    if (deltaHours < 0) {
+      const balance = this.overtimeRepo.getBalance(newReq.employeeId);
+      if (balance.availableHours + deltaHours < -0.001) {
+        throw new BusinessRuleError(
+          `Số giờ nghỉ bù không đủ (còn ${formatCompHoursNumber(balance.availableHours)}h khả dụng, cần thêm ${formatCompHoursNumber(-deltaHours)}h).`,
+          'INSUFFICIENT_COMP_HOURS',
+        );
+      }
+    }
+
+    const canAttachRef =
+      deltaHours > 0 || !this.overtimeRepo.hasDeductionForLeaveRequest(newReq.id);
+    const tx: CompHourTransaction = {
+      id: newId(),
+      employeeId: newReq.employeeId,
+      deltaHours,
+      reason: `Điều chỉnh giờ nghỉ bù cho đơn ${newReq.startDate} (${oldDeducted}h -> ${newNeeded}h)`,
+      refOvertimeId: null,
+      refLeaveRequestId: canAttachRef ? newReq.id : null,
+      createdBy: ctx.adminId,
+      createdAt: this.clock.now().toISOString(),
+    };
+    this.overtimeRepo.insertTransaction(tx);
+  }
+
+  /** Must be called inside the caller's `BEGIN IMMEDIATE` cancel/delete transaction. */
+  refundOnLeaveCancel(request: LeaveRequest, ctx: ActorContext): void {
+    if (request.leaveType !== 'COMPENSATORY') {
+      return;
+    }
+    const deducted = this.overtimeRepo.netDeductedForLeaveRequest(request.id);
+    if (deducted <= 0.001) {
+      return;
+    }
+
+    const tx: CompHourTransaction = {
+      id: newId(),
+      employeeId: request.employeeId,
+      deltaHours: deducted,
+      reason: `Hoàn giờ nghỉ bù do hủy/xóa đơn ${request.startDate}`,
+      refOvertimeId: null,
+      refLeaveRequestId: request.id,
+      createdBy: ctx.adminId,
+      createdAt: this.clock.now().toISOString(),
+    };
+    this.overtimeRepo.insertTransaction(tx);
+  }
+}

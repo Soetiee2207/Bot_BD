@@ -19,6 +19,7 @@ import {
 } from '@/components/leave-requests/leave-request-status-badge';
 import { normalizeApiError } from '@/services/api.client';
 import { leaveRequestService } from '@/services/leave-request.service';
+import { formatDateTimeVn as formatDateTime } from '@/lib/date-vn';
 import type { LeaveRequestDetail } from '@/types/leave-request.types';
 
 export interface LeaveRequestDetailDialogProps {
@@ -26,13 +27,6 @@ export interface LeaveRequestDetailDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onUpdated?: () => void;
-}
-
-function formatDateTime(iso: string | null): string {
-  if (!iso) return '—';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString('vi-VN');
 }
 
 export function LeaveRequestDetailDialog({
@@ -86,7 +80,7 @@ export function LeaveRequestDetailDialog({
 
     try {
       await leaveRequestService.approve(detail.id);
-      toast.success('Đã duyệt đơn nghỉ phép.');
+      toast.success('Đã duyệt đơn xin nghỉ.');
       setConfirmMode(null);
       await loadDetail(detail.id);
       onUpdated?.();
@@ -119,7 +113,7 @@ export function LeaveRequestDetailDialog({
 
     try {
       await leaveRequestService.reject(detail.id, trimmedReason);
-      toast.success('Đã từ chối đơn nghỉ phép.');
+      toast.success('Đã từ chối đơn xin nghỉ.');
       setConfirmMode(null);
       setRejectionReason('');
       await loadDetail(detail.id);
@@ -143,7 +137,7 @@ export function LeaveRequestDetailDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Chi tiết yêu cầu nghỉ phép</DialogTitle>
+          <DialogTitle>Chi tiết đơn xin nghỉ</DialogTitle>
         </DialogHeader>
 
         {loading && <LoadingState rows={5} className="py-4" />}
@@ -170,6 +164,11 @@ export function LeaveRequestDetailDialog({
                   ? `${detail.employee.fullName} (${detail.employee.employeeCode})`
                   : detail.employeeId}
               </span>
+            </div>
+            <Separator />
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-muted-foreground">Chức vụ</span>
+              <span>{detail.employee?.position || '—'}</span>
             </div>
             <Separator />
             <div className="flex items-center justify-between">

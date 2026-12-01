@@ -41,4 +41,8 @@ export const employeeService = {
     const response = await apiClient.patch<{ data: Employee }>(`/employees/${id}`, payload);
     return response.data.data;
   },
+
+  async delete(id: string): Promise<void> {
+    await apiClient.delete(`/employees/${id}`);
+  },
 };

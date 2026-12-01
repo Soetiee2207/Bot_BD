@@ -52,7 +52,7 @@ export function LoginPage() {
             <CalendarRange className="h-5 w-5" />
           </div>
           <CardTitle className="text-lg font-semibold tracking-tight">
-            HR Leave Management
+            Quản Lý Phòng Bảo Dưỡng
           </CardTitle>
         </CardHeader>
         <CardContent>

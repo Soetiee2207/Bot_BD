@@ -1,0 +1,734 @@
+import ExcelJS from 'exceljs';
+import type { LeaveRequest } from '../../domain/entities.js';
+import {
+  LEAVE_SESSION_LABELS,
+  LEAVE_TYPE_LABELS,
+  formatLeaveExcelSymbol,
+  type LeaveSession,
+  type LeaveType,
+} from '../../domain/leave.js';
+import { ValidationError } from '../../shared/errors.js';
+import { extractCellText } from '../../shared/excel.js';
+import { stripVietnameseDiacritics } from '../../shared/text.js';
+import type { WorkScheduleWeekRange } from './work-schedule.calendar.js';
+
+export interface ParsedShiftCell {
+  value: string;
+  bgColor: string | null;
+  textColor: string | null;
+  bold: boolean;
+}
+
+export interface ParsedWorkScheduleRow {
+  rowNumber: number;
+  stt: string;
+  fullName: string;
+  employeeCode: string;
+  position: string;
+  defaultShifts: ParsedShiftCell[]; // 7 entries (Mon..Sun)
+  defaultNote: string;
+}
+
+export interface ParsedLegendItem {
+  description: string;
+  code: string;
+  bgColor: string | null;
+}
+
+export interface ParsedWorkScheduleTemplate {
+  sheetName: string;
+  companyName: string;
+  scheduleTitle: string;
+  layout: {
+    headerStartRow: number;
+    dayHeaderRow: number;
+    dateRow: number;
+    dataStartRow: number;
+    dataEndRow: number;
+    sttCol: number | null;
+    fullNameCol: number;
+    employeeCodeCol: number | null;
+    positionCol: number | null;
+    dayCols: number[]; // length 7
+    totalNbCol: number | null;
+    totalNpCol: number | null;
+    noteCol: number | null;
+    titleCellAddr: string | null;
+    monthCellAddr: string | null;
+  };
+  rows: ParsedWorkScheduleRow[];
+  legend: {
+    items: ParsedLegendItem[];
+    notes: string[];
+  };
+}
+
+export interface ApprovedLeaveWithEmployee {
+  request: LeaveRequest;
+  employeeCode: string;
+  fullName: string;
+}
+
+export interface BuildWeeklyCopyParams {
+  templateFilePath: string;
+  parsedTemplate: ParsedWorkScheduleTemplate;
+  weekRange: WorkScheduleWeekRange;
+  approvedLeaves: ApprovedLeaveWithEmployee[];
+}
+
+const OFFICE_THEME_COLORS: Record<number, string> = {
+  0: 'FFFFFF',
+  1: '000000',
+  2: 'E7E6E6',
+  3: '44546A',
+  4: '4472C4',
+  5: 'ED7D31',
+  6: 'A5A5A5',
+  7: 'FFC000',
+  8: '5B9BD5',
+  9: '70AD47',
+};
+
+function applyTint(hex6: string, tint?: number): string {
+  if (tint === undefined || tint === 0) return `#${hex6}`;
+  const r = parseInt(hex6.slice(0, 2), 16);
+  const g = parseInt(hex6.slice(2, 4), 16);
+  const b = parseInt(hex6.slice(4, 6), 16);
+  const adjust = (channel: number): number => {
+    if (tint < 0) return Math.round(channel * (1 + tint));
+    return Math.round(channel * (1 - tint) + 255 * tint);
+  };
+  const toHex = (n: number): string =>
+    Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0').toUpperCase();
+  return `#${toHex(adjust(r))}${toHex(adjust(g))}${toHex(adjust(b))}`;
+}
+
+function resolveExcelColor(color?: Partial<ExcelJS.Color> & { theme?: number; tint?: number }): string | null {
+  if (!color) return null;
+  if (color.argb && /^[0-9A-Fa-f]{8}$/.test(color.argb)) {
+    const hex6 = color.argb.slice(2).toUpperCase();
+    return `#${hex6}`;
+  }
+  if (color.argb && /^[0-9A-Fa-f]{6}$/.test(color.argb)) {
+    return `#${color.argb.toUpperCase()}`;
+  }
+  if (typeof color.theme === 'number' && OFFICE_THEME_COLORS[color.theme]) {
+    const base = OFFICE_THEME_COLORS[color.theme]!;
+    if (color.theme === 0 && (color.tint === undefined || color.tint === 0)) {
+      return null; // Default white background
+    }
+    return applyTint(base, color.tint);
+  }
+  return null;
+}
+
+function normalizeHeaderText(text: string): string {
+  return stripVietnameseDiacritics(text).replace(/\s+/g, ' ').trim().toUpperCase();
+}
+
+export function normalizeEmployeeNameKey(name: string): string {
+  return name.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function normalizeEmployeeCodeKey(code: string): string {
+  return code.trim().replace(/\s+/g, '').toLowerCase();
+}
+
+export function isNewEmployeePlaceholder(code: string): boolean {
+  const norm = normalizeHeaderText(code);
+  return norm.length === 0 || norm === 'NV MOI' || norm === 'MOI';
+}
+
+function isPlaceholderRowName(name: string): boolean {
+  const norm = normalizeHeaderText(name);
+  return (
+    norm.length === 0 ||
+    norm.startsWith('TONG') ||
+    norm.startsWith('GHI CHU') ||
+    norm.startsWith('NGUOI LAP') ||
+    norm.startsWith('TRUONG BO PHAN')
+  );
+}
+
+export function isValidXlsxBuffer(buf: Buffer): boolean {
+  return buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b;
+}
+
+export async function parseWorkScheduleTemplate(buffer: Buffer): Promise<ParsedWorkScheduleTemplate> {
+  if (!isValidXlsxBuffer(buffer)) {
+    throw new ValidationError('File tải lên không phải định dạng Excel (.xlsx) hợp lệ.');
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  try {
+    await workbook.xlsx.load(buffer as unknown as ExcelJS.Buffer);
+  } catch {
+    throw new ValidationError('Không thể đọc file Excel (.xlsx). Vui lòng kiểm tra lại file.');
+  }
+
+  const ws = workbook.worksheets[0];
+  if (!ws) {
+    throw new ValidationError('File Excel không có sheet dữ liệu nào.');
+  }
+
+  const maxScanRows = Math.min(ws.rowCount || 30, 25);
+  const maxScanCols = Math.min(ws.columnCount || 30, 30);
+
+  let headerStartRow = -1;
+  let dayHeaderRow = -1;
+  let fullNameCol = -1;
+  let sttCol: number | null = null;
+  let employeeCodeCol: number | null = null;
+  let positionCol: number | null = null;
+  let totalNbCol: number | null = null;
+  let totalNpCol: number | null = null;
+  let noteCol: number | null = null;
+  let dayCols: number[] = [];
+
+  for (let r = 1; r <= maxScanRows; r += 1) {
+    for (let c = 1; c <= maxScanCols; c += 1) {
+      const norm = normalizeHeaderText(extractCellText(ws.getCell(r, c)));
+      if (norm === 'HO VA TEN' || norm === 'HO TEN') {
+        if (headerStartRow === -1) headerStartRow = r;
+        fullNameCol = c;
+      }
+      if (norm === 'TT' || norm === 'STT') sttCol ??= c;
+      if (norm === 'MA NV' || norm === 'MANV') employeeCodeCol ??= c;
+      if (norm === 'CHUC VU') positionCol ??= c;
+      if (norm.includes('TONG') && norm.includes('NB')) totalNbCol ??= c;
+      if (norm.includes('TONG') && norm.includes('NP')) totalNpCol ??= c;
+      if (norm === 'GHI CHU') noteCol ??= c;
+    }
+
+    // Check if this row contains Thứ 2 .. Chủ nhật
+    const rowDayCols: Array<{ idx: number; col: number }> = [];
+    for (let c = 1; c <= maxScanCols; c += 1) {
+      const norm = normalizeHeaderText(extractCellText(ws.getCell(r, c)));
+      if (/^THU\s*2\b/.test(norm)) rowDayCols.push({ idx: 0, col: c });
+      else if (/^THU\s*3\b/.test(norm)) rowDayCols.push({ idx: 1, col: c });
+      else if (/^THU\s*4\b/.test(norm)) rowDayCols.push({ idx: 2, col: c });
+      else if (/^THU\s*5\b/.test(norm)) rowDayCols.push({ idx: 3, col: c });
+      else if (/^THU\s*6\b/.test(norm)) rowDayCols.push({ idx: 4, col: c });
+      else if (/^THU\s*7\b/.test(norm)) rowDayCols.push({ idx: 5, col: c });
+      else if (/^CHU\s*NHAT\b|^CN\b/.test(norm)) rowDayCols.push({ idx: 6, col: c });
+    }
+    if (rowDayCols.length === 7 && dayCols.length === 0) {
+      dayHeaderRow = r;
+      dayCols = rowDayCols.sort((a, b) => a.idx - b.idx).map((d) => d.col);
+    }
+  }
+
+  if (fullNameCol === -1 || dayCols.length !== 7 || dayHeaderRow === -1) {
+    throw new ValidationError(
+      'Mẫu Excel chưa đúng chuẩn cột: cần có cột "HỌ VÀ TÊN" và đủ 7 cột "THỨ 2" đến "CHỦ NHẬT".',
+    );
+  }
+
+  // Date row is usually immediately below dayHeaderRow (if it contains dates or weekday dates)
+  let dateRow = dayHeaderRow + 1;
+  const firstDayCellNext = ws.getCell(dateRow, dayCols[0]!).value;
+  const looksLikeDateRow =
+    firstDayCellNext instanceof Date ||
+    /^\d{1,2}\/\d{1,2}/.test(extractCellText(ws.getCell(dateRow, dayCols[0]!))) ||
+    normalizeHeaderText(extractCellText(ws.getCell(dateRow, fullNameCol))) === 'HO VA TEN';
+  if (!looksLikeDateRow) {
+    dateRow = dayHeaderRow;
+  }
+
+  const dataStartRow = dateRow + 1;
+
+  // Locate companyName, scheduleTitle, titleCellAddr, monthCellAddr
+  let companyName = '';
+  let scheduleTitle = '';
+  let titleCellAddr: string | null = null;
+  let monthCellAddr: string | null = null;
+
+  for (let r = 1; r < headerStartRow; r += 1) {
+    for (let c = 1; c <= maxScanCols; c += 1) {
+      const cell = ws.getCell(r, c);
+      if (cell.isMerged && cell.master !== cell) continue;
+      const text = extractCellText(cell);
+      if (!text) continue;
+      const norm = normalizeHeaderText(text);
+      if (!companyName && (norm.includes('CONG TY') || r <= 2)) {
+        companyName = text;
+      } else if (!titleCellAddr && (norm.includes('LICH') || norm.includes('TUAN'))) {
+        scheduleTitle = text;
+        titleCellAddr = cell.address;
+      }
+    }
+  }
+
+  for (let r = headerStartRow; r <= dateRow; r += 1) {
+    for (const col of dayCols) {
+      const cell = ws.getCell(r, col);
+      if (cell.isMerged && cell.master !== cell) continue;
+      const norm = normalizeHeaderText(extractCellText(cell));
+      if (norm.includes('LICH THANG') || norm.includes('THANG')) {
+        monthCellAddr = cell.address;
+        break;
+      }
+    }
+    if (monthCellAddr) break;
+  }
+
+  // Parse employee rows
+  const rows: ParsedWorkScheduleRow[] = [];
+  let dataEndRow = dataStartRow - 1;
+  for (let r = dataStartRow; r <= ws.rowCount; r += 1) {
+    const fullName = extractCellText(ws.getCell(r, fullNameCol));
+    if (!fullName) {
+      if (rows.length > 0) {
+        // Allow at most 1 blank spacer, stop if trailing footer starts or no more names
+        const nextName = r + 1 <= ws.rowCount ? extractCellText(ws.getCell(r + 1, fullNameCol)) : '';
+        if (!nextName) break;
+      }
+      continue;
+    }
+    if (isPlaceholderRowName(fullName)) {
+      break;
+    }
+
+    const stt = sttCol ? extractCellText(ws.getCell(r, sttCol)) || String(rows.length + 1) : String(rows.length + 1);
+    const employeeCode = employeeCodeCol ? extractCellText(ws.getCell(r, employeeCodeCol)) : '';
+    const position = positionCol ? extractCellText(ws.getCell(r, positionCol)) : '';
+    const defaultNote = noteCol ? extractCellText(ws.getCell(r, noteCol)) : '';
+
+    const defaultShifts: ParsedShiftCell[] = dayCols.map((col) => {
+      const c = ws.getCell(r, col);
+      const fill = c.fill as ExcelJS.FillPattern | undefined;
+      const bgColor =
+        fill && fill.type === 'pattern' && fill.pattern !== 'none'
+          ? resolveExcelColor(fill.fgColor as Partial<ExcelJS.Color> & { theme?: number; tint?: number })
+          : null;
+      const textColor = resolveExcelColor(c.font?.color as Partial<ExcelJS.Color> & { theme?: number; tint?: number });
+      return {
+        value: extractCellText(c),
+        bgColor,
+        textColor,
+        bold: Boolean(c.font?.bold),
+      };
+    });
+
+    rows.push({
+      rowNumber: r,
+      stt,
+      fullName,
+      employeeCode,
+      position,
+      defaultShifts,
+      defaultNote,
+    });
+    dataEndRow = r;
+  }
+
+  if (rows.length === 0) {
+    throw new ValidationError('Không tìm thấy dòng nhân viên nào trong file Excel tải lên.');
+  }
+
+  // Parse Legend area (right of main table)
+  const rightBoundaryCol = Math.max(...dayCols, totalNbCol ?? 0, totalNpCol ?? 0, noteCol ?? 0);
+  const legend = parseLegendArea(ws, rightBoundaryCol + 1);
+
+  return {
+    sheetName: ws.name,
+    companyName,
+    scheduleTitle,
+    layout: {
+      headerStartRow,
+      dayHeaderRow,
+      dateRow,
+      dataStartRow,
+      dataEndRow,
+      sttCol,
+      fullNameCol,
+      employeeCodeCol,
+      positionCol,
+      dayCols,
+      totalNbCol,
+      totalNpCol,
+      noteCol,
+      titleCellAddr,
+      monthCellAddr,
+    },
+    rows,
+    legend,
+  };
+}
+
+function parseLegendArea(
+  ws: ExcelJS.Worksheet,
+  startCol: number,
+): { items: ParsedLegendItem[]; notes: string[] } {
+  const items: ParsedLegendItem[] = [];
+  const notes: string[] = [];
+  const seenPairs = new Set<string>();
+  const seenNotes = new Set<string>();
+
+  for (let r = 1; r <= Math.min(ws.rowCount, 40); r += 1) {
+    for (let c = startCol; c <= ws.columnCount; c += 1) {
+      const cell = ws.getCell(r, c);
+      if (cell.isMerged && cell.master !== cell) continue;
+      const text = extractCellText(cell);
+      if (!text) continue;
+      const norm = normalizeHeaderText(text);
+
+      if (norm.startsWith('LUU Y:')) {
+        for (const line of text.split('\n')) {
+          const clean = line.trim();
+          if (clean && !seenNotes.has(clean)) {
+            seenNotes.add(clean);
+            notes.push(clean);
+          }
+        }
+        continue;
+      }
+
+      if (norm.startsWith('KY HIEU') || norm.startsWith('CA LAM VIEC')) continue;
+
+      // Pair pattern: description in column c, short code (<= 10 chars) in column c + 1
+      const nextCell = c + 1 <= ws.columnCount ? ws.getCell(r, c + 1) : null;
+      const codeText = nextCell ? extractCellText(nextCell) : '';
+      if (
+        text.length > 2 &&
+        codeText.length >= 1 &&
+        codeText.length <= 10 &&
+        !normalizeHeaderText(codeText).startsWith('CA LAM VIEC')
+      ) {
+        const key = `${codeText}|${text}`;
+        if (!seenPairs.has(key)) {
+          seenPairs.add(key);
+          const fill = nextCell?.fill as ExcelJS.FillPattern | undefined;
+          const bgColor =
+            fill && fill.type === 'pattern' && fill.pattern !== 'none'
+              ? resolveExcelColor(fill.fgColor as Partial<ExcelJS.Color> & { theme?: number; tint?: number })
+              : null;
+          items.push({ description: text, code: codeText, bgColor });
+        }
+      }
+    }
+  }
+
+  return { items, notes };
+}
+
+export interface CellOverrideSummary {
+  symbol: string;
+  leaves: Array<{
+    id: string;
+    leaveType: LeaveType;
+    leaveTypeLabel: string;
+    session: LeaveSession;
+    sessionLabel: string;
+    symbol: string;
+    reason: string | null;
+  }>;
+}
+
+export interface WeeklySwapReplacement {
+  shift: ParsedShiftCell;
+  sourceDayIdx: number;
+}
+
+function isDefaultWeeklyOffCell(value: string): boolean {
+  return value.trim().toUpperCase() === 'NT';
+}
+
+function resolveWeekendReplacementShift(
+  row: ParsedWorkScheduleRow,
+  defaultNtDayIdx: number,
+): WeeklySwapReplacement | null {
+  if (defaultNtDayIdx === 5) {
+    const sunday = row.defaultShifts[6];
+    if (sunday && sunday.value.trim() && !isDefaultWeeklyOffCell(sunday.value)) {
+      return { shift: sunday, sourceDayIdx: 6 };
+    }
+  } else if (defaultNtDayIdx === 6) {
+    const saturday = row.defaultShifts[5];
+    if (saturday && saturday.value.trim() && !isDefaultWeeklyOffCell(saturday.value)) {
+      return { shift: saturday, sourceDayIdx: 5 };
+    }
+  }
+
+  // Fallback: most frequent working shift (non-empty, non-NT) in the employee's template week
+  const counts = new Map<string, { count: number; shift: ParsedShiftCell; sourceDayIdx: number }>();
+  for (let idx = 0; idx < row.defaultShifts.length; idx += 1) {
+    const s = row.defaultShifts[idx]!;
+    const val = s.value.trim();
+    if (!val || isDefaultWeeklyOffCell(val)) continue;
+    const prev = counts.get(val);
+    if (prev) {
+      prev.count += 1;
+    } else {
+      counts.set(val, { count: 1, shift: s, sourceDayIdx: idx });
+    }
+  }
+  let best: { count: number; shift: ParsedShiftCell; sourceDayIdx: number } | null = null;
+  for (const entry of counts.values()) {
+    if (!best || entry.count > best.count) {
+      best = entry;
+    }
+  }
+  return best ? { shift: best.shift, sourceDayIdx: best.sourceDayIdx } : null;
+}
+
+export function buildLeaveOverridesMap(
+  parsedTemplate: ParsedWorkScheduleTemplate,
+  weekRange: WorkScheduleWeekRange,
+  approvedLeaves: ApprovedLeaveWithEmployee[],
+): {
+  overridesByRowDay: Map<string, CellOverrideSummary>;
+  totalsByRow: Map<number, { totalNb: number; totalNp: number }>;
+  weeklySwapsByRowDay: Map<string, WeeklySwapReplacement>;
+} {
+  const rowByCode = new Map<string, ParsedWorkScheduleRow>();
+  const rowByName = new Map<string, ParsedWorkScheduleRow>();
+
+  for (const row of parsedTemplate.rows) {
+    if (!isNewEmployeePlaceholder(row.employeeCode)) {
+      rowByCode.set(normalizeEmployeeCodeKey(row.employeeCode), row);
+    }
+    const nameKey = normalizeEmployeeNameKey(row.fullName);
+    if (nameKey && !rowByName.has(nameKey)) {
+      rowByName.set(nameKey, row);
+    }
+  }
+
+  const rawByRowDay = new Map<
+    string,
+    Array<{
+      request: LeaveRequest;
+      symbol: string;
+    }>
+  >();
+
+  const totalsByRow = new Map<number, { totalNb: number; totalNp: number }>();
+  const approvedWeeklyDayIndicesByRow = new Map<number, Set<number>>();
+
+  for (const item of approvedLeaves) {
+    if (item.request.status !== 'APPROVED') continue;
+    const matchedRow =
+      rowByCode.get(normalizeEmployeeCodeKey(item.employeeCode)) ??
+      rowByName.get(normalizeEmployeeNameKey(item.fullName));
+    if (!matchedRow) continue;
+
+    let nbDays = 0;
+    let npDays = 0;
+
+    for (let dayIdx = 0; dayIdx < weekRange.dates.length; dayIdx += 1) {
+      const dateIso = weekRange.dates[dayIdx]!;
+      if (dateIso < item.request.startDate || dateIso > item.request.endDate) continue;
+
+      const key = `${matchedRow.rowNumber}:${dayIdx}`;
+      const list = rawByRowDay.get(key) ?? [];
+      list.push({
+        request: item.request,
+        symbol: formatLeaveExcelSymbol(
+          item.request.leaveType,
+          item.request.session,
+          item.request.compHours,
+        ),
+      });
+      rawByRowDay.set(key, list);
+
+      if (item.request.leaveType === 'WEEKLY') {
+        let daySet = approvedWeeklyDayIndicesByRow.get(matchedRow.rowNumber);
+        if (!daySet) {
+          daySet = new Set<number>();
+          approvedWeeklyDayIndicesByRow.set(matchedRow.rowNumber, daySet);
+        }
+        daySet.add(dayIdx);
+      }
+
+      const dayWeight = item.request.session === 'FULL_DAY' ? 1 : 0.5;
+      if (item.request.leaveType === 'COMPENSATORY') nbDays += dayWeight;
+      if (item.request.leaveType === 'ANNUAL') npDays += dayWeight;
+    }
+
+    if (nbDays > 0 || npDays > 0) {
+      const prev = totalsByRow.get(matchedRow.rowNumber) ?? { totalNb: 0, totalNp: 0 };
+      totalsByRow.set(matchedRow.rowNumber, {
+        totalNb: prev.totalNb + nbDays,
+        totalNp: prev.totalNp + npDays,
+      });
+    }
+  }
+
+  const overridesByRowDay = new Map<string, CellOverrideSummary>();
+
+  for (const [key, entries] of rawByRowDay) {
+    // Combine if two half-day requests fall on the same date:
+    // - Same leaveType (MORNING + AFTERNOON) -> full-day code (e.g. NP)
+    // - Different leaveTypes -> join unique symbols with ' / '
+    let finalSymbol: string;
+    if (
+      entries.length === 2 &&
+      entries[0]!.request.leaveType === entries[1]!.request.leaveType &&
+      entries[0]!.request.session !== 'FULL_DAY' &&
+      entries[1]!.request.session !== 'FULL_DAY' &&
+      entries[0]!.request.session !== entries[1]!.request.session
+    ) {
+      finalSymbol = formatLeaveExcelSymbol(
+        entries[0]!.request.leaveType,
+        'FULL_DAY',
+        entries[0]!.request.compHours,
+      );
+    } else {
+      finalSymbol = [...new Set(entries.map((e) => e.symbol))].join(' / ');
+    }
+
+    overridesByRowDay.set(key, {
+      symbol: finalSymbol,
+      leaves: entries.map((e) => ({
+        id: e.request.id,
+        leaveType: e.request.leaveType,
+        leaveTypeLabel: LEAVE_TYPE_LABELS[e.request.leaveType],
+        session: e.request.session,
+        sessionLabel: LEAVE_SESSION_LABELS[e.request.session],
+        symbol: e.symbol,
+        reason: e.request.reason,
+      })),
+    });
+  }
+
+  const weeklySwapsByRowDay = new Map<string, WeeklySwapReplacement>();
+  for (const row of parsedTemplate.rows) {
+    const approvedWeeklyDays = approvedWeeklyDayIndicesByRow.get(row.rowNumber);
+    if (!approvedWeeklyDays || approvedWeeklyDays.size === 0) continue;
+
+    for (let dayIdx = 0; dayIdx < row.defaultShifts.length; dayIdx += 1) {
+      const baseShift = row.defaultShifts[dayIdx];
+      if (!baseShift || !isDefaultWeeklyOffCell(baseShift.value)) continue;
+      if (approvedWeeklyDays.has(dayIdx)) continue;
+      const cellKey = `${row.rowNumber}:${dayIdx}`;
+      if (overridesByRowDay.has(cellKey)) continue;
+
+      const replacement = resolveWeekendReplacementShift(row, dayIdx);
+      if (replacement) {
+        weeklySwapsByRowDay.set(cellKey, replacement);
+      }
+    }
+  }
+
+  return { overridesByRowDay, totalsByRow, weeklySwapsByRowDay };
+}
+
+function formatShortDdMm(isoDate: string): string {
+  return `${isoDate.slice(8, 10)}/${isoDate.slice(5, 7)}`;
+}
+
+function formatFullDdMmYyyy(isoDate: string): string {
+  return `${isoDate.slice(8, 10)}/${isoDate.slice(5, 7)}/${isoDate.slice(0, 4)}`;
+}
+
+function buildUpdatedTitleText(originalTitle: string, weekRange: WorkScheduleWeekRange): string {
+  const newWeekLine = `TUẦN ${weekRange.isoWeekNumber}. Từ ngày ${formatShortDdMm(weekRange.weekStart)} - ${formatFullDdMmYyyy(weekRange.weekEnd)}`;
+  const lines = originalTitle.split('\n');
+  const weekLineIdx = lines.findIndex((l) => /tu[ầa]n\s*\d+/i.test(l));
+  if (weekLineIdx >= 0) {
+    lines[weekLineIdx] = newWeekLine;
+    return lines.join('\n');
+  }
+  return originalTitle ? `${lines[0]}\n${newWeekLine}` : newWeekLine;
+}
+
+export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Promise<Buffer> {
+  const { templateFilePath, parsedTemplate, weekRange, approvedLeaves } = params;
+
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.readFile(templateFilePath);
+
+  const ws = workbook.getWorksheet(parsedTemplate.sheetName) ?? workbook.worksheets[0];
+  if (!ws) {
+    throw new ValidationError('Không tìm thấy worksheet trong file mẫu cố định.');
+  }
+
+  // Update sheet name cleanly (<= 31 chars, no invalid chars)
+  const targetSheetName = `Tuần ${weekRange.isoWeekNumber}`.slice(0, 31);
+  if (targetSheetName && !workbook.worksheets.some((s) => s !== ws && s.name === targetSheetName)) {
+    ws.name = targetSheetName;
+  }
+
+  const { layout } = parsedTemplate;
+
+  // Update schedule title week line
+  if (layout.titleCellAddr) {
+    const titleCell = ws.getCell(layout.titleCellAddr);
+    const currentText = extractCellText(titleCell) || parsedTemplate.scheduleTitle;
+    titleCell.value = buildUpdatedTitleText(currentText, weekRange);
+  }
+
+  // Update month header cell
+  if (layout.monthCellAddr) {
+    const monthCell = ws.getCell(layout.monthCellAddr);
+    const month = weekRange.weekStart.slice(5, 7);
+    const year = weekRange.weekStart.slice(0, 4);
+    monthCell.value = `Lịch tháng ${month}/${year}`;
+  }
+
+  // Update 7 date cells (preserving original numFmt / font / fill / border)
+  if (layout.dateRow !== layout.dayHeaderRow) {
+    for (let i = 0; i < 7; i += 1) {
+      const iso = weekRange.dates[i]!;
+      const [y, m, d] = iso.split('-').map(Number);
+      const cell = ws.getCell(layout.dateRow, layout.dayCols[i]!);
+      if (cell.value instanceof Date || !cell.value) {
+        cell.value = new Date(Date.UTC(y!, m! - 1, d!));
+      } else {
+        cell.value = formatShortDdMm(iso);
+      }
+    }
+  }
+
+  // Apply APPROVED leave overrides while keeping font/border/alignment/width intact
+  const { overridesByRowDay, totalsByRow, weeklySwapsByRowDay } = buildLeaveOverridesMap(
+    parsedTemplate,
+    weekRange,
+    approvedLeaves,
+  );
+
+  // First replace old default NT cells for employees who took an APPROVED WEEKLY leave on a different day
+  for (const [key, replacement] of weeklySwapsByRowDay) {
+    const [rowStr, dayIdxStr] = key.split(':');
+    const rowNum = Number(rowStr);
+    const dayIdx = Number(dayIdxStr);
+    const cell = ws.getCell(rowNum, layout.dayCols[dayIdx]!);
+    const sourceCell = ws.getCell(rowNum, layout.dayCols[replacement.sourceDayIdx]!);
+    cell.value = replacement.shift.value;
+    cell.fill = sourceCell.fill
+      ? (JSON.parse(JSON.stringify(sourceCell.fill)) as ExcelJS.Fill)
+      : { type: 'pattern', pattern: 'none' };
+  }
+
+  for (const [key, summary] of overridesByRowDay) {
+    const [rowStr, dayIdxStr] = key.split(':');
+    const rowNum = Number(rowStr);
+    const dayIdx = Number(dayIdxStr);
+    const colNum = layout.dayCols[dayIdx]!;
+    const cell = ws.getCell(rowNum, colNum);
+    cell.value = summary.symbol;
+
+    const isWeeklyOnly = summary.leaves.every((l) => l.leaveType === 'WEEKLY');
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: isWeeklyOnly ? 'FF92D050' : 'FFFFF2CC' },
+    };
+  }
+
+  // Update NB and NP weekly totals columns
+  for (const row of parsedTemplate.rows) {
+    const totals = totalsByRow.get(row.rowNumber);
+    if (layout.totalNbCol) {
+      const nbCell = ws.getCell(row.rowNumber, layout.totalNbCol);
+      nbCell.value = totals && totals.totalNb > 0 ? totals.totalNb : null;
+    }
+    if (layout.totalNpCol) {
+      const npCell = ws.getCell(row.rowNumber, layout.totalNpCol);
+      npCell.value = totals && totals.totalNp > 0 ? totals.totalNp : null;
+    }
+  }
+
+  const output = await workbook.xlsx.writeBuffer();
+  return Buffer.from(output);
+}
