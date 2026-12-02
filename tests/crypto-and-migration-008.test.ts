@@ -54,6 +54,7 @@ describe('Task 07.1 – Crypto, Migration 008 & Repositories', () => {
       department: 'IT',
       botName: 'Bot IT',
       mode: 'polling' as const,
+      botScope: 'BOTH' as const,
       isActive: true,
       isDefault: false,
       botTokenEnc: encryptSecret('111:token-it', key),

@@ -1,4 +1,5 @@
 export type ZaloBotMode = 'disabled' | 'polling' | 'webhook';
+export type ZaloBotScope = 'LEAVE' | 'WORK_REPORT' | 'BOTH';
 
 export interface ZaloBot {
   id: string;
@@ -7,6 +8,7 @@ export interface ZaloBot {
   department: string;
   botName: string | null;
   mode: ZaloBotMode;
+  botScope: ZaloBotScope;
   isActive: boolean;
   isDefault: boolean;
   botTokenMasked: string | null;
@@ -28,6 +30,7 @@ export interface CreateZaloBotPayload {
   department: string;
   botName?: string | null;
   mode?: ZaloBotMode;
+  botScope?: ZaloBotScope;
   isActive?: boolean;
   botToken: string;
   webhookSecret?: string | null;
@@ -43,6 +46,7 @@ export interface UpdateZaloBotPayload {
   department?: string;
   botName?: string | null;
   mode?: ZaloBotMode;
+  botScope?: ZaloBotScope;
   isActive?: boolean;
   botToken?: string;
   webhookSecret?: string | null;

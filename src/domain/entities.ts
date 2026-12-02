@@ -130,6 +130,7 @@ export interface AuditLog {
 }
 
 export type ZaloBotMode = 'disabled' | 'polling' | 'webhook';
+export type ZaloBotScope = 'LEAVE' | 'WORK_REPORT' | 'BOTH';
 
 export interface ZaloBot {
   id: string;
@@ -138,6 +139,7 @@ export interface ZaloBot {
   department: string;
   botName: string | null;
   mode: ZaloBotMode;
+  botScope: ZaloBotScope;
   isActive: boolean;
   isDefault: boolean;
   botTokenEnc: string;

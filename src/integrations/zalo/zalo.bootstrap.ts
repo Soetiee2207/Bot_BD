@@ -48,6 +48,7 @@ export function bootstrapDefaultBotFromEnv(
       department: 'BD',
       botName: config.zalo.botName,
       mode: config.zalo.mode,
+      botScope: 'BOTH',
       isActive: true,
       isDefault: true,
       botTokenEnc: encryptSecret(token, key),

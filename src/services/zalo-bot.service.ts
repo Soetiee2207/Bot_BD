@@ -6,6 +6,7 @@ import { redactBotToken } from '../integrations/zalo/zalo.client.js';
 import {
   BOT_TEMPLATE_DEFINITIONS,
   BOT_TEMPLATE_KEYS,
+  getDefaultTemplateContent,
   type BotTemplateKey,
   type BotTemplateRenderer,
 } from '../integrations/zalo/zalo.templates.js';
@@ -35,6 +36,7 @@ export interface PresentedZaloBot {
   department: string;
   botName: string | null;
   mode: ZaloBot['mode'];
+  botScope: ZaloBot['botScope'];
   isActive: boolean;
   isDefault: boolean;
   botTokenMasked: string | null;
@@ -94,6 +96,7 @@ export class ZaloBotService {
       department: bot.department,
       botName: bot.botName,
       mode: bot.mode,
+      botScope: bot.botScope,
       isActive: bot.isActive,
       isDefault: bot.isDefault,
       botTokenMasked: masked,
@@ -155,6 +158,7 @@ export class ZaloBotService {
         department: input.department,
         botName: input.botName?.trim() || null,
         mode: input.mode,
+        botScope: input.botScope,
         isActive: input.isActive,
         isDefault: this.bots.count() === 0,
         botTokenEnc: encryptSecret(input.botToken, this.encryptionKey),
@@ -230,6 +234,7 @@ export class ZaloBotService {
         department: input.department ?? current.department,
         botName: input.botName === undefined ? current.botName : input.botName?.trim() || null,
         mode: nextMode,
+        botScope: input.botScope ?? current.botScope,
         isActive: input.isActive ?? current.isActive,
         botTokenEnc: nextTokenEnc,
         webhookSecretEnc: nextWebhookSecretEnc,
@@ -248,6 +253,7 @@ export class ZaloBotService {
         'department',
         'botName',
         'mode',
+        'botScope',
         'isActive',
         'autoRegisterGroups',
         'restrictToDepartment',
@@ -329,7 +335,7 @@ export class ZaloBotService {
         description: def.description,
         availableVariables: def.availableVariables,
         content: eff.content,
-        defaultContent: def.defaultContent,
+        defaultContent: getDefaultTemplateContent(def.key, bot.botScope),
         isCustomized: eff.isCustomized,
         updatedAt: eff.updatedAt,
       };
@@ -366,7 +372,7 @@ export class ZaloBotService {
       description: def.description,
       availableVariables: def.availableVariables,
       content: saved.content,
-      defaultContent: def.defaultContent,
+      defaultContent: getDefaultTemplateContent(def.key, bot.botScope),
       isCustomized: true,
       updatedAt: saved.updatedAt,
     };

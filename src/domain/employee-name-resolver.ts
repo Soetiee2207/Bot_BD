@@ -115,15 +115,21 @@ function hasDiacritics(text: string): boolean {
   return accented !== ascii;
 }
 
-function normalizeTeamName(teamName: string | null | undefined): string {
-  if (!teamName) return '';
-  return normAscii(teamName);
+function canonicalTeamGroup(teamName: string | null | undefined): string {
+  const norm = normAscii(teamName ?? '');
+  if (!norm) return '';
+  if (norm.includes('may') || norm === 'lm') return 'TO_MAY';
+  if (norm.includes('canh quan') || norm === 'cq') return 'TO_CANH_QUAN';
+  if (norm.includes('phun') || norm.includes('tuoi') || norm.includes('bvtv') || norm === 'pt') {
+    return 'TO_PHUN_TUOI';
+  }
+  return norm;
 }
 
 function filterBySenderTeam(candidates: Employee[], senderTeamName?: string | null): Employee[] {
-  const targetTeam = normalizeTeamName(senderTeamName);
+  const targetTeam = canonicalTeamGroup(senderTeamName);
   if (!targetTeam) return [];
-  return candidates.filter((emp) => normalizeTeamName(emp.teamName) === targetTeam);
+  return candidates.filter((emp) => canonicalTeamGroup(emp.teamName ?? emp.position) === targetTeam);
 }
 
 function isOrderedSubsequence(
@@ -199,16 +205,17 @@ export function formatAmbiguousEmployeeMessage(query: string, candidates: Employ
     `⚠️ Không xác định rõ nhân viên "${query}" vì trùng ${candidates.length} người:`,
     ...candidates.map((emp, idx) => `${idx + 1}. ${emp.fullName}${emp.teamName ? ` (${emp.teamName})` : ''}`),
   ];
-  const exampleHint = candidates
-    .slice(0, 2)
-    .map((emp) => {
-      const parts = emp.fullName.trim().split(/\s+/);
-      if (parts.length >= 2) {
-        return `${parts[0]} ${parts[parts.length - 1]}`;
-      }
-      return emp.fullName;
-    })
-    .join(' hoặc ');
+  const shortHints = candidates.slice(0, 2).map((emp) => {
+    const parts = emp.fullName.trim().split(/\s+/);
+    if (parts.length >= 2) {
+      return `${parts[0]} ${parts[parts.length - 1]}`;
+    }
+    return emp.fullName;
+  });
+  const hasDuplicateShortHint = new Set(shortHints.map((h) => normAscii(h))).size < shortHints.length;
+  const exampleHint = (hasDuplicateShortHint ? candidates.slice(0, 2).map((e) => e.fullName) : shortHints).join(
+    ' hoặc ',
+  );
   lines.push(`👉 Vui lòng ghi rõ hơn họ và tên đệm (vd: ${exampleHint}).`);
   return lines.join('\n');
 }
@@ -238,17 +245,66 @@ function buildNotFoundResult(query: string, suggestions: Employee[]): EmployeeRe
   };
 }
 
+function filterByParenHint(candidates: Employee[], parenHint?: string | null): Employee[] {
+  const hint = normAscii(parenHint ?? '');
+  if (!hint) return [];
+  const direct = candidates.filter((emp) => {
+    const team = normAscii(emp.teamName ?? '');
+    const pos = normAscii(emp.position ?? '');
+    const name = normAscii(emp.fullName);
+    return team.includes(hint) || pos.includes(hint) || name.includes(hint);
+  });
+  if (direct.length > 0) return direct;
+
+  if (hint.includes('bunker')) {
+    return candidates.filter((emp) => normAscii(emp.fullName).includes('mai'));
+  }
+  if (hint.includes('green')) {
+    return candidates.filter((emp) => normAscii(emp.fullName).includes('bui thi huong'));
+  }
+  return [];
+}
+
+function extractParenHint(rawQuery: string): { cleanQuery: string; parenHint: string | null } {
+  const match = /\(([^)]+)\)/.exec(rawQuery);
+  if (!match) return { cleanQuery: rawQuery, parenHint: null };
+  const hint = match[1]!.trim();
+  const normHint = normAscii(hint);
+  if (normHint === 'a' || normHint === 'b') {
+    return {
+      cleanQuery: rawQuery.replace(/\([^)]*\)/g, ` ${hint}`).replace(/\s+/g, ' ').trim(),
+      parenHint: null,
+    };
+  }
+  const cleanQuery = rawQuery.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  return {
+    cleanQuery: cleanQuery || rawQuery,
+    parenHint: hint || null,
+  };
+}
+
 function resolveWithTeamDisambiguation(
   rawQuery: string,
   candidates: Employee[],
   matchType: EmployeeMatchType,
   confidence: number,
   senderTeamName?: string | null,
+  parenHint?: string | null,
 ): EmployeeResolveResult {
   if (candidates.length === 1) {
     return { status: 'MATCHED', employee: candidates[0]!, matchType, confidence };
   }
-  const teamMatches = filterBySenderTeam(candidates, senderTeamName);
+  const hintMatches = filterByParenHint(candidates, parenHint);
+  if (hintMatches.length === 1) {
+    return {
+      status: 'MATCHED',
+      employee: hintMatches[0]!,
+      matchType,
+      confidence: Math.max(0.75, confidence - 0.02),
+    };
+  }
+  const narrowed = hintMatches.length >= 2 ? hintMatches : candidates;
+  const teamMatches = filterBySenderTeam(narrowed, senderTeamName);
   if (teamMatches.length === 1) {
     return {
       status: 'MATCHED',
@@ -257,7 +313,7 @@ function resolveWithTeamDisambiguation(
       confidence: Math.max(0.75, confidence - 0.03),
     };
   }
-  const toShow = teamMatches.length >= 2 ? teamMatches : candidates;
+  const toShow = teamMatches.length >= 2 ? teamMatches : narrowed;
   return buildAmbiguousResult(rawQuery, toShow);
 }
 
@@ -337,8 +393,9 @@ export function resolveEmployeeName(
   }
 
   const indexed = pool.map(buildIndex);
-  const rawAccented = normAccented(trimmed);
-  const stripped = stripHonorificPrefix(trimmed);
+  const { cleanQuery, parenHint } = extractParenHint(trimmed);
+  const rawAccented = normAccented(cleanQuery);
+  const stripped = stripHonorificPrefix(cleanQuery);
   const cleanAccented = normAccented(stripped);
   const cleanAscii = normAscii(stripped);
 
@@ -349,7 +406,7 @@ export function resolveEmployeeName(
   // Tier 1: EXACT_ACCENT (check raw accented first, then honorific-stripped)
   const exactRawMatches = indexed.filter((i) => i.fullAccented === rawAccented).map((i) => i.emp);
   if (exactRawMatches.length > 0) {
-    return resolveWithTeamDisambiguation(trimmed, exactRawMatches, 'EXACT_ACCENT', 1, opts.senderTeamName);
+    return resolveWithTeamDisambiguation(trimmed, exactRawMatches, 'EXACT_ACCENT', 1, opts.senderTeamName, parenHint);
   }
   if (cleanAccented !== rawAccented) {
     const exactStrippedMatches = indexed.filter((i) => i.fullAccented === cleanAccented).map((i) => i.emp);
@@ -360,6 +417,7 @@ export function resolveEmployeeName(
         'EXACT_ACCENT',
         0.99,
         opts.senderTeamName,
+        parenHint,
       );
     }
   }
@@ -369,7 +427,7 @@ export function resolveEmployeeName(
   const qAsciiTokens = cleanAscii.split(' ').filter(Boolean);
 
   // Tier 2: EXACT_ASCII (check raw first so names starting with Anh/Ba match verbatim)
-  const rawAscii = normAscii(trimmed);
+  const rawAscii = normAscii(cleanQuery);
   const exactAsciiRaw = indexed.filter((i) => i.fullAscii === rawAscii);
   const exactAsciiIndexed =
     exactAsciiRaw.length > 0
@@ -400,6 +458,7 @@ export function resolveEmployeeName(
       'EXACT_ASCII',
       0.96,
       opts.senderTeamName,
+      parenHint,
     );
   }
 
@@ -460,6 +519,7 @@ export function resolveEmployeeName(
         'SUBSET',
         0.92,
         opts.senderTeamName,
+        parenHint,
       );
     }
   }
@@ -495,6 +555,7 @@ export function resolveEmployeeName(
         'GIVEN_NAME_TEAM',
         0.88,
         opts.senderTeamName,
+        parenHint,
       );
     }
   }
@@ -555,6 +616,7 @@ export function resolveEmployeeName(
           'FUZZY',
           Number(topScore.toFixed(3)),
           opts.senderTeamName,
+          parenHint,
         );
       }
 

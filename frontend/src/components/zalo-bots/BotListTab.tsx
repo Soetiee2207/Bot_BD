@@ -137,6 +137,13 @@ export function BotListTab({
                       <Badge variant={bot.isActive ? 'default' : 'secondary'}>
                         {bot.isActive ? 'Đang bật' : 'Đã tắt'}
                       </Badge>
+                      <Badge variant="outline" className="text-[10px]">
+                        {bot.botScope === 'LEAVE'
+                          ? 'Chỉ Nghỉ phép'
+                          : bot.botScope === 'WORK_REPORT'
+                            ? 'Chỉ Báo cáo CV'
+                            : 'Nghỉ phép + BCCV'}
+                      </Badge>
                       <Badge variant="outline" className="uppercase text-[10px]">
                         {bot.mode}
                       </Badge>

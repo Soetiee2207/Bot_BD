@@ -10,6 +10,7 @@ import {
   type DailyWorkPlanItem,
   type DailyWorkReport,
   type DailyWorkReportEntry,
+  type Employee,
   type WorkReportTeamKey,
   type WorkReportTemplate,
   type WorkReportTemplateKind,
@@ -448,6 +449,7 @@ export class WorkReportService {
     params: {
       planDate: string;
       defaultTeamKey: WorkReportTeamKey;
+      isSupplement?: boolean;
       rows: Array<{
         employeeRef: string;
         task1: string | null;
@@ -470,21 +472,125 @@ export class WorkReportService {
     const recordedLines: string[] = [];
     const activeEmployees = this.employees.listAll(true);
     const submitter = this.employees.findById(params.submittedByEmployeeId);
-    const resolvedEmpByRowIdx = new Map<number, ReturnType<typeof this.employees.findByCode>>();
+    const empById = new Map(activeEmployees.map((e) => [e.id, e]));
+    const isSupplement = Boolean(params.isSupplement);
+
+    const mergeTaskSlots = (
+      base: { task1: string | null; task2: string | null; task3: string | null; note: string | null },
+      inc: { task1: string | null; task2: string | null; task3: string | null; note: string | null },
+    ) => {
+      const next = { ...base };
+      const place = (preferred: 1 | 2 | 3, val: string | null) => {
+        if (!val) return;
+        const keys = (preferred === 1
+          ? ['task1', 'task2', 'task3']
+          : preferred === 2
+            ? ['task2', 'task3']
+            : ['task3']) as Array<'task1' | 'task2' | 'task3'>;
+        for (const k of keys) {
+          if (!next[k]) {
+            next[k] = val;
+            return;
+          }
+        }
+        const fallbackKey = (`task${preferred}`) as 'task1' | 'task2' | 'task3';
+        if (next[fallbackKey] !== val) {
+          next[fallbackKey] = `${next[fallbackKey]} • ${val}`;
+        }
+      };
+      place(1, inc.task1);
+      place(2, inc.task2);
+      place(3, inc.task3);
+      if (inc.note) {
+        next.note = next.note && next.note !== inc.note ? `${next.note} • ${inc.note}` : inc.note;
+      }
+      return next;
+    };
+
+    const touchedTeamKeys = new Set<WorkReportTeamKey>([params.defaultTeamKey]);
+    let reportIdForSync = '';
 
     inImmediateTransaction(this.db, () => {
       const report = this.ensureReportRow(params.planDate);
+      reportIdForSync = report.id;
+      const existingPlanItems = this.repo.listPlanItems(report.id);
+
       const hasGeneralItems = params.rows.some((r) => !r.employeeRef.trim());
-      if (hasGeneralItems) {
+      if (hasGeneralItems && !isSupplement) {
         this.repo.deleteGeneralPlanItemsByReportAndTeam(report.id, params.defaultTeamKey);
       }
 
-      let generalIdx = 0;
-      params.rows.forEach((row, idx) => {
-        const ts = new Date(baseMs + idx).toISOString();
-        const ref = row.employeeRef.trim();
+      let generalIdx = isSupplement
+        ? existingPlanItems.filter((p) => p.teamKey === params.defaultTeamKey && !p.employeeId).length
+        : 0;
 
+      // Coalesce multiple rows for the same employee within this message so morning + afternoon tasks merge cleanly.
+      type CoalescedEmpRow = {
+        emp: Employee | null | undefined;
+        displayName: string;
+        teamKey: WorkReportTeamKey;
+        task1: string | null;
+        task2: string | null;
+        task3: string | null;
+        note: string | null;
+        orderIdx: number;
+      };
+      const coalescedEmployees = new Map<string, CoalescedEmpRow>();
+      const orderedEntries: Array<
+        | { kind: 'GENERAL'; row: (typeof params.rows)[number]; orderIdx: number }
+        | { kind: 'EMPLOYEE'; key: string }
+      > = [];
+
+      params.rows.forEach((row, idx) => {
+        const ref = row.employeeRef.trim();
         if (!ref) {
+          orderedEntries.push({ kind: 'GENERAL', row, orderIdx: idx });
+          return;
+        }
+
+        let emp = this.employees.findByCode(ref);
+        if (!emp) {
+          const resolved = resolveEmployeeName(ref, activeEmployees, {
+            senderTeamName: WORK_REPORT_TEAM_LABELS[params.defaultTeamKey] ?? submitter?.teamName ?? null,
+          });
+          if (resolved.status === 'MATCHED') {
+            emp = resolved.employee;
+          }
+        }
+        const displayName = emp ? `${emp.employeeCode} - ${emp.fullName}` : ref;
+        const teamKey =
+          inferTeamKeyFromText(emp?.teamName) ??
+          inferTeamKeyFromText(emp?.position) ??
+          params.defaultTeamKey;
+        touchedTeamKeys.add(teamKey);
+
+        const dedupeKey = emp ? `id:${emp.id}` : `ref:${displayName.toLocaleLowerCase('vi-VN')}`;
+        const existingGroup = coalescedEmployees.get(dedupeKey);
+        if (existingGroup) {
+          const merged = mergeTaskSlots(existingGroup, row);
+          existingGroup.task1 = merged.task1;
+          existingGroup.task2 = merged.task2;
+          existingGroup.task3 = merged.task3;
+          existingGroup.note = merged.note;
+        } else {
+          coalescedEmployees.set(dedupeKey, {
+            emp,
+            displayName,
+            teamKey,
+            task1: row.task1,
+            task2: row.task2,
+            task3: row.task3,
+            note: row.note,
+            orderIdx: idx,
+          });
+          orderedEntries.push({ kind: 'EMPLOYEE', key: dedupeKey });
+        }
+      });
+
+      for (const entry of orderedEntries) {
+        if (entry.kind === 'GENERAL') {
+          const row = entry.row;
+          const ts = new Date(baseMs + entry.orderIdx).toISOString();
           generalIdx += 1;
           const displayName = `Đầu việc #${generalIdx}`;
           this.repo.insertPlanItem({
@@ -507,57 +613,89 @@ export class WorkReportService {
             createdAt: ts,
             updatedAt: ts,
           });
-          if (row.task1) {
-            recordedLines.push(`${generalIdx}. ${row.task1}`);
+          const summary = [row.task1, row.task2, row.task3].filter(Boolean).join(' | ');
+          if (summary) {
+            recordedLines.push(`${recordedLines.length + 1}. ${summary}`);
           }
-          return;
+          continue;
         }
 
-        let emp = this.employees.findByCode(ref);
-        if (!emp) {
-          const resolved = resolveEmployeeName(ref, activeEmployees, {
-            senderTeamName: submitter?.teamName ?? null,
+        const item = coalescedEmployees.get(entry.key)!;
+        const ts = new Date(baseMs + item.orderIdx).toISOString();
+
+        if (isSupplement) {
+          const existingItem = existingPlanItems.find((p) => {
+            if (item.emp && p.employeeId === item.emp.id) return true;
+            if (p.employeeDisplayName.trim().toLowerCase() === item.displayName.trim().toLowerCase()) {
+              return true;
+            }
+            if (
+              item.emp &&
+              p.employeeDisplayName.trim().toLowerCase() === item.emp.fullName.trim().toLowerCase()
+            ) {
+              return true;
+            }
+            return false;
           });
-          if (resolved.status === 'MATCHED') {
-            emp = resolved.employee;
+          if (existingItem) {
+            const merged = mergeTaskSlots(
+              {
+                task1: existingItem.task1,
+                task2: existingItem.task2,
+                task3: existingItem.task3,
+                note: existingItem.note,
+              },
+              item,
+            );
+            this.repo.updatePlanItem({
+              id: existingItem.id,
+              teamKey: item.teamKey,
+              employeeDisplayName: item.displayName,
+              shiftTime: existingItem.shiftTime,
+              task1: merged.task1,
+              task1Pct: existingItem.task1Pct,
+              task2: merged.task2,
+              task2Pct: existingItem.task2Pct,
+              task3: merged.task3,
+              task3Pct: existingItem.task3Pct,
+              note: merged.note,
+              updatedAt: ts,
+            });
+            const taskSummary = [merged.task1, merged.task2, merged.task3].filter(Boolean).join(' | ');
+            recordedLines.push(`${recordedLines.length + 1}. ${item.displayName}: ${taskSummary}`);
+            continue;
           }
-        }
-        resolvedEmpByRowIdx.set(idx, emp);
-        const displayName = emp ? `${emp.employeeCode} - ${emp.fullName}` : ref;
-        const teamKey =
-          inferTeamKeyFromText(emp?.teamName) ??
-          inferTeamKeyFromText(emp?.position) ??
-          params.defaultTeamKey;
-
-        this.repo.deletePlanItemsByReportAndEmployeeName(report.id, displayName);
-        if (emp) {
-          this.repo.deletePlanItemsByReportAndEmployeeName(report.id, emp.fullName);
+        } else {
+          this.repo.deletePlanItemsByReportAndEmployeeName(report.id, item.displayName);
+          if (item.emp) {
+            this.repo.deletePlanItemsByReportAndEmployeeName(report.id, item.emp.fullName);
+          }
         }
 
         this.repo.insertPlanItem({
           id: newId(),
           reportId: report.id,
           planDate: params.planDate,
-          teamKey,
-          employeeId: emp?.id ?? null,
-          employeeDisplayName: displayName,
+          teamKey: item.teamKey,
+          employeeId: item.emp?.id ?? null,
+          employeeDisplayName: item.displayName,
           shiftTime: '4h30–9h30 và 14h30–17h30',
-          task1: row.task1,
+          task1: item.task1,
           task1Pct: null,
-          task2: row.task2,
+          task2: item.task2,
           task2Pct: null,
-          task3: row.task3,
+          task3: item.task3,
           task3Pct: null,
-          note: row.note,
+          note: item.note,
           submittedByEmployeeId: params.submittedByEmployeeId,
           sourceMessageId: params.sourceMessageId,
           createdAt: ts,
           updatedAt: ts,
         });
 
-        const taskSummary = [row.task1, row.task2, row.task3].filter(Boolean).join(' | ');
-        recordedLines.push(`${idx + 1}. ${displayName}: ${taskSummary}`);
-      });
+        const taskSummary = [item.task1, item.task2, item.task3].filter(Boolean).join(' | ');
+        recordedLines.push(`${recordedLines.length + 1}. ${item.displayName}: ${taskSummary}`);
+      }
 
       this.audit.record(
         ctx,
@@ -566,7 +704,8 @@ export class WorkReportService {
         {
           planDate: params.planDate,
           teamKey: params.defaultTeamKey,
-          savedCount: params.rows.length,
+          isSupplement,
+          savedCount: orderedEntries.length,
         },
       );
     });
@@ -576,40 +715,43 @@ export class WorkReportService {
     // Sync these items into `prevDate`'s right column (`NEXT_PLAN`) so Exporting Report D
     // automatically carries Plan D+1 on its `KẾ HOẠCH NGÀY KẾ TIẾP` half.
     const prevDate = addDaysIso(params.planDate, -1);
-    const syncSourceId = `plan-sync:${params.defaultTeamKey}`;
+    const savedPlanItems = this.repo.listPlanItems(reportIdForSync);
     inImmediateTransaction(this.db, () => {
       const prevReport = this.ensureReportRow(prevDate);
-      this.repo.deleteEntriesByReportTeamAndSource(
-        prevReport.id,
-        params.defaultTeamKey,
-        syncSourceId,
-      );
-      const existingNextCount = this.repo
-        .listEntries(prevReport.id)
-        .filter((e) => e.teamKey === params.defaultTeamKey && e.entryType === 'NEXT_PLAN').length;
-      const nowIso = this.clock.now().toISOString();
-      params.rows.forEach((row, idx) => {
-        const emp = resolvedEmpByRowIdx.get(idx);
-        const whoLabel = emp ? `${emp.fullName} (${emp.employeeCode})` : row.employeeRef.trim();
-        const text = whoLabel
-          ? `${whoLabel}: ${[row.task1, row.task2, row.task3].filter(Boolean).join(' | ')}`
-          : row.task1 ?? '';
-        if (!text.trim()) return;
-        this.repo.insertEntry({
-          id: newId(),
-          reportId: prevReport.id,
-          teamKey: params.defaultTeamKey,
-          entryType: 'NEXT_PLAN',
-          sortOrder: existingNextCount + idx + 1,
-          content: text.trim(),
-          adjustmentNote: null,
-          completionPct: null,
-          submittedByEmployeeId: params.submittedByEmployeeId,
-          sourceMessageId: syncSourceId,
-          createdAt: nowIso,
-          updatedAt: nowIso,
+      for (const tKey of touchedTeamKeys) {
+        const syncSourceId = `plan-sync:${tKey}`;
+        this.repo.deleteEntriesByReportTeamAndSource(prevReport.id, tKey, syncSourceId);
+        const existingNextCount = this.repo
+          .listEntries(prevReport.id)
+          .filter((e) => e.teamKey === tKey && e.entryType === 'NEXT_PLAN').length;
+        const nowIso = this.clock.now().toISOString();
+        const teamPlanItems = savedPlanItems.filter((p) => p.teamKey === tKey);
+        teamPlanItems.forEach((pItem, idx) => {
+          const emp = pItem.employeeId ? empById.get(pItem.employeeId) : undefined;
+          const whoLabel = emp
+            ? `${emp.fullName} (${emp.employeeCode})`
+            : pItem.employeeId || !pItem.employeeDisplayName.startsWith('Đầu việc #')
+              ? pItem.employeeDisplayName
+              : '';
+          const tasksText = [pItem.task1, pItem.task2, pItem.task3].filter(Boolean).join(' | ');
+          const text = whoLabel ? `${whoLabel}: ${tasksText}` : tasksText;
+          if (!text.trim()) return;
+          this.repo.insertEntry({
+            id: newId(),
+            reportId: prevReport.id,
+            teamKey: tKey,
+            entryType: 'NEXT_PLAN',
+            sortOrder: existingNextCount + idx + 1,
+            content: text.trim(),
+            adjustmentNote: null,
+            completionPct: null,
+            submittedByEmployeeId: params.submittedByEmployeeId,
+            sourceMessageId: syncSourceId,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
         });
-      });
+      }
     });
     await this.syncDailyReportExcel(prevDate);
 
@@ -623,7 +765,7 @@ export class WorkReportService {
     return {
       planDate: params.planDate,
       teamKey: params.defaultTeamKey,
-      savedCount: params.rows.length,
+      savedCount: recordedLines.length,
       recordedLines,
       approvedLeaveSummary,
     };

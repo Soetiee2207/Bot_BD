@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Clock, Pencil, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Check, Clock, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -11,13 +11,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import {
   Table,
   TableBody,
@@ -35,6 +28,22 @@ import { employeeService } from '@/services/employee.service';
 import { overtimeService } from '@/services/overtime.service';
 import type { Employee } from '@/types/employee.types';
 import type { OvertimeRecordItem } from '@/types/overtime.types';
+
+function normalizeSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+}
+
+function matchesEmployeeQuery(emp: Employee, rawQuery: string): boolean {
+  const q = normalizeSearchText(rawQuery);
+  if (!q) return true;
+  const hay = normalizeSearchText(`${emp.employeeCode} ${emp.fullName} ${emp.teamName ?? ''}`);
+  return q.split(/\s+/).every((token) => hay.includes(token));
+}
 
 export function OvertimePage() {
   const [records, setRecords] = useState<OvertimeRecordItem[]>([]);
@@ -64,9 +73,19 @@ export function OvertimePage() {
   // Adjust comp hours modal
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [adjustEmpId, setAdjustEmpId] = useState('');
+  const [adjustEmpFilter, setAdjustEmpFilter] = useState('');
   const [deltaHours, setDeltaHours] = useState('1');
   const [adjustReason, setAdjustReason] = useState('');
   const [adjusting, setAdjusting] = useState(false);
+
+  const selectedAdjustEmp = useMemo(
+    () => employees.find((e) => e.id === adjustEmpId) ?? null,
+    [employees, adjustEmpId],
+  );
+  const filteredAdjustEmployees = useMemo(
+    () => employees.filter((emp) => matchesEmployeeQuery(emp, adjustEmpFilter)),
+    [employees, adjustEmpFilter],
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -152,6 +171,7 @@ export function OvertimePage() {
       });
       toast.success('Đã điều chỉnh quỹ giờ nghỉ bù.');
       setAdjustOpen(false);
+      setAdjustEmpFilter('');
       setAdjustReason('');
       await loadData();
     } catch (err) {
@@ -349,15 +369,7 @@ export function OvertimePage() {
               />
               <div className="max-h-40 overflow-y-auto rounded-md border p-2 space-y-1">
                 {employees
-                  .filter((emp) => {
-                    const q = empFilter.trim().toLowerCase();
-                    if (!q) return true;
-                    return (
-                      emp.fullName.toLowerCase().includes(q) ||
-                      emp.employeeCode.toLowerCase().includes(q) ||
-                      (emp.teamName ?? '').toLowerCase().includes(q)
-                    );
-                  })
+                  .filter((emp) => matchesEmployeeQuery(emp, empFilter))
                   .map((emp) => {
                     const checked = selectedCodes.includes(emp.employeeCode);
                     return (
@@ -428,26 +440,79 @@ export function OvertimePage() {
       </Dialog>
 
       {/* ADJUST COMP HOURS MODAL */}
-      <Dialog open={adjustOpen} onOpenChange={setAdjustOpen}>
+      <Dialog
+        open={adjustOpen}
+        onOpenChange={(open) => {
+          setAdjustOpen(open);
+          if (!open) setAdjustEmpFilter('');
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Điều chỉnh quỹ giờ nghỉ bù</DialogTitle>
           </DialogHeader>
           <form onSubmit={(e) => void handleAdjust(e)} className="space-y-3">
-            <div className="space-y-1">
-              <label className="block text-xs font-medium">Nhân viên *</label>
-              <Select value={adjustEmpId} onValueChange={setAdjustEmpId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Chọn nhân viên" />
-                </SelectTrigger>
-                <SelectContent>
-                  {employees.map((emp) => (
-                    <SelectItem key={emp.id} value={emp.id}>
-                      {emp.employeeCode} - {emp.fullName} (Hiện còn: {emp.compHoursAvailable ?? 0}h)
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-medium">Nhân viên *</label>
+                {selectedAdjustEmp && (
+                  <span className="text-xs font-medium text-primary truncate">
+                    Đang chọn: {selectedAdjustEmp.employeeCode} - {selectedAdjustEmp.fullName} (
+                    {selectedAdjustEmp.compHoursAvailable ?? 0}h)
+                  </span>
+                )}
+              </div>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                <Input
+                  value={adjustEmpFilter}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setAdjustEmpFilter(next);
+                    const matches = employees.filter((emp) => matchesEmployeeQuery(emp, next));
+                    if (matches.length === 1) {
+                      setAdjustEmpId(matches[0]!.id);
+                    }
+                  }}
+                  placeholder="Nhập tên, mã NV hoặc tổ để tìm nhanh (không dấu được)..."
+                  className="pl-8"
+                  autoFocus
+                />
+              </div>
+              <div className="max-h-44 overflow-y-auto rounded-md border p-1 space-y-0.5">
+                {filteredAdjustEmployees.length === 0 ? (
+                  <p className="px-2 py-3 text-center text-xs text-muted-foreground">
+                    Không tìm thấy nhân viên phù hợp.
+                  </p>
+                ) : (
+                  filteredAdjustEmployees.map((emp) => {
+                    const isSelected = emp.id === adjustEmpId;
+                    return (
+                      <button
+                        key={emp.id}
+                        type="button"
+                        onClick={() => setAdjustEmpId(emp.id)}
+                        className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs transition-colors ${
+                          isSelected
+                            ? 'bg-primary/10 font-medium text-primary'
+                            : 'hover:bg-muted/60 text-foreground'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <Check className={`h-3.5 w-3.5 shrink-0 ${isSelected ? 'opacity-100' : 'opacity-0'}`} />
+                          <span className="truncate">
+                            {emp.employeeCode} - {emp.fullName}
+                            {emp.teamName ? ` (${emp.teamName})` : ''}
+                          </span>
+                        </span>
+                        <span className="ml-2 shrink-0 text-muted-foreground">
+                          Hiện còn: {emp.compHoursAvailable ?? 0}h
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
             </div>
             <div className="space-y-1">
               <label className="block text-xs font-medium">Số giờ điều chỉnh (+ tăng / - giảm) *</label>

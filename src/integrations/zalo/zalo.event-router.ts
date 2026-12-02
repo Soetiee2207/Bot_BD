@@ -26,6 +26,7 @@ import type { ZaloGroupService } from '../../services/zalo-group.service.js';
 import type { Clock } from '../../shared/clock.js';
 import { AppError } from '../../shared/errors.js';
 import type { ZaloBotManager } from './zalo.bot-manager.js';
+import { splitZaloMessageChunks } from './zalo.client.js';
 import {
   formatLeaveCreatedReply,
   formatZaloAmendReply,
@@ -102,6 +103,34 @@ export interface ZaloRouteOutcome {
   leaveRequestId?: string;
 }
 
+const WORK_REPORT_COMMAND_SET = new Set([
+  'bc',
+  'baocaongay',
+  'baocaongaybs',
+  'kh',
+  'khbs',
+  'kehoachngay',
+  'kehoachngaybs',
+]);
+const SHARED_BOT_COMMAND_SET = new Set(['dk', 'hd', 'intro']);
+
+function getBotScopeRejectionMessage(
+  botScope: ZaloBot['botScope'] | undefined,
+  command: string,
+): string | null {
+  if (!botScope || botScope === 'BOTH') return null;
+  const cmd = command.toLowerCase();
+  if (SHARED_BOT_COMMAND_SET.has(cmd)) return null;
+  const isWorkReportCmd = WORK_REPORT_COMMAND_SET.has(cmd);
+  if (botScope === 'LEAVE' && isWorkReportCmd) {
+    return 'Bot này là Bot Nghỉ phép — chỉ nhận lệnh xin nghỉ (xnt, xnp, xnol, xnb, xnl, xnbl, xnbt, xnbh, xnts, xnct), sửa/hủy/tra cứu và tăng ca (tc). Vui lòng nhắn báo cáo/kế hoạch công việc sang Bot Báo cáo công việc.';
+  }
+  if (botScope === 'WORK_REPORT' && !isWorkReportCmd) {
+    return 'Bot này là Bot Báo cáo công việc — chỉ nhận lệnh baocaongay, baocaongaybs, kehoachngay, kehoachngaybs. Vui lòng nhắn đơn xin nghỉ / tăng ca sang Bot Nghỉ phép.';
+  }
+  return null;
+}
+
 export class ZaloEventRouter {
   constructor(private readonly deps: ZaloEventRouterDeps) {}
 
@@ -116,7 +145,10 @@ export class ZaloEventRouter {
     text: string,
   ): Promise<void> {
     if (inboxEvent.replySent) return;
-    await client.sendMessage({ chat_id: chatId, text });
+    const chunks = splitZaloMessageChunks(text);
+    for (const chunk of chunks) {
+      await client.sendMessage({ chat_id: chatId, text: chunk });
+    }
     this.deps.inbox?.markReplySent(inboxEvent.id, this.deps.clock.now().toISOString());
   }
 
@@ -246,6 +278,17 @@ export class ZaloEventRouter {
 
     const parsed = multi.result;
 
+    const botScopeReject = getBotScopeRejectionMessage(bot?.botScope, parsed.command);
+    if (botScopeReject) {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        message.chat.id,
+        formatZaloErrorReply(botScopeReject, false, botCtx),
+      );
+      return { action: 'REPLIED_BUSINESS_ERROR' };
+    }
+
     if (parsed.kind === 'INVALID_SYNTAX') {
       await this.sendReplyAndTrack(
         client,
@@ -267,6 +310,19 @@ export class ZaloEventRouter {
     }
 
     if (parsed.kind === 'LOOKUP') {
+      if (group.groupType === 'WORK_REPORT') {
+        await this.sendReplyAndTrack(
+          client,
+          inboxEvent,
+          message.chat.id,
+          formatZaloErrorReply(
+            'Nhóm Làm Việc chỉ nhận báo cáo/kế hoạch công việc (baocaongay, baocaongaybs, kehoachngay, kehoachngaybs). Vui lòng tra cứu nghỉ phép tại Nhóm Lịch Nghỉ.',
+            false,
+            botCtx,
+          ),
+        );
+        return { action: 'REPLIED_BUSINESS_ERROR' };
+      }
       return this.handleLookupCommand({
         parsed,
         senderZaloUserId: message.from.id,
@@ -882,13 +938,26 @@ export class ZaloEventRouter {
       return senderCheck.outcome;
     }
     const senderEmployee = senderCheck.senderEmployee;
+    if (bot?.botScope === 'WORK_REPORT') {
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloErrorReply(
+          'Bot này là Bot Báo cáo công việc — chỉ nhận lệnh baocaongay, baocaongaybs, kehoachngay, kehoachngaybs. Vui lòng nhắn đơn xin nghỉ / tăng ca sang Bot Nghỉ phép.',
+          false,
+          botCtx,
+        ),
+      );
+      return { action: 'REPLIED_BUSINESS_ERROR' };
+    }
     if (group.groupType === 'WORK_REPORT') {
       await this.sendReplyAndTrack(
         client,
         inboxEvent,
         chatId,
         formatZaloErrorReply(
-          'Nhóm Làm Việc chỉ nhận lệnh baocaongay / baocaongaybs / kehoachngay. Vui lòng nhắn đơn xin nghỉ tại Nhóm Lịch Nghỉ.',
+          'Nhóm Làm Việc chỉ nhận lệnh baocaongay / baocaongaybs / kehoachngay / kehoachngaybs. Vui lòng nhắn đơn xin nghỉ tại Nhóm Lịch Nghỉ.',
           false,
           botCtx,
         ),
@@ -944,6 +1013,12 @@ export class ZaloEventRouter {
       }
 
       if (parsed.kind === 'WORK_REPORT' || parsed.kind === 'DAILY_PLAN') {
+        if (bot?.botScope === 'LEAVE') {
+          summaryLines.push(
+            `❌ Dòng ${lineNumber}: Bot Nghỉ phép không nhận lệnh báo cáo/kế hoạch ("${parsed.command}").`,
+          );
+          continue;
+        }
         summaryLines.push(`ℹ️ Dòng ${lineNumber}: Vui lòng gửi riêng lệnh "${parsed.command}".`);
         continue;
       }
@@ -1368,12 +1443,13 @@ export class ZaloEventRouter {
 
     const resolvedPerItem: Employee[][] = [];
     const resolveErrors: string[] = [];
+    const effectiveTeamContext = WORK_REPORT_TEAM_LABELS[teamKey] ?? parsed.teamHint ?? senderEmployee.teamName;
 
     parsed.doneItems.forEach((item, idx) => {
       const resolvedEmps: Employee[] = [];
       for (const ref of item.employeeRefs) {
         const res = this.deps.employees.resolveEmployeeByRef(ref, {
-          senderTeamName: senderEmployee.teamName,
+          senderTeamName: effectiveTeamContext,
         });
         if (res.status !== 'MATCHED') {
           resolveErrors.push(`Dòng ${idx + 1}: ${res.message}`);
@@ -1502,11 +1578,12 @@ export class ZaloEventRouter {
     }
 
     const resolveErrors: string[] = [];
+    const effectiveTeamContext = WORK_REPORT_TEAM_LABELS[teamKey] ?? parsed.teamHint ?? senderEmployee.teamName;
     const normalizedRows = parsed.rows.map((row, idx) => {
       const ref = row.employeeRef.trim();
       if (!ref) return row;
       const resolved = this.deps.employees.resolveEmployeeByRef(ref, {
-        senderTeamName: senderEmployee.teamName,
+        senderTeamName: effectiveTeamContext,
       });
       if (resolved.status !== 'MATCHED') {
         resolveErrors.push(`Dòng ${idx + 1}: ${resolved.message}`);
@@ -1536,6 +1613,7 @@ export class ZaloEventRouter {
       {
         planDate: parsed.planDate,
         defaultTeamKey: teamKey,
+        isSupplement: Boolean(parsed.isSupplement),
         rows: normalizedRows,
         submittedByEmployeeId: senderEmployee.id,
         sourceMessageId: messageId,
@@ -1545,8 +1623,11 @@ export class ZaloEventRouter {
 
     const dateDdMm = `${res.planDate.slice(8, 10)}/${res.planDate.slice(5, 7)}`;
     const teamLabel = WORK_REPORT_TEAM_LABELS[res.teamKey];
+    const headerTitle = parsed.isSupplement
+      ? `✅ Đã bổ sung Kế hoạch ngày ${dateDdMm} — ${teamLabel}`
+      : `✅ Đã ghi nhận Kế hoạch ngày ${dateDdMm} — ${teamLabel}`;
     const replyLines: string[] = [
-      `✅ Đã ghi nhận Kế hoạch ngày ${dateDdMm} — ${teamLabel}`,
+      headerTitle,
       `📋 Danh sách công việc đã ghi nhận (${res.savedCount} mục):`,
       ...res.recordedLines,
     ];

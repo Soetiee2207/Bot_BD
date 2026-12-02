@@ -1,5 +1,5 @@
 import type { Db } from '../database/connection.js';
-import type { ZaloBot, ZaloBotMode } from '../domain/entities.js';
+import type { ZaloBot, ZaloBotMode, ZaloBotScope } from '../domain/entities.js';
 
 interface ZaloBotRow {
   id: string;
@@ -8,6 +8,7 @@ interface ZaloBotRow {
   department: string;
   bot_name: string | null;
   mode: ZaloBotMode;
+  bot_scope: ZaloBotScope;
   is_active: number;
   is_default: number;
   bot_token_enc: string;
@@ -28,6 +29,7 @@ function map(row: ZaloBotRow): ZaloBot {
     department: row.department,
     botName: row.bot_name,
     mode: row.mode,
+    botScope: row.bot_scope ?? 'BOTH',
     isActive: row.is_active === 1,
     isDefault: row.is_default === 1,
     botTokenEnc: row.bot_token_enc,
@@ -52,17 +54,18 @@ export class ZaloBotRepository {
     this.db
       .prepare(
         `INSERT INTO zalo_bots (
-           id, code, name, department, bot_name, mode, is_active, is_default,
+           id, code, name, department, bot_name, mode, bot_scope, is_active, is_default,
            bot_token_enc, webhook_secret_enc, auto_register_groups, restrict_to_department,
            sender_title, footer_text, created_at, updated_at
          ) VALUES (
-           @id, @code, @name, @department, @botName, @mode, @isActive, @isDefault,
+           @id, @code, @name, @department, @botName, @mode, @botScope, @isActive, @isDefault,
            @botTokenEnc, @webhookSecretEnc, @autoRegisterGroups, @restrictToDepartment,
            @senderTitle, @footerText, @createdAt, @updatedAt
          )`,
       )
       .run({
         ...b,
+        botScope: b.botScope ?? 'BOTH',
         isActive: b.isActive ? 1 : 0,
         isDefault: b.isDefault ? 1 : 0,
         autoRegisterGroups: b.autoRegisterGroups ? 1 : 0,
@@ -79,6 +82,7 @@ export class ZaloBotRepository {
              department = @department,
              bot_name = @botName,
              mode = @mode,
+             bot_scope = @botScope,
              is_active = @isActive,
              is_default = @isDefault,
              bot_token_enc = @botTokenEnc,
@@ -92,6 +96,7 @@ export class ZaloBotRepository {
       )
       .run({
         ...b,
+        botScope: b.botScope ?? 'BOTH',
         isActive: b.isActive ? 1 : 0,
         isDefault: b.isDefault ? 1 : 0,
         autoRegisterGroups: b.autoRegisterGroups ? 1 : 0,

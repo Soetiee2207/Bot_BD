@@ -37,9 +37,11 @@ export type ZaloCommandCode =
   | 'tc'
   | 'bc'
   | 'kh'
+  | 'khbs'
   | 'baocaongay'
   | 'baocaongaybs'
-  | 'kehoachngay';
+  | 'kehoachngay'
+  | 'kehoachngaybs';
 
 export interface ParsedZaloLeaveCommand {
   kind: 'PARSED';
@@ -136,7 +138,8 @@ export interface ParsedZaloWorkReportCommand {
 
 export interface ParsedZaloDailyPlanCommand {
   kind: 'DAILY_PLAN';
-  command: 'kh' | 'kehoachngay';
+  command: 'kh' | 'khbs' | 'kehoachngay' | 'kehoachngaybs';
+  isSupplement?: boolean;
   teamHint: string | null;
   planDate: string; // YYYY-MM-DD
   rows: Array<{
@@ -256,30 +259,46 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function stripBotMentionPrefix(text: string, botNames: string[] = []): string {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith('@')) return trimmed;
+export function sanitizeZaloInputText(text: string): string {
+  return text
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ');
+}
 
-  // 1. Try exact configured bot names first (longest first so "Bot quản lý lịch nghỉ" wins over "Bot")
+export function stripBotMentionPrefix(text: string, botNames: string[] = []): string {
+  let current = sanitizeZaloInputText(text).trim();
+  if (!current.startsWith('@')) return current;
+
   const cleanNames = [...new Set(botNames.map((n) => n.trim()).filter((n) => n.length > 0))].sort(
     (a, b) => b.length - a.length,
   );
-  for (const name of cleanNames) {
-    const re = new RegExp(`^@${escapeRegex(name)}(?=\\s|$)`, 'i');
-    if (re.test(trimmed)) {
-      return trimmed.replace(re, '').trim();
+  const cmdLookahead =
+    '(?=\\/?(?:xnt|xnp|xnol|xnb|xnl|xnbl|xnbt|xnbh|xnts|xnct|xbl|xbt|xbh|xts|xct|xl|dk|hd|intro|dc|huy|tracuu|tc|baocaongaybs|baocaongay|kehoachngaybs|kehoachngay|khbs|bc|kh)(?:\\s|:|$))';
+  const repeatedFallbackRe = new RegExp(
+    `^(?:@[^\\r\\n/@]{1,80}?\\s+){1,5}${cmdLookahead}`,
+    'i',
+  );
+
+  // Loop so repeated @Bot mentions (e.g. "@Bot Nghỉ phép @Bot Nghỉ phép baocaongay ...") are all stripped.
+  for (let pass = 0; pass < 5 && current.startsWith('@'); pass++) {
+    let matchedConfigured = false;
+    for (const name of cleanNames) {
+      const re = new RegExp(`^@${escapeRegex(name)}(?=[\\s,:;]|$)`, 'i');
+      if (re.test(current)) {
+        current = current.replace(re, '').replace(/^[,:;]+\s*/, '').trim();
+        matchedConfigured = true;
+        break;
+      }
     }
+    if (matchedConfigured) continue;
+
+    if (repeatedFallbackRe.test(current)) {
+      current = current.replace(repeatedFallbackRe, '').trim();
+    }
+    break;
   }
 
-  // 2. Fallback: only strip leading @mention if it is immediately followed by one of our commands
-  //    (on the same line or the next line).
-  const fallbackRe =
-    /^@[^\r\n/]{1,80}?\s+(?=\/?(?:xnt|xnp|xnol|xnb|xnl|xnbl|xnbt|xnbh|xnts|xnct|xbl|xbt|xbh|xts|xct|xl|dk|hd|intro|dc|huy|tracuu|tc|baocaongaybs|baocaongay|kehoachngay|bc|kh)(?:\s|:|$))/i;
-  if (fallbackRe.test(trimmed)) {
-    return trimmed.replace(fallbackRe, '').trim();
-  }
-
-  return trimmed;
+  return current;
 }
 
 function parseSingleDate(raw: string, defaultYear: number): { iso: string; explicitYear: boolean } | null {
@@ -862,8 +881,8 @@ export function parseZaloLeaveCommand(
   if (/^\/?(?:baocaongaybs|baocaongay|bc)(?:\s|:|$)/i.test(stripped)) {
     return parseZaloWorkReportBlock(stripped, opts, { parseSingleDate, parseEmployeeRefList });
   }
-  if (/^\/?(?:kehoachngay|kh)(?:\s|:|$)/i.test(stripped)) {
-    return parseZaloDailyPlanBlock(stripped, opts, { parseSingleDate });
+  if (/^\/?(?:kehoachngaybs|kehoachngay|khbs|kh)(?:\s|:|$)/i.test(stripped)) {
+    return parseZaloDailyPlanBlock(stripped, opts, { parseSingleDate, parseEmployeeRefList });
   }
   const cmdMatch =
     /^\/?(xnt|xnp|xnol|xnb|xnl|xnbl|xnbt|xnbh|xnts|xnct|xbl|xbt|xbh|xts|xct|xl|dk|hd|intro|dc|huy|tracuu|tc)(?:\s+([\s\S]*))?$/i.exec(
@@ -875,7 +894,7 @@ export function parseZaloLeaveCommand(
 
   const command = cmdMatch[1]!.toLowerCase() as Exclude<
     ZaloCommandCode,
-    'bc' | 'kh' | 'baocaongay' | 'baocaongaybs' | 'kehoachngay'
+    'bc' | 'kh' | 'khbs' | 'baocaongay' | 'baocaongaybs' | 'kehoachngay' | 'kehoachngaybs'
   >;
   const rest = (cmdMatch[2] ?? '').trim();
 
@@ -1070,7 +1089,7 @@ export function parseZaloMultiLineMessage(
   opts: ZaloCommandParserOptions,
 ): ZaloMultiLineResult {
   const stripped = stripBotMentionPrefix(rawText, opts.botNames ?? []);
-  if (/^\/?(?:bc|kh|baocaongay|baocaongaybs|kehoachngay)(?:\s|:|$)/i.test(stripped)) {
+  if (/^\/?(?:bc|kh|khbs|baocaongay|baocaongaybs|kehoachngay|kehoachngaybs)(?:\s|:|$)/i.test(stripped)) {
     const block = parseZaloLeaveCommand(stripped, { ...opts, botNames: [] });
     if (block.kind === 'NOT_A_COMMAND') return { kind: 'NOT_A_COMMAND' };
     return { kind: 'SINGLE', result: block };

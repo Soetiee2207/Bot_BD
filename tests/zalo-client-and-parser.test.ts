@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { formatLeaveExcelSymbol } from '../src/domain/leave.js';
-import { ZaloApiError, ZaloBotClient, redactBotToken } from '../src/integrations/zalo/zalo.client.js';
+import {
+  ZaloApiError,
+  ZaloBotClient,
+  redactBotToken,
+  splitZaloMessageChunks,
+} from '../src/integrations/zalo/zalo.client.js';
 import { parseZaloLeaveCommand, stripBotMentionPrefix } from '../src/integrations/zalo/zalo.parser.js';
 
 describe('Task 04.2B – Zalo Bot Client', () => {
@@ -579,8 +584,234 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
     const helpText = formatZaloHelpReply();
     expect(helpText.length).toBeLessThanOrEqual(1900);
-    for (const code of ['xnt', 'xnp', 'xnol', 'xnb', 'xnl', 'xnbl', 'xnbt', 'xnbh', 'xnts', 'xnct']) {
+    for (const code of [
+      'dk',
+      'intro',
+      'hd',
+      'xnt',
+      'xnp',
+      'xnol',
+      'xnb',
+      'xnl',
+      'xnbl',
+      'xnbt',
+      'xnbh',
+      'xnts',
+      'xnct',
+      'dc',
+      'huy',
+      'tc',
+      'tracuu',
+      'baocaongay',
+      'baocaongaybs',
+      'bc',
+      'kehoachngay',
+      'kehoachngaybs',
+      'kh',
+      'khbs',
+    ]) {
       expect(helpText).toContain(code);
     }
+  });
+
+  it('parses long multi-line daily plans with section headers, comma/plus employee lists, wrapped lines, zero-width chars, and kehoachngaybs, and splits long replies cleanly', () => {
+    const rawPlan = [
+      '\u200B@Bot quản lý lịch nghỉ\u00A0',
+      'kehoachngay 02/12:',
+      '- Tổ Lái Máy',
+      '- C. Chinh : Kiểm tra máy,',
+      'hỗ trợ CV',
+      '- C. Hằng : Cắt green : 3,4,5',
+      '- C. Lâm : Cắt green : 1,8,11',
+      '- C. Hương( bunker) : Cào vết bunker',
+      'Cắt green xong :',
+      'Hằng : Cắt vòng collar 18 hố',
+      'Lâm, C. Hương( bunker) : Cắt bc35 xung quanh green',
+      'vườn ươm 13 tee 14',
+      'Buổi chiều : Đông , Hưng : Nghỉ bù',
+    ].join('\n');
+
+    const parsed = parseZaloLeaveCommand(rawPlan, parserOpts);
+    expect(parsed).toEqual({
+      kind: 'DAILY_PLAN',
+      command: 'kehoachngay',
+      teamHint: 'Tổ Lái Máy',
+      planDate: '2026-12-02',
+      rows: [
+        { employeeRef: 'C. Chinh', task1: 'Kiểm tra máy, hỗ trợ CV', task2: null, task3: null, note: null },
+        { employeeRef: 'C. Hằng', task1: 'Cắt green : 3,4,5', task2: null, task3: null, note: null },
+        { employeeRef: 'C. Lâm', task1: 'Cắt green : 1,8,11', task2: null, task3: null, note: null },
+        { employeeRef: 'C. Hương( bunker)', task1: 'Cào vết bunker', task2: null, task3: null, note: null },
+        { employeeRef: 'Hằng', task1: null, task2: 'Cắt vòng collar 18 hố', task3: null, note: null },
+        { employeeRef: 'Lâm', task1: null, task2: 'Cắt bc35 xung quanh green vườn ươm 13 tee 14', task3: null, note: null },
+        { employeeRef: 'C. Hương( bunker)', task1: null, task2: 'Cắt bc35 xung quanh green vườn ươm 13 tee 14', task3: null, note: null },
+        { employeeRef: 'Đông', task1: null, task2: null, task3: 'Nghỉ bù', note: null },
+        { employeeRef: 'Hưng', task1: null, task2: null, task3: 'Nghỉ bù', note: null },
+      ],
+    });
+
+    const sup = parseZaloLeaveCommand(
+      `@Bot quản lý lịch nghỉ kehoachngaybs Tổ Cảnh quan 02/12:\n---- Giang + Anh Thước: Bón phân 50kg cho cây ngâu`,
+      parserOpts,
+    );
+    expect(sup).toEqual({
+      kind: 'DAILY_PLAN',
+      command: 'kehoachngaybs',
+      isSupplement: true,
+      teamHint: 'Tổ Cảnh quan',
+      planDate: '2026-12-02',
+      rows: [
+        { employeeRef: 'Giang', task1: 'Bón phân 50kg cho cây ngâu', task2: null, task3: null, note: null },
+        { employeeRef: 'Anh Thước', task1: 'Bón phân 50kg cho cây ngâu', task2: null, task3: null, note: null },
+      ],
+    });
+
+    const longReply = Array.from({ length: 45 }, (_, i) => `${i + 1}. Nhân sự ${i + 1}: Công việc dài dòng số ${i + 1} trên sân`).join('\n');
+    const chunks = splitZaloMessageChunks(longReply, 2000);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(2000);
+    }
+    expect(chunks.join('\n')).toBe(longReply);
+
+    // Real-world baocaongay with headcount labels and chemical dosage colons must not treat them as employee names
+    const realBc = parseZaloLeaveCommand(
+      [
+        'baocaongay Tổ Phun tưới 01/12:',
+        '1. Phun phân, thuốc phòng bệnh trên tee 18 hố',
+        '- Ridomil gold: 3kg.',
+        '- Phân canxi nitrat can03 : 5kg pha 380 lít nước.',
+        'Sáng : quân số đi làm 4/5',
+        'Chiều : quân số đi làm 4/5',
+      ].join('\n'),
+      parserOpts,
+    );
+    expect(realBc).toMatchObject({
+      kind: 'WORK_REPORT',
+      command: 'baocaongay',
+      teamHint: 'Tổ Phun tưới',
+      reportDate: '2026-12-01',
+    });
+    if (realBc.kind === 'WORK_REPORT') {
+      expect(realBc.doneItems.every((item) => item.employeeRefs.length === 0)).toBe(true);
+      expect(realBc.doneItems).toHaveLength(5);
+    }
+
+    // Repeated @Bot mention + indented bullets + trailing spaces
+    const doubleMentionBc = parseZaloLeaveCommand(
+      [
+        '@Bot Nghỉ phép @Bot Nghỉ phép baocaongay Tổ Lái Máy 01/12:                                             ',
+        '    - Vệ sinh trên green                                                          ',
+        '    - Cắt green 18 hố, 4 green tập                                                ',
+        '    - Thổi vệ sinh trên sân',
+      ].join('\n'),
+      { ...parserOpts, botNames: ['Bot Nghỉ phép'] },
+    );
+    expect(doubleMentionBc).toMatchObject({
+      kind: 'WORK_REPORT',
+      command: 'baocaongay',
+      teamHint: 'Tổ Lái Máy',
+      reportDate: '2026-12-01',
+      doneItems: [
+        { employeeRefs: [], content: 'Vệ sinh trên green' },
+        { employeeRefs: [], content: 'Cắt green 18 hố, 4 green tập' },
+        { employeeRefs: [], content: 'Thổi vệ sinh trên sân' },
+      ],
+    });
+
+    // Wrapped line containing pipe (`|`) inside a colon-prefixed multi-employee plan row
+    const wrappedPipePlan = parseZaloLeaveCommand(
+      [
+        '@Bot Nghỉ phép kehoachngay Tổ Cảnh quan 02/12:',
+        '    - Giang, Anh Thước : Bón phân (15-15-15+TE 50kg) cho toàn',
+        '    bộ cây ngâu ở hố 4/7/18, tưới nước sau khi bón | Tưới phân (10-05-30 3kg) cho',
+        '    cây hạnh phúc, trầu cau ở kios hố 3/7/12/16 và cây ngâu hố 4',
+        '    - Chị Lệ : Làm cỏ dại',
+      ].join('\n'),
+      { ...parserOpts, botNames: ['Bot Nghỉ phép'] },
+    );
+    expect(wrappedPipePlan).toEqual({
+      kind: 'DAILY_PLAN',
+      command: 'kehoachngay',
+      teamHint: 'Tổ Cảnh quan',
+      planDate: '2026-12-02',
+      rows: [
+        {
+          employeeRef: 'Giang',
+          task1: 'Bón phân (15-15-15+TE 50kg) cho toàn bộ cây ngâu ở hố 4/7/18, tưới nước sau khi bón',
+          task2: 'Tưới phân (10-05-30 3kg) cho cây hạnh phúc, trầu cau ở kios hố 3/7/12/16 và cây ngâu hố 4',
+          task3: null,
+          note: null,
+        },
+        {
+          employeeRef: 'Anh Thước',
+          task1: 'Bón phân (15-15-15+TE 50kg) cho toàn bộ cây ngâu ở hố 4/7/18, tưới nước sau khi bón',
+          task2: 'Tưới phân (10-05-30 3kg) cho cây hạnh phúc, trầu cau ở kios hố 3/7/12/16 và cây ngâu hố 4',
+          task3: null,
+          note: null,
+        },
+        {
+          employeeRef: 'Chị Lệ',
+          task1: 'Làm cỏ dại',
+          task2: null,
+          task3: null,
+          note: null,
+        },
+      ],
+    });
+
+    // Inline "Việc chung:", "Theo người ... Hoàn thành: [Số] Ghi chú: ..." syntax
+    const structuredBc = parseZaloLeaveCommand(
+      [
+        'baocaongay Tổ Lái Máy 02/12:',
+        '- Việc chung: Vệ sinh trên green',
+        '- Theo người Lưu Văn Công, Hoàng Văn Thiết: Cắt green 1-9 4h30 - 9h30 Hoàn thành: 90 Ghi chú: Thiếu lọc dầu',
+      ].join('\n'),
+      parserOpts,
+    );
+    expect(structuredBc).toEqual({
+      kind: 'WORK_REPORT',
+      command: 'baocaongay',
+      isSupplement: false,
+      teamHint: 'Tổ Lái Máy',
+      reportDate: '2026-12-02',
+      doneItems: [
+        {
+          employeeRefs: [],
+          content: 'Vệ sinh trên green',
+          timeRange: null,
+          completionPct: null,
+          adjustmentNote: null,
+        },
+        {
+          employeeRefs: ['Lưu Văn Công', 'Hoàng Văn Thiết'],
+          content: 'Cắt green 1-9',
+          timeRange: '4h30 - 9h30',
+          completionPct: '90%',
+          adjustmentNote: 'Thiếu lọc dầu',
+        },
+      ],
+      nextPlanItems: [],
+    });
+
+    const structuredKh = parseZaloLeaveCommand(
+      [
+        'kehoachngay Tổ Lái Máy 03/12:',
+        'Việc chung: Tưới green 4h30',
+        'Theo người: C. Hằng, C. Lâm: Cắt green 1-9 | Cắt collar 18 hố',
+      ].join('\n'),
+      parserOpts,
+    );
+    expect(structuredKh).toEqual({
+      kind: 'DAILY_PLAN',
+      command: 'kehoachngay',
+      teamHint: 'Tổ Lái Máy',
+      planDate: '2026-12-03',
+      rows: [
+        { employeeRef: '', task1: 'Tưới green 4h30', task2: null, task3: null, note: null },
+        { employeeRef: 'C. Hằng', task1: 'Cắt green 1-9', task2: 'Cắt collar 18 hố', task3: null, note: null },
+        { employeeRef: 'C. Lâm', task1: 'Cắt green 1-9', task2: 'Cắt collar 18 hố', task3: null, note: null },
+      ],
+    });
   });
 });

@@ -19,7 +19,7 @@ import {
 } from '@/components/ui/select';
 import { normalizeApiError } from '@/services/api.client';
 import { zaloBotService } from '@/services/zalo-bot.service';
-import type { ZaloBot, ZaloBotMode } from '@/types/zalo-bot.types';
+import type { ZaloBot, ZaloBotMode, ZaloBotScope } from '@/types/zalo-bot.types';
 
 export interface BotFormDialogProps {
   open: boolean;
@@ -34,6 +34,7 @@ export function BotFormDialog({ open, editingBot, onOpenChange, onSaved }: BotFo
   const [botDepartment, setBotDepartment] = useState('BD');
   const [botMentionName, setBotMentionName] = useState('');
   const [botMode, setBotMode] = useState<ZaloBotMode>('polling');
+  const [botScope, setBotScope] = useState<ZaloBotScope>('BOTH');
   const [botToken, setBotToken] = useState('');
   const [showBotToken, setShowBotToken] = useState(false);
   const [webhookSecret, setWebhookSecret] = useState('');
@@ -53,6 +54,7 @@ export function BotFormDialog({ open, editingBot, onOpenChange, onSaved }: BotFo
       setBotDepartment(editingBot.department);
       setBotMentionName(editingBot.botName ?? '');
       setBotMode(editingBot.mode);
+      setBotScope(editingBot.botScope ?? 'BOTH');
       setBotToken('');
       setShowBotToken(false);
       setWebhookSecret('');
@@ -67,6 +69,7 @@ export function BotFormDialog({ open, editingBot, onOpenChange, onSaved }: BotFo
       setBotDepartment('BD');
       setBotMentionName('');
       setBotMode('polling');
+      setBotScope('LEAVE');
       setBotToken('');
       setShowBotToken(false);
       setWebhookSecret('');
@@ -101,6 +104,7 @@ export function BotFormDialog({ open, editingBot, onOpenChange, onSaved }: BotFo
         department: botDepartment.trim(),
         botName: botMentionName.trim() || null,
         mode: botMode,
+        botScope,
         isActive: botIsActive,
         ...(webhookSecret.trim() ? { webhookSecret: webhookSecret.trim() } : {}),
         autoRegisterGroups,
@@ -225,6 +229,30 @@ export function BotFormDialog({ open, editingBot, onOpenChange, onSaved }: BotFo
                 </SelectContent>
               </Select>
             </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs font-medium">Phạm vi chức năng Bot</label>
+            <Select
+              value={botScope}
+              onValueChange={(v) => setBotScope(v as ZaloBotScope)}
+              disabled={saving}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="LEAVE">
+                  Bot Nghỉ phép (chỉ nhận & hiển thị lệnh xin nghỉ, sửa/hủy, tăng ca, tra cứu)
+                </SelectItem>
+                <SelectItem value="WORK_REPORT">
+                  Bot Báo cáo công việc (chỉ nhận & hiển thị baocaongay, kehoachngay)
+                </SelectItem>
+                <SelectItem value="BOTH">
+                  Cả hai (Nghỉ phép + Báo cáo công việc)
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
           <div className="space-y-1">

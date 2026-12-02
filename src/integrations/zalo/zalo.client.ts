@@ -12,6 +12,50 @@ export const ZALO_MAX_POLLING_TIMEOUT_SECONDS = 25;
 export const ZALO_DEFAULT_POLLING_TIMEOUT_SECONDS = 20;
 export const ZALO_MAX_MESSAGE_LENGTH = 2000;
 
+/**
+ * Splits a long reply into Zalo-safe chunks (`<= maxLength`), breaking on line
+ * boundaries whenever possible so long daily plans/reports are never truncated.
+ */
+export function splitZaloMessageChunks(
+  text: string,
+  maxLength = ZALO_MAX_MESSAGE_LENGTH,
+): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (trimmed.length <= maxLength) return [trimmed];
+
+  const chunks: string[] = [];
+  let current = '';
+
+  const pushCurrent = () => {
+    if (current.trim().length > 0) {
+      chunks.push(current.trim());
+    }
+    current = '';
+  };
+
+  for (const line of trimmed.split('\n')) {
+    if (line.length > maxLength) {
+      pushCurrent();
+      for (let i = 0; i < line.length; i += maxLength) {
+        chunks.push(line.slice(i, i + maxLength));
+      }
+      continue;
+    }
+
+    const candidate = current.length === 0 ? line : `${current}\n${line}`;
+    if (candidate.length <= maxLength) {
+      current = candidate;
+    } else {
+      pushCurrent();
+      current = line;
+    }
+  }
+
+  pushCurrent();
+  return chunks;
+}
+
 export function redactBotToken(input: string, token?: string | null): string {
   let out = input;
   if (token && token.length > 0) {

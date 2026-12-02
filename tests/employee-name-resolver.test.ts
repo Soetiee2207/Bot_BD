@@ -157,13 +157,20 @@ describe('EmployeeNameResolver', () => {
     const hungUnaccented = resolveEmployeeName('hung', BD_EMPLOYEES, { senderTeamName: 'Tổ Máy' });
     expect(hungUnaccented.status).toBe('AMBIGUOUS');
 
-    // ly: Tổ Máy -> Lương Thị Lý; Tổ Phun tưới -> AMBIGUOUS
+    // ly: Tổ Máy / Tổ Lái Máy -> Lương Thị Lý; Tổ Phun tưới -> AMBIGUOUS (with distinct full-name hints)
     const lyToMay = resolveEmployeeName('Lý', BD_EMPLOYEES, { senderTeamName: 'Tổ Máy' });
     expect(lyToMay.status).toBe('MATCHED');
     if (lyToMay.status === 'MATCHED') expect(lyToMay.employee.employeeCode).toBe('2044');
 
+    const lyToLaiMay = resolveEmployeeName('C. Lý', BD_EMPLOYEES, { senderTeamName: 'Tổ Lái Máy' });
+    expect(lyToLaiMay.status).toBe('MATCHED');
+    if (lyToLaiMay.status === 'MATCHED') expect(lyToLaiMay.employee.employeeCode).toBe('2044');
+
     const lyPhunTuoi = resolveEmployeeName('Lý', BD_EMPLOYEES, { senderTeamName: 'Tổ Phun tưới & BVTV' });
     expect(lyPhunTuoi.status).toBe('AMBIGUOUS');
+    if (lyPhunTuoi.status === 'AMBIGUOUS') {
+      expect(lyPhunTuoi.message).toContain('Nguyễn Thị Lý hoặc Nguyễn Văn Lý');
+    }
 
     // thuy: unique per team -> matches per team, AMBIGUOUS without team
     const thuyCanhQuan = resolveEmployeeName('thuy', BD_EMPLOYEES, { senderTeamName: 'Tổ Cảnh quan' });

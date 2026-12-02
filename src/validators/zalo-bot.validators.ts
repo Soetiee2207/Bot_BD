@@ -6,6 +6,7 @@ import {
 } from '../integrations/zalo/zalo.templates.js';
 
 const botModeSchema = z.enum(['disabled', 'polling', 'webhook']);
+const botScopeSchema = z.enum(['LEAVE', 'WORK_REPORT', 'BOTH']);
 
 export const zaloBotCreateSchema = z
   .object({
@@ -28,6 +29,7 @@ export const zaloBotCreateSchema = z
       .max(100, 'Phòng ban tối đa 100 ký tự.'),
     botName: z.string().trim().max(100, 'Tên @BotName tối đa 100 ký tự.').nullish(),
     mode: botModeSchema.optional().default('polling'),
+    botScope: botScopeSchema.optional().default('BOTH'),
     isActive: z.boolean().optional().default(true),
     botToken: z
       .string({ error: 'Bot Token là bắt buộc.' })
@@ -72,6 +74,7 @@ export const zaloBotUpdateSchema = z
     department: z.string().trim().min(1, 'Phòng ban không được rỗng.').max(100).optional(),
     botName: z.string().trim().max(100).nullable().optional(),
     mode: botModeSchema.optional(),
+    botScope: botScopeSchema.optional(),
     isActive: z.boolean().optional(),
     botToken: z
       .string()

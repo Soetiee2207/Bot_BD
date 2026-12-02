@@ -619,4 +619,350 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     });
     expect(delTpl.statusCode).toBe(409);
   });
+
+  it('merges multi-slot tasks for the same employee, resolves (bunker)/(green) hints, appends kehoachngaybs, and chunks replies > 2000 chars', async () => {
+    const sentMessages: Array<{ chat_id: string; text: string }> = [];
+    const mockClient: ZaloClientPort = {
+      getMe: vi.fn(async () => ({ id: '1906', account_name: 'bot.bd', account_type: 'BASIC', can_join_groups: true })),
+      getUpdates: vi.fn(async () => null),
+      sendMessage: vi.fn(async (params) => {
+        sentMessages.push({ chat_id: params.chat_id, text: params.text });
+        return { message_id: `sent-${sentMessages.length}`, date: Date.now() };
+      }),
+      setWebhook: vi.fn(async () => true),
+      deleteWebhook: vi.fn(async () => ({ url: '', updated_at: Date.now() })),
+    };
+
+    const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hrmb-wr-long-'));
+    tmpDirs.push(storageDir);
+
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
+      DATABASE_PATH: ':memory:',
+      ZALO_MODE: 'disabled',
+      WORK_REPORT_STORAGE_DIR: storageDir,
+    });
+    const db = openDatabase(':memory:');
+    runMigrations(db);
+    dbClose = () => db.close();
+
+    const container = createContainer(db, config, fixedClock(DEFAULT_TEST_NOW), { zaloClient: mockClient });
+    const admin = await container.services.auth.initializeAdmin({
+      username: 'admin',
+      password: 'StrongPassword123',
+      fullName: 'Admin BD',
+    });
+    const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
+    container.services.zaloGroups.create(
+      { zaloGroupId: 'grp-work-long', name: 'Nhóm Làm Việc', groupType: 'WORK_REPORT', isActive: true },
+      adminActor,
+    );
+
+    container.services.employees.create(
+      {
+        employeeCode: '2001',
+        fullName: 'Nguyễn Thị Chinh',
+        department: 'BD',
+        teamName: 'Tổ Lái Máy',
+        zaloUserId: 'z-chinh',
+        canRegisterZalo: true,
+      },
+      adminActor,
+    );
+    container.services.employees.create(
+      { employeeCode: '3001', fullName: 'Nguyễn Thị Hằng', department: 'BD', teamName: 'Tổ Lái Máy' },
+      adminActor,
+    );
+    container.services.employees.create(
+      { employeeCode: '3002', fullName: 'Bùi Thị Hương', department: 'BD', teamName: 'Tổ Lái Máy' },
+      adminActor,
+    );
+    container.services.employees.create(
+      { employeeCode: '3003', fullName: 'Mai Thị Hương', department: 'BD', teamName: 'Tổ Lái Máy' },
+      adminActor,
+    );
+
+    const { zaloInbox } = container.repositories;
+    const { zaloWorker } = container.integrations;
+
+    const longTasks = Array.from({ length: 32 }, (_, i) => `- Công việc chung chi tiết số ${i + 1} - kiểm tra khu vực sân golf và vệ sinh tuyến đường ${i + 1}`).join('\n');
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-long-kh',
+      zaloChatId: 'grp-work-long',
+      zaloUserId: 'z-chinh',
+      payload: makeGroupMsg(
+        'msg-long-kh',
+        'z-chinh',
+        'grp-work-long',
+        [
+          'kehoachngay 02/12:',
+          '- Tổ Lái Máy',
+          '- C. Hằng : Cắt green : 3,4,5',
+          '- C. Hương (green) : Cắt green : 10,15,17',
+          '- C. Hương( bunker) : Cào vết bunker',
+          'Cắt green xong :',
+          'Hằng : Cắt vòng collar 18 hố',
+          'Buổi chiều : Hằng : Vệ sinh máy cắt',
+          longTasks,
+        ].join('\n'),
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+
+    // Long reply should be chunked across >= 2 Zalo messages, each <= 2000 chars
+    expect(sentMessages.length).toBeGreaterThanOrEqual(2);
+    for (const m of sentMessages) {
+      expect(m.text.length).toBeLessThanOrEqual(2000);
+    }
+    const combinedReply = sentMessages.map((m) => m.text).join('\n');
+    expect(combinedReply).toContain('3001 - Nguyễn Thị Hằng: Cắt green : 3,4,5 | Cắt vòng collar 18 hố | Vệ sinh máy cắt');
+    expect(combinedReply).toContain('3002 - Bùi Thị Hương: Cắt green : 10,15,17');
+    expect(combinedReply).toContain('3003 - Mai Thị Hương: Cào vết bunker');
+
+    // Supplemental plan (`kehoachngaybs`) merges into task2 without erasing task1
+    const beforeSupCount = sentMessages.length;
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-long-khbs',
+      zaloChatId: 'grp-work-long',
+      zaloUserId: 'z-chinh',
+      payload: makeGroupMsg(
+        'msg-long-khbs',
+        'z-chinh',
+        'grp-work-long',
+        'kehoachngaybs 02/12:\nCắt green xong :\nC. Hương (green), C. Hương( bunker) : Cắt bc35 gốc cây',
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+    expect(sentMessages[beforeSupCount]!.text).toContain('Đã bổ sung Kế hoạch ngày 02/12');
+
+    const view = await container.services.workReports.getDailyView('2026-12-01');
+    const buiHuong = view.nextDayPlan.planItems.find((p) => p.employeeDisplayName.includes('Bùi Thị Hương'));
+    const maiHuong = view.nextDayPlan.planItems.find((p) => p.employeeDisplayName.includes('Mai Thị Hương'));
+    const hang = view.nextDayPlan.planItems.find((p) => p.employeeDisplayName.includes('Nguyễn Thị Hằng'));
+    expect(hang?.task1).toBe('Cắt green : 3,4,5');
+    expect(hang?.task2).toBe('Cắt vòng collar 18 hố');
+    expect(hang?.task3).toBe('Vệ sinh máy cắt');
+    expect(buiHuong?.task1).toBe('Cắt green : 10,15,17');
+    expect(buiHuong?.task2).toBe('Cắt bc35 gốc cây');
+    expect(maiHuong?.task1).toBe('Cào vết bunker');
+    expect(maiHuong?.task2).toBe('Cắt bc35 gốc cây');
+
+    // Team hint in command ("Tổ Lái Máy") disambiguates duplicate names even when sender has no teamName
+    container.services.employees.create(
+      {
+        employeeCode: '2000',
+        fullName: 'Quản Lý Chung',
+        department: 'BD',
+        teamName: null,
+        zaloUserId: 'z-manager-noteam',
+        canRegisterZalo: true,
+      },
+      adminActor,
+    );
+    container.services.employees.create(
+      { employeeCode: '2044', fullName: 'Lương Thị Lý', department: 'BD', teamName: 'Tổ Máy' },
+      adminActor,
+    );
+    container.services.employees.create(
+      { employeeCode: '2010', fullName: 'Nguyễn Thị Lý', department: 'BD', teamName: 'Tổ Phun tưới & BVTV' },
+      adminActor,
+    );
+
+    const beforeTeamHintCount = sentMessages.length;
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-kh-team-hint-disambig',
+      zaloChatId: 'grp-work-long',
+      zaloUserId: 'z-manager-noteam',
+      payload: makeGroupMsg(
+        'msg-kh-team-hint-disambig',
+        'z-manager-noteam',
+        'grp-work-long',
+        'kehoachngay Tổ Lái Máy 03/12:\n- C. Lý : Vệ sinh green, cỏ cắt rough',
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    await zaloWorker.drainAvailable();
+    expect(sentMessages[beforeTeamHintCount]!.text).toContain('2044 - Lương Thị Lý');
+  });
+
+  it('isolates LEAVE bot and WORK_REPORT bot commands, hd/intro replies, and rejections', async () => {
+    const leaveReplies: string[] = [];
+    const reportReplies: string[] = [];
+    const makeMockClient = (bucket: string[]): ZaloClientPort => ({
+      getMe: vi.fn(async () => ({ id: '1906', account_name: 'bot.bd', account_type: 'BASIC', can_join_groups: true })),
+      getUpdates: vi.fn(async () => null),
+      sendMessage: vi.fn(async (params) => {
+        bucket.push(params.text);
+        return { message_id: `sent-${bucket.length}`, date: Date.now() };
+      }),
+      setWebhook: vi.fn(async () => true),
+      deleteWebhook: vi.fn(async () => ({ url: '', updated_at: Date.now() })),
+    });
+
+    const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hrmb-bot-scope-'));
+    tmpDirs.push(storageDir);
+
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
+      DATABASE_PATH: ':memory:',
+      ZALO_MODE: 'disabled',
+      WORK_REPORT_STORAGE_DIR: storageDir,
+    });
+    const db = openDatabase(':memory:');
+    runMigrations(db);
+    dbClose = () => db.close();
+
+    const leaveClient = makeMockClient(leaveReplies);
+    const reportClient = makeMockClient(reportReplies);
+    const container = createContainer(db, config, fixedClock(DEFAULT_TEST_NOW), {
+      zaloClient: leaveClient,
+      zaloClientFactory: (bot) => (bot.botScope === 'WORK_REPORT' ? reportClient : leaveClient),
+    });
+
+    const admin = await container.services.auth.initializeAdmin({
+      username: 'admin',
+      password: 'StrongPassword123',
+      fullName: 'Admin BD',
+    });
+    const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
+
+    const leaveBot = await container.services.zaloBots.create(
+      {
+        code: 'bd-nghi-phep',
+        name: 'Bot Nghỉ phép BD',
+        department: 'BD',
+        botName: 'Bot Nghỉ phép',
+        mode: 'polling',
+        botScope: 'LEAVE',
+        botToken: '111111:leave-token-secret',
+        senderTitle: 'Phòng Bảo Dưỡng',
+      },
+      adminActor,
+    );
+    const workBot = await container.services.zaloBots.create(
+      {
+        code: 'bd-bao-cao',
+        name: 'Bot Báo cáo công việc BD',
+        department: 'BD',
+        botName: 'Bot Báo cáo',
+        mode: 'polling',
+        botScope: 'WORK_REPORT',
+        botToken: '222222:work-token-secret',
+        senderTitle: 'Phòng Bảo Dưỡng',
+      },
+      adminActor,
+    );
+
+    container.services.zaloGroups.create(
+      { zaloGroupId: 'grp-shared-1', name: 'Nhóm Chung 1', botId: leaveBot.id, groupType: 'BOTH', isActive: true },
+      adminActor,
+    );
+    container.services.zaloGroups.create(
+      { zaloGroupId: 'grp-shared-2', name: 'Nhóm Chung 2', botId: workBot.id, groupType: 'BOTH', isActive: true },
+      adminActor,
+    );
+
+    container.services.employees.create(
+      {
+        employeeCode: '2025',
+        fullName: 'Nguyễn Thị Chinh',
+        department: 'BD',
+        teamName: 'Tổ Máy',
+        zaloUserId: 'z-chinh-scope',
+        canRegisterZalo: true,
+      },
+      adminActor,
+    );
+
+    const { zaloInbox } = container.repositories;
+    const { zaloWorker } = container.integrations;
+
+    // 1. LEAVE bot: hd & intro must NOT mention baocaongay/kehoachngay; baocaongay/kehoachngay rejected; xnt accepted
+    zaloInbox.enqueue({
+      botId: leaveBot.id,
+      source: 'POLLING',
+      eventName: 'message.text.received',
+      sourceMessageId: 'scope-l-1',
+      zaloChatId: 'grp-shared-1',
+      zaloUserId: 'z-chinh-scope',
+      payload: makeGroupMsg('scope-l-1', 'z-chinh-scope', 'grp-shared-1', 'hd'),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    zaloInbox.enqueue({
+      botId: leaveBot.id,
+      source: 'POLLING',
+      eventName: 'message.text.received',
+      sourceMessageId: 'scope-l-2',
+      zaloChatId: 'grp-shared-1',
+      zaloUserId: 'z-chinh-scope',
+      payload: makeGroupMsg('scope-l-2', 'z-chinh-scope', 'grp-shared-1', 'baocaongay Tổ Máy 01/12:\n- Vệ sinh green'),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    // 2. WORK_REPORT bot: hd must ONLY mention baocaongay/kehoachngay; xnt & tracuu rejected; baocaongay accepted
+    zaloInbox.enqueue({
+      botId: workBot.id,
+      source: 'POLLING',
+      eventName: 'message.text.received',
+      sourceMessageId: 'scope-w-1',
+      zaloChatId: 'grp-shared-2',
+      zaloUserId: 'z-chinh-scope',
+      payload: makeGroupMsg('scope-w-1', 'z-chinh-scope', 'grp-shared-2', 'hd'),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    zaloInbox.enqueue({
+      botId: workBot.id,
+      source: 'POLLING',
+      eventName: 'message.text.received',
+      sourceMessageId: 'scope-w-2',
+      zaloChatId: 'grp-shared-2',
+      zaloUserId: 'z-chinh-scope',
+      payload: makeGroupMsg('scope-w-2', 'z-chinh-scope', 'grp-shared-2', 'xnt Nguyễn Thị Chinh 20/11'),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    zaloInbox.enqueue({
+      botId: workBot.id,
+      source: 'POLLING',
+      eventName: 'message.text.received',
+      sourceMessageId: 'scope-w-3',
+      zaloChatId: 'grp-shared-2',
+      zaloUserId: 'z-chinh-scope',
+      payload: makeGroupMsg('scope-w-3', 'z-chinh-scope', 'grp-shared-2', 'tracuu'),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+
+    expect(leaveReplies[0]).toContain('xnt');
+    expect(leaveReplies[0]).not.toContain('baocaongay');
+    expect(leaveReplies[0]).not.toContain('kehoachngay');
+    expect(leaveReplies[1]).toContain('Bot Nghỉ phép');
+
+    expect(reportReplies[0]).toContain('baocaongay');
+    expect(reportReplies[0]).toContain('kehoachngay');
+    expect(reportReplies[0]).not.toContain('xnt');
+    expect(reportReplies[0]).not.toContain('xnp');
+    expect(reportReplies[1]).toContain('Bot Báo cáo công việc');
+    expect(reportReplies[2]).toContain('Bot Báo cáo công việc');
+  });
 });
