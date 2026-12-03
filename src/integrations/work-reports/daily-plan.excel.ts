@@ -102,7 +102,8 @@ function classifyEmployeePlanBlock(emp: Employee): 'TỔ LÁI MÁY' | 'TỔ CẢ
 function teamKeyFromBlockTitle(title: string): WorkReportTeamKey {
   const norm = normalizeName(title);
   if (norm.includes('canh quan')) return 'TO_CANH_QUAN';
-  if (norm.includes('phun') || norm.includes('tuoi') || norm.includes('bao ve thuc vat') || norm.includes('bvtv')) {
+  if (norm.includes('bao ve thuc vat') || norm.includes('bvtv')) return 'TO_BVTV';
+  if (norm.includes('phun') || norm.includes('tuoi')) {
     return 'TO_PHUN_TUOI';
   }
   return 'TO_MAY';

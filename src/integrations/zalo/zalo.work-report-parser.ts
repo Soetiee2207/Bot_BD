@@ -12,13 +12,13 @@ export interface WorkReportParserHelpers {
 }
 
 const HINT_BC =
-  'Mẫu đúng:\nbaocaongay [Tên Tổ] [Ngày]:\n- Việc chung: [Nội dung]\n- [Tên 1, Tên 2]: [Công việc] [4h30 - 9h30] Hoàn thành: [Số] Ghi chú: [Nội dung]';
+  'Mẫu đúng:\nbaocaongay [Tên Tổ] [Ngày]:\n[Công việc 1], [Phần trăm hoàn thành]\n[Công việc 2]\n(Không ghi % mặc định là 100%; không cần ghi tên người)';
 const HINT_BAOCAONGAYBS =
-  'Mẫu đúng:\nbaocaongaybs [Tên Tổ] [Ngày]:\n- [Tên 1, Tên 2]: [Công việc] [17h30 - 19h00] Hoàn thành: [Số] Ghi chú: [Nội dung]';
+  'Mẫu đúng:\nbaocaongaybs [Tên Tổ] [Ngày]:\n[Công việc bổ sung], [Phần trăm hoàn thành]\n(Không ghi % mặc định là 100%; không cần ghi tên người)';
 const HINT_KH =
-  'Mẫu đúng:\nkehoachngay [Tên Tổ] [Ngày]:\n- Việc chung: [Nội dung]\n- [Tên 1, Tên 2]: [Công việc 1] | [Công việc 2]';
+  'Mẫu đúng:\nkehoachngay [Tên Tổ] [Ngày]:\n[Người 1], [Người 2]: [Công việc 1]; [Công việc 2]; [Công việc 3]\nVí dụ: Minh, An: Cắt green 18 hố, 4 green tập; Cắt bc35 sườn hồ; Cào mép bunker\n(Tách các ca bằng dấu ";". 1 CV → cả ngày; 2 CV → sáng CV1, ca 2 & chiều CV2; 3 CV → điền đủ 3 ca. Bắt buộc có dấu ":")';
 const HINT_KHBS =
-  'Mẫu đúng:\nkehoachngaybs [Tên Tổ] [Ngày]:\n- [Tên 1, Tên 2]: [Công việc 1] | [Công việc 2]';
+  'Mẫu đúng:\nkehoachngaybs [Tên Tổ] [Ngày]:\n[Người 1], [Người 2]: [Công việc 1]; [Công việc 2]; [Công việc 3]\n(Tách các ca bằng dấu ";". 1 CV → cả ngày; 2 CV → sáng CV1, ca 2 & chiều CV2; 3 CV → điền đủ 3 ca. Bắt buộc có dấu ":")';
 
 export const WORK_REPORT_USAGE_HINTS = {
   bc: HINT_BC,
@@ -194,7 +194,7 @@ function normalizeCompletionPct(raw: string | null): string | null {
 
 function parseDoneWorkReportLine(
   cleaned: string,
-  parseEmployeeRefList: WorkReportParserHelpers['parseEmployeeRefList'],
+  _parseEmployeeRefList: WorkReportParserHelpers['parseEmployeeRefList'],
 ): ParsedZaloWorkReportCommand['doneItems'][number] | null {
   const parts = cleaned.split('|').map((p) => p.trim());
   let body = parts[0] ?? '';
@@ -202,15 +202,11 @@ function parseDoneWorkReportLine(
   let completionPct = normalizeCompletionPct(parts[1] && parts[1].length > 0 ? parts[1] : null);
   let adjustmentNote = parts[2] && parts[2].length > 0 ? parts[2] : null;
 
-  let forceGeneral = false;
   if (GENERAL_TASK_PREFIX_RE.test(body)) {
     body = body.replace(GENERAL_TASK_PREFIX_RE, '').trim();
-    forceGeneral = true;
-  } else if (BY_PERSON_PREFIX_RE.test(body)) {
-    body = body.replace(BY_PERSON_PREFIX_RE, '').trim();
   }
 
-  // Extract inline "Ghi chú: ..." and "Hoàn thành: ..." (supports either order, optional %)
+  // Optional inline "Ghi chú: ..." / "Hoàn thành: ..."
   const noteMatch = /(?:^|\s)ghi\s*ch[úu]\s*:\s*([\s\S]*?)(?=(?:\s+ho[àa]n\s*th[àa]nh\s*:)|$)/i.exec(body);
   if (noteMatch) {
     const extracted = noteMatch[1]!.trim();
@@ -225,45 +221,89 @@ function parseDoneWorkReportLine(
     body = `${body.slice(0, pctMatch.index)} ${body.slice(pctMatch.index + pctMatch[0].length)}`.trim();
   }
 
-  let employeeRefs: string[] = [];
-  if (!forceGeneral) {
-    const colonIdx = findEmployeePrefixColonIndex(body);
-    if (colonIdx > 0) {
-      const rawPrefix = body.slice(0, colonIdx).trim();
-      const afterColon = body.slice(colonIdx + 1).trim();
-      const isSessionPrefix =
-        SLOT_1_HEADER_RE.test(rawPrefix) || SLOT_3_HEADER_RE.test(rawPrefix);
-      const isQuantitySpec = QUANTITY_UNIT_PREFIX_RE.test(afterColon);
-      if (rawPrefix && afterColon && !isSessionPrefix && !isQuantitySpec) {
-        const refsParsed = parseEmployeeRefList(rawPrefix);
-        employeeRefs = Array.isArray(refsParsed) ? refsParsed : [rawPrefix];
-        body = afterColon;
+  // Standard syntax: "[Công việc], [bao nhiêu phần trăm]" (default 100% if omitted)
+  if (!completionPct) {
+    const explicitPctComma = /^(.+?)\s*,\s*(\d{1,3}(?:[.,]\d+)?)\s*%\s*$/.exec(body);
+    if (explicitPctComma) {
+      const left = explicitPctComma[1]!.trim();
+      const numVal = Number(explicitPctComma[2]!.replace(',', '.'));
+      if (left && Number.isFinite(numVal) && numVal >= 0 && numVal <= 100) {
+        body = left;
+        completionPct = normalizeCompletionPct(explicitPctComma[2]!);
+      }
+    } else {
+      const barePctComma = /^(.+?)\s*,\s*(\d{1,3}(?:[.,]\d+)?)\s*$/.exec(body);
+      if (barePctComma) {
+        const left = barePctComma[1]!.trim();
+        const numVal = Number(barePctComma[2]!.replace(',', '.'));
+        // Do not misread hole number lists like "Cắt green hố 1, 8, 11" as percentage
+        const looksLikeHoleList =
+          /(?:h[ốo]|đ[ồo]i|tee|fw|fairway|green|bunker)\s*\d+(?:\s*,\s*\d+)*$/i.test(left) ||
+          /,\s*\d+\s*$/.test(left);
+        if (left && !looksLikeHoleList && Number.isFinite(numVal) && numVal >= 0 && numVal <= 100) {
+          body = left;
+          completionPct = normalizeCompletionPct(barePctComma[2]!);
+        }
       }
     }
   }
 
-  let timeRange: string | null = null;
-  const timeMatch =
-    /^(.+?)\s+(?:t[ừu]\s+(\d{1,2}(?:[:hH]\d{1,2}|[hH])?\s*(?:-|–|đến)\s*\d{1,2}(?:[:hH]\d{1,2}|[hH])?)|(\d{1,2}[:hH]\d{0,2}\s*(?:-|–|đến)\s*\d{1,2}(?:[:hH]\d{0,2})?))\s*$/i.exec(
-      body,
-    );
-  if (timeMatch) {
-    const taskBody = timeMatch[1]!.trim();
-    const rawRange = (timeMatch[2] ?? timeMatch[3] ?? '').replace(/\s+/g, ' ').trim();
-    if (taskBody && rawRange) {
-      body = taskBody;
-      timeRange = rawRange;
-    }
-  }
-
+  body = body.replace(/[,\s]+$/, '').trim();
   if (!body) return null;
+
   return {
-    employeeRefs,
+    employeeRefs: [],
     content: body,
-    timeRange,
-    completionPct,
+    timeRange: null,
+    completionPct: completionPct ?? '100%',
     adjustmentNote,
   };
+}
+
+function extractHeaderTeamAndDate(
+  rawHeaderRest: string,
+  defaultYear: number,
+  parseSingleDate: WorkReportParserHelpers['parseSingleDate'],
+): { teamHint: string | null; isoDate: string | null; invalidRaw?: string } {
+  const headerRest = rawHeaderRest
+    .replace(/^\s*[:.]+\s*/, '')
+    .replace(/\s*[:.]+\s*$/, '')
+    .trim();
+  if (!headerRest) return { teamHint: null, isoDate: null };
+
+  const dateAtEnd =
+    /(?:^|\s)(?:ng[àa]y\s+)?(\d{1,2}\s*\/\s*\d{1,2}(?:\s*\/\s*(?:\d{4}|\d{2}))?)\s*$/i.exec(
+      headerRest,
+    );
+  if (dateAtEnd) {
+    const rawDate = dateAtEnd[1]!.replace(/\s*\/\s*/g, '/');
+    const parsed = parseSingleDate(rawDate, defaultYear);
+    if (!parsed) {
+      return { teamHint: null, isoDate: null, invalidRaw: rawDate };
+    }
+    const hint = headerRest.slice(0, dateAtEnd.index).replace(/\s*[:.,-]+\s*$/, '').trim();
+    return { teamHint: hint || null, isoDate: parsed.iso };
+  }
+
+  const dateAtStart =
+    /^(?:ng[àa]y\s+)?(\d{1,2}\s*\/\s*\d{1,2}(?:\s*\/\s*(?:\d{4}|\d{2}))?)(?:\s*[:.,-]*\s+([\s\S]+)|\s*)$/i.exec(
+      headerRest,
+    );
+  if (dateAtStart) {
+    const rawDate = dateAtStart[1]!.replace(/\s*\/\s*/g, '/');
+    const parsed = parseSingleDate(rawDate, defaultYear);
+    if (!parsed) {
+      return { teamHint: null, isoDate: null, invalidRaw: rawDate };
+    }
+    const hint = (dateAtStart[2] ?? '').replace(/^\s*[:.,-]+\s*/, '').trim();
+    return { teamHint: hint || null, isoDate: parsed.iso };
+  }
+
+  if (/^(?:ng[àa]y\s+)?\d+\s*\/\s*\d+/i.test(headerRest)) {
+    return { teamHint: null, isoDate: null, invalidRaw: headerRest };
+  }
+
+  return { teamHint: headerRest, isoDate: null };
 }
 
 /** Parses `bc` / `baocaongay` / `baocaongaybs` multi-line work report blocks. */
@@ -286,35 +326,23 @@ export function parseZaloWorkReportBlock(
         ? 'baocaongay'
         : 'bc';
   const isSupplement = command === 'baocaongaybs';
-  const headerRest = (cmdMatch?.[2] ?? '').replace(/^\s*:+\s*/, '').replace(/\s*:+\s*$/, '').trim();
 
   const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
   const defaultYear = yearOf(today);
-  let reportDate = today;
-  let teamHint: string | null = headerRest || null;
-
-  if (headerRest) {
-    const dateAtEnd = /(\d{1,2}\/\d{1,2}(?:\/\d{4})?)\s*$/.exec(headerRest);
-    if (dateAtEnd) {
-      const parsed = helpers.parseSingleDate(dateAtEnd[1]!, defaultYear);
-      if (!parsed) {
-        return {
-          kind: 'INVALID_SYNTAX',
-          command,
-          message: `Ngày báo cáo "${dateAtEnd[1]}" không hợp lệ.\n${WORK_REPORT_USAGE_HINTS[command]}`,
-        };
-      }
-      reportDate = parsed.iso;
-      const hint = headerRest.slice(0, dateAtEnd.index).trim();
-      teamHint = hint || null;
-    } else if (/^\d+\/\d+/.test(headerRest)) {
-      return {
-        kind: 'INVALID_SYNTAX',
-        command,
-        message: `Ngày báo cáo "${headerRest}" không hợp lệ.\n${WORK_REPORT_USAGE_HINTS[command]}`,
-      };
-    }
+  const headerParsed = extractHeaderTeamAndDate(
+    cmdMatch?.[2] ?? '',
+    defaultYear,
+    helpers.parseSingleDate,
+  );
+  if (headerParsed.invalidRaw) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command,
+      message: `Ngày báo cáo "${headerParsed.invalidRaw}" không hợp lệ.\n${WORK_REPORT_USAGE_HINTS[command]}`,
+    };
   }
+  const reportDate = headerParsed.isoDate ?? today;
+  let teamHint: string | null = headerParsed.teamHint;
 
   const doneItems: ParsedZaloWorkReportCommand['doneItems'] = [];
   const nextPlanItems: ParsedZaloWorkReportCommand['nextPlanItems'] = [];
@@ -369,6 +397,34 @@ export function parseZaloWorkReportBlock(
   };
 }
 
+function expandTasksToThreeSlots(tasks: string[]): {
+  task1: string | null;
+  task2: string | null;
+  task3: string | null;
+} {
+  const clean = tasks.map((t) => t.trim()).filter(Boolean);
+  if (clean.length === 0) return { task1: null, task2: null, task3: null };
+  if (clean.length === 1) {
+    return { task1: clean[0]!, task2: clean[0]!, task3: clean[0]! };
+  }
+  if (clean.length === 2) {
+    return { task1: clean[0]!, task2: clean[1]!, task3: clean[1]! };
+  }
+  return {
+    task1: clean[0]!,
+    task2: clean[1]!,
+    task3: clean.slice(2).join('; '),
+  };
+}
+
+function splitSemicolonTasks(raw: string): string[] {
+  // Split tasks strictly on ';' so commas inside task descriptions (e.g. "green 18 hố, 4 green tập, vườn ươm 13") stay intact
+  return raw
+    .split(';')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 /** Parses `kh` / `khbs` / `kehoachngay` / `kehoachngaybs` multi-line daily work plan blocks. */
 export function parseZaloDailyPlanBlock(
   fullStrippedText: string,
@@ -392,40 +448,41 @@ export function parseZaloDailyPlanBlock(
           ? 'khbs'
           : 'kh';
   const isSupplement = command === 'kehoachngaybs' || command === 'khbs';
-  const headerRest = (cmdMatch?.[2] ?? '').replace(/^\s*:+\s*/, '').replace(/\s*:+\s*$/, '').trim();
 
   const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
   const defaultYear = yearOf(today);
-  let planDate = addDaysIso(today, 1);
-  let teamHint: string | null = headerRest || null;
-
-  if (headerRest) {
-    const dateAtEnd = /(\d{1,2}\/\d{1,2}(?:\/\d{4})?)\s*$/.exec(headerRest);
-    if (dateAtEnd) {
-      const parsed = helpers.parseSingleDate(dateAtEnd[1]!, defaultYear);
-      if (!parsed) {
-        return {
-          kind: 'INVALID_SYNTAX',
-          command,
-          message: `Ngày kế hoạch "${dateAtEnd[1]}" không hợp lệ.\n${WORK_REPORT_USAGE_HINTS[command]}`,
-        };
-      }
-      planDate = parsed.iso;
-      const hint = headerRest.slice(0, dateAtEnd.index).trim();
-      teamHint = hint || null;
-    } else if (/^\d+\/\d+/.test(headerRest)) {
-      return {
-        kind: 'INVALID_SYNTAX',
-        command,
-        message: `Ngày kế hoạch "${headerRest}" không hợp lệ.\n${WORK_REPORT_USAGE_HINTS[command]}`,
-      };
-    }
+  const headerParsed = extractHeaderTeamAndDate(
+    cmdMatch?.[2] ?? '',
+    defaultYear,
+    helpers.parseSingleDate,
+  );
+  if (headerParsed.invalidRaw) {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command,
+      message: `Ngày kế hoạch "${headerParsed.invalidRaw}" không hợp lệ.\n${WORK_REPORT_USAGE_HINTS[command]}`,
+    };
   }
+  const planDate = headerParsed.isoDate ?? addDaysIso(today, 1);
+  let teamHint: string | null = headerParsed.teamHint;
 
   const rows: ParsedZaloDailyPlanCommand['rows'] = [];
+  const invalidLines: Array<{ lineNum: number; preview: string; reason: string }> = [];
   let currentSlot: 1 | 2 | 3 = 1;
+  const blockUsesExplicitSlotSections = bodyLines.some((line) => {
+    const cleanedLine = stripLeadingListMarker(line);
+    if (!cleanedLine) return false;
+    if (classifySectionHeader(cleanedLine)?.slot) return true;
+    const colon = findEmployeePrefixColonIndex(cleanedLine);
+    if (colon > 0) {
+      const prefix = cleanedLine.slice(0, colon).trim();
+      if (classifySectionHeader(prefix)?.slot) return true;
+    }
+    return false;
+  });
 
-  for (const line of bodyLines) {
+  for (let lineIdx = 0; lineIdx < bodyLines.length; lineIdx += 1) {
+    const line = bodyLines[lineIdx]!;
     let cleaned = stripLeadingListMarker(line);
     if (!cleaned) continue;
 
@@ -477,21 +534,36 @@ export function parseZaloDailyPlanBlock(
     if (colonIdx > 0 && (pipeIdx === -1 || colonIdx < pipeIdx)) {
       const rawEmployeeRefs = cleaned.slice(0, colonIdx).trim().replace(/\s+/g, ' ');
       const restTasks = cleaned.slice(colonIdx + 1).trim();
-      const parts = restTasks.split('|').map((p) => p.trim());
+      if (!restTasks) {
+        invalidLines.push({
+          lineNum: lineIdx + 1,
+          preview: cleaned.slice(0, 60),
+          reason: 'Thiếu nội dung công việc sau dấu ":"',
+        });
+        continue;
+      }
       const hasPipe = restTasks.includes('|');
       let task1: string | null = null;
       let task2: string | null = null;
       let task3: string | null = null;
-      const note = parts[3] || null;
+      let note: string | null = null;
       if (hasPipe) {
-        task1 = parts[0] || null;
-        task2 = parts[1] || null;
-        task3 = parts[2] || null;
-      } else {
-        const singleTask = parts[0] || null;
+        const parts = restTasks.split('|').map((p) => p.trim());
+        note = parts[3] || null;
+        const expanded = expandTasksToThreeSlots(parts.slice(0, 3));
+        task1 = expanded.task1;
+        task2 = expanded.task2;
+        task3 = expanded.task3;
+      } else if (blockUsesExplicitSlotSections) {
+        const singleTask = restTasks || null;
         if (effectiveSlot === 2) task2 = singleTask;
         else if (effectiveSlot === 3) task3 = singleTask;
         else task1 = singleTask;
+      } else {
+        const expanded = expandTasksToThreeSlots(splitSemicolonTasks(restTasks));
+        task1 = expanded.task1;
+        task2 = expanded.task2;
+        task3 = expanded.task3;
       }
       if (!task1 && !task2 && !task3 && !note) continue;
       const empRefs = splitPlanEmployeeRefs(rawEmployeeRefs, helpers.parseEmployeeRefList);
@@ -502,9 +574,8 @@ export function parseZaloDailyPlanBlock(
       const parts = cleaned.split('|').map((p) => p.trim());
       const rawEmployeeRefs = parts[0] ?? '';
       if (!rawEmployeeRefs) continue;
-      const task1 = parts[1] || null;
-      const task2 = parts[2] || null;
-      const task3 = parts[3] || null;
+      const expanded = expandTasksToThreeSlots(parts.slice(1, 4));
+      const { task1, task2, task3 } = expanded;
       const note = parts[4] || null;
       if (!task1 && !task2 && !task3 && !note) continue;
       const empRefs = splitPlanEmployeeRefs(rawEmployeeRefs, helpers.parseEmployeeRefList);
@@ -512,14 +583,26 @@ export function parseZaloDailyPlanBlock(
         rows.push({ employeeRef, task1, task2, task3, note });
       }
     } else {
-      rows.push({
-        employeeRef: '',
-        task1: effectiveSlot === 1 ? cleaned : null,
-        task2: effectiveSlot === 2 ? cleaned : null,
-        task3: effectiveSlot === 3 ? cleaned : null,
-        note: null,
+      invalidLines.push({
+        lineNum: lineIdx + 1,
+        preview: cleaned.length > 60 ? `${cleaned.slice(0, 60)}...` : cleaned,
+        reason: 'Thiếu dấu ":" ngăn cách giữa tên nhân viên và công việc',
       });
     }
+  }
+
+  if (invalidLines.length > 0) {
+    const details = invalidLines
+      .slice(0, 5)
+      .map((item) => `• Dòng ${item.lineNum}: ${item.reason} ("${item.preview}")`)
+      .join('\n');
+    const more =
+      invalidLines.length > 5 ? `\n... và ${invalidLines.length - 5} dòng khác thiếu dấu ":".` : '';
+    return {
+      kind: 'INVALID_SYNTAX',
+      command,
+      message: `Kế hoạch ngày bắt buộc phải ghi rõ [Tên nhân viên]: [Công việc] (có dấu ":") trên từng dòng.\n${details}${more}\n\n${WORK_REPORT_USAGE_HINTS[command]}`,
+    };
   }
 
   if (rows.length === 0) {

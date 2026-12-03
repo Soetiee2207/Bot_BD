@@ -91,15 +91,31 @@ const planItemUpdateSchema = z.object({
   note: z.string().trim().max(500).nullable().optional(),
 });
 
+function shortGivenName(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return fullName.trim();
+  const last = parts[parts.length - 1]!;
+  if (parts.length >= 2 && /^[A-Za-z0-9]$/.test(last)) {
+    return `${parts[parts.length - 2]} ${last}`;
+  }
+  return last;
+}
+
 export function inferTeamKeyFromText(rawTeamName: string | null | undefined): WorkReportTeamKey | null {
   if (!rawTeamName) return null;
   const norm = normalizeSearchKey(rawTeamName);
 
   if (norm.includes('may') || norm === 'lm') return 'TO_MAY';
   if (norm.includes('canh quan') || norm === 'cq') return 'TO_CANH_QUAN';
-  if (norm.includes('phun') || norm.includes('tuoi') || norm.includes('bvtv') || norm === 'pt') {
+  const hasBvtv = norm.includes('bvtv') || norm.includes('bao ve thuc vat');
+  const hasTuoi = norm.includes('tuoi') || norm.includes('phun');
+  if (hasBvtv && (!hasTuoi || norm.includes('bao ve thuc vat') || norm.includes('nhom'))) {
+    return 'TO_BVTV';
+  }
+  if (hasTuoi || norm === 'pt') {
     return 'TO_PHUN_TUOI';
   }
+  if (hasBvtv) return 'TO_BVTV';
   return null;
 }
 
@@ -176,6 +192,7 @@ export class WorkReportService {
       for (const m of members) {
         const leave = leavesByEmp.get(m.id);
         if (!leave) continue;
+        const shortName = shortGivenName(m.fullName);
         const typeLabel =
           leave.request.leaveType === 'COMPENSATORY' && leave.request.compHours
             ? `Nghỉ bù (NB-${formatCompHoursNumber(leave.request.compHours)})`
@@ -183,13 +200,13 @@ export class WorkReportService {
         if (leave.request.session === 'FULL_DAY') {
           morningAbsent += 1;
           afternoonAbsent += 1;
-          leaveNames.push(`${m.fullName} (${typeLabel})`);
+          leaveNames.push(`${shortName} (${typeLabel})`);
         } else if (leave.request.session === 'MORNING') {
           morningAbsent += 1;
-          leaveNames.push(`${m.fullName} (Sáng - ${typeLabel})`);
+          leaveNames.push(`${shortName} (Sáng - ${typeLabel})`);
         } else {
           afternoonAbsent += 1;
-          leaveNames.push(`${m.fullName} (Chiều - ${typeLabel})`);
+          leaveNames.push(`${shortName} (Chiều - ${typeLabel})`);
         }
       }
 
@@ -558,10 +575,14 @@ export class WorkReportService {
           }
         }
         const displayName = emp ? `${emp.employeeCode} - ${emp.fullName}` : ref;
-        const teamKey =
-          inferTeamKeyFromText(emp?.teamName) ??
-          inferTeamKeyFromText(emp?.position) ??
-          params.defaultTeamKey;
+        const inferredEmpTeam =
+          inferTeamKeyFromText(emp?.teamName) ?? inferTeamKeyFromText(emp?.position);
+        const bothInTeam3 =
+          (params.defaultTeamKey === 'TO_BVTV' || params.defaultTeamKey === 'TO_PHUN_TUOI') &&
+          (inferredEmpTeam === 'TO_BVTV' || inferredEmpTeam === 'TO_PHUN_TUOI');
+        const teamKey = bothInTeam3
+          ? params.defaultTeamKey
+          : inferredEmpTeam ?? params.defaultTeamKey;
         touchedTeamKeys.add(teamKey);
 
         const dedupeKey = emp ? `id:${emp.id}` : `ref:${displayName.toLocaleLowerCase('vi-VN')}`;
@@ -712,8 +733,9 @@ export class WorkReportService {
 
     await this.syncDailyPlanExcel(params.planDate);
 
-    // Sync these items into `prevDate`'s right column (`NEXT_PLAN`) so Exporting Report D
-    // automatically carries Plan D+1 on its `KẾ HOẠCH NGÀY KẾ TIẾP` half.
+    // Sync unique task lines into `prevDate`'s right column (`NEXT_PLAN`) so Báo cáo ngày D
+    // shows clean team-level tasks (without repeating employee names or duplicating 3 identical slots),
+    // while the Daily Plan sheet keeps the full per-employee breakdown.
     const prevDate = addDaysIso(params.planDate, -1);
     const savedPlanItems = this.repo.listPlanItems(reportIdForSync);
     inImmediateTransaction(this.db, () => {
@@ -726,23 +748,28 @@ export class WorkReportService {
           .filter((e) => e.teamKey === tKey && e.entryType === 'NEXT_PLAN').length;
         const nowIso = this.clock.now().toISOString();
         const teamPlanItems = savedPlanItems.filter((p) => p.teamKey === tKey);
-        teamPlanItems.forEach((pItem, idx) => {
-          const emp = pItem.employeeId ? empById.get(pItem.employeeId) : undefined;
-          const whoLabel = emp
-            ? `${emp.fullName} (${emp.employeeCode})`
-            : pItem.employeeId || !pItem.employeeDisplayName.startsWith('Đầu việc #')
-              ? pItem.employeeDisplayName
-              : '';
-          const tasksText = [pItem.task1, pItem.task2, pItem.task3].filter(Boolean).join(' | ');
-          const text = whoLabel ? `${whoLabel}: ${tasksText}` : tasksText;
-          if (!text.trim()) return;
+
+        const uniqueTasks: string[] = [];
+        const seenTaskKeys = new Set<string>();
+        for (const pItem of teamPlanItems) {
+          for (const rawTask of [pItem.task1, pItem.task2, pItem.task3]) {
+            const trimmedTask = (rawTask ?? '').trim();
+            if (!trimmedTask) continue;
+            const normKey = normalizeSearchKey(trimmedTask);
+            if (!normKey || seenTaskKeys.has(normKey)) continue;
+            seenTaskKeys.add(normKey);
+            uniqueTasks.push(trimmedTask);
+          }
+        }
+
+        uniqueTasks.forEach((taskLine, idx) => {
           this.repo.insertEntry({
             id: newId(),
             reportId: prevReport.id,
             teamKey: tKey,
             entryType: 'NEXT_PLAN',
             sortOrder: existingNextCount + idx + 1,
-            content: text.trim(),
+            content: taskLine,
             adjustmentNote: null,
             completionPct: null,
             submittedByEmployeeId: params.submittedByEmployeeId,

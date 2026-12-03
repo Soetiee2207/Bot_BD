@@ -661,8 +661,20 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       teamHint: 'Tổ Cảnh quan',
       planDate: '2026-12-02',
       rows: [
-        { employeeRef: 'Giang', task1: 'Bón phân 50kg cho cây ngâu', task2: null, task3: null, note: null },
-        { employeeRef: 'Anh Thước', task1: 'Bón phân 50kg cho cây ngâu', task2: null, task3: null, note: null },
+        {
+          employeeRef: 'Giang',
+          task1: 'Bón phân 50kg cho cây ngâu',
+          task2: 'Bón phân 50kg cho cây ngâu',
+          task3: 'Bón phân 50kg cho cây ngâu',
+          note: null,
+        },
+        {
+          employeeRef: 'Anh Thước',
+          task1: 'Bón phân 50kg cho cây ngâu',
+          task2: 'Bón phân 50kg cho cây ngâu',
+          task3: 'Bón phân 50kg cho cây ngâu',
+          note: null,
+        },
       ],
     });
 
@@ -740,32 +752,34 @@ describe('Task 04.2B – Zalo Command Parser', () => {
           employeeRef: 'Giang',
           task1: 'Bón phân (15-15-15+TE 50kg) cho toàn bộ cây ngâu ở hố 4/7/18, tưới nước sau khi bón',
           task2: 'Tưới phân (10-05-30 3kg) cho cây hạnh phúc, trầu cau ở kios hố 3/7/12/16 và cây ngâu hố 4',
-          task3: null,
+          task3: 'Tưới phân (10-05-30 3kg) cho cây hạnh phúc, trầu cau ở kios hố 3/7/12/16 và cây ngâu hố 4',
           note: null,
         },
         {
           employeeRef: 'Anh Thước',
           task1: 'Bón phân (15-15-15+TE 50kg) cho toàn bộ cây ngâu ở hố 4/7/18, tưới nước sau khi bón',
           task2: 'Tưới phân (10-05-30 3kg) cho cây hạnh phúc, trầu cau ở kios hố 3/7/12/16 và cây ngâu hố 4',
-          task3: null,
+          task3: 'Tưới phân (10-05-30 3kg) cho cây hạnh phúc, trầu cau ở kios hố 3/7/12/16 và cây ngâu hố 4',
           note: null,
         },
         {
           employeeRef: 'Chị Lệ',
           task1: 'Làm cỏ dại',
-          task2: null,
-          task3: null,
+          task2: 'Làm cỏ dại',
+          task3: 'Làm cỏ dại',
           note: null,
         },
       ],
     });
 
-    // Inline "Việc chung:", "Theo người ... Hoàn thành: [Số] Ghi chú: ..." syntax
+    // Standardized baocaongay: "[Công việc], [phần trăm]" (default 100%, no per-person splitting)
     const structuredBc = parseZaloLeaveCommand(
       [
         'baocaongay Tổ Lái Máy 02/12:',
-        '- Việc chung: Vệ sinh trên green',
-        '- Theo người Lưu Văn Công, Hoàng Văn Thiết: Cắt green 1-9 4h30 - 9h30 Hoàn thành: 90 Ghi chú: Thiếu lọc dầu',
+        'Vệ sinh trên green',
+        'Cắt green 18 hố, 90',
+        'Cắt green hố 1, 8, 11',
+        'Cào mép bunker hố 1-18, 85%',
       ].join('\n'),
       parserOpts,
     );
@@ -780,15 +794,29 @@ describe('Task 04.2B – Zalo Command Parser', () => {
           employeeRefs: [],
           content: 'Vệ sinh trên green',
           timeRange: null,
-          completionPct: null,
+          completionPct: '100%',
           adjustmentNote: null,
         },
         {
-          employeeRefs: ['Lưu Văn Công', 'Hoàng Văn Thiết'],
-          content: 'Cắt green 1-9',
-          timeRange: '4h30 - 9h30',
+          employeeRefs: [],
+          content: 'Cắt green 18 hố',
+          timeRange: null,
           completionPct: '90%',
-          adjustmentNote: 'Thiếu lọc dầu',
+          adjustmentNote: null,
+        },
+        {
+          employeeRefs: [],
+          content: 'Cắt green hố 1, 8, 11',
+          timeRange: null,
+          completionPct: '100%',
+          adjustmentNote: null,
+        },
+        {
+          employeeRefs: [],
+          content: 'Cào mép bunker hố 1-18',
+          timeRange: null,
+          completionPct: '85%',
+          adjustmentNote: null,
         },
       ],
       nextPlanItems: [],
@@ -809,9 +837,344 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       planDate: '2026-12-03',
       rows: [
         { employeeRef: '', task1: 'Tưới green 4h30', task2: null, task3: null, note: null },
-        { employeeRef: 'C. Hằng', task1: 'Cắt green 1-9', task2: 'Cắt collar 18 hố', task3: null, note: null },
-        { employeeRef: 'C. Lâm', task1: 'Cắt green 1-9', task2: 'Cắt collar 18 hố', task3: null, note: null },
+        {
+          employeeRef: 'C. Hằng',
+          task1: 'Cắt green 1-9',
+          task2: 'Cắt collar 18 hố',
+          task3: 'Cắt collar 18 hố',
+          note: null,
+        },
+        {
+          employeeRef: 'C. Lâm',
+          task1: 'Cắt green 1-9',
+          task2: 'Cắt collar 18 hố',
+          task3: 'Cắt collar 18 hố',
+          note: null,
+        },
       ],
     });
+  });
+
+  it('parses single-digit dates (1/12, 2/12), spaces around slash, trailing dot, and date-first work report headers', () => {
+    expect(parseZaloLeaveCommand('xnt Nguyễn Thị Chinh 1/12', parserOpts)).toMatchObject({
+      kind: 'PARSED',
+      startDate: '2026-12-01',
+      endDate: '2026-12-01',
+    });
+
+    expect(parseZaloLeaveCommand('xnp Nguyễn Thị Chinh 1/12-3/12 Lý do: Việc nhà', parserOpts)).toMatchObject({
+      kind: 'PARSED',
+      startDate: '2026-12-01',
+      endDate: '2026-12-03',
+    });
+
+    expect(parseZaloLeaveCommand('xnb Lê thị Hương 0,5h 2 /12 chiều Lý do ngủ quên', parserOpts)).toMatchObject({
+      kind: 'COMP_LEAVE',
+      employeeRefs: ['Lê thị Hương'],
+      compHours: 0.5,
+      startDate: '2026-12-02',
+    });
+
+    expect(parseZaloLeaveCommand('xnb Đỗ Văn Lợi 4h 13 /12 Lý do cưới cháu', parserOpts)).toMatchObject({
+      kind: 'COMP_LEAVE',
+      employeeRefs: ['Đỗ Văn Lợi'],
+      compHours: 4,
+      startDate: '2026-12-13',
+    });
+
+    expect(parseZaloLeaveCommand('dc Nguyễn Thị Chinh xnp 1/12 - 2/12', parserOpts)).toMatchObject({
+      kind: 'AMEND',
+      oldStartDate: '2026-12-01',
+      newStartDate: '2026-12-02',
+    });
+
+    expect(parseZaloLeaveCommand('huy Nguyễn Thị Chinh xnp 2/12', parserOpts)).toMatchObject({
+      kind: 'CANCEL',
+      startDate: '2026-12-02',
+    });
+
+    expect(
+      parseZaloLeaveCommand('baocaongay tổ cảnh quan 2/12.\n- Bón phân', parserOpts),
+    ).toMatchObject({
+      kind: 'WORK_REPORT',
+      teamHint: 'tổ cảnh quan',
+      reportDate: '2026-12-02',
+    });
+
+    expect(
+      parseZaloLeaveCommand('baocaongay Tổ Lái Máy Ngày 2/12\n- Cắt green', parserOpts),
+    ).toMatchObject({
+      kind: 'WORK_REPORT',
+      teamHint: 'Tổ Lái Máy',
+      reportDate: '2026-12-02',
+    });
+
+    expect(
+      parseZaloLeaveCommand('baocaongay 2/12 Tổ Tưới:\n- Tưới tee', parserOpts),
+    ).toMatchObject({
+      kind: 'WORK_REPORT',
+      teamHint: 'Tổ Tưới',
+      reportDate: '2026-12-02',
+    });
+
+    expect(
+      parseZaloLeaveCommand('kehoachngay Tổ Tưới 3 /12\n- Hương: Tưới đồi 1-4', parserOpts),
+    ).toMatchObject({
+      kind: 'DAILY_PLAN',
+      teamHint: 'Tổ Tưới',
+      planDate: '2026-12-03',
+    });
+  });
+
+  it('parses multi-date compensatory leave xnb [name] [hours] [date], [hours] [date], ... with optional reason', () => {
+    const fromScreenshot = parseZaloLeaveCommand(
+      '@Bot Nghỉ phép xnb Nguyễn thị Lê 2.5 , 6/10 , 2,5 12/10 , 3h 3/11 ( NB 8 )',
+      parserOpts,
+    );
+    expect(fromScreenshot).toEqual({
+      kind: 'COMP_LEAVE',
+      command: 'xnb',
+      employeeRefs: ['Nguyễn thị Lê'],
+      compHours: 2.5,
+      startDate: '2026-10-06',
+      endDate: '2026-10-06',
+      session: 'MORNING',
+      reason: '( NB 8 )',
+      entries: [
+        { compHours: 2.5, startDate: '2026-10-06', endDate: '2026-10-06', session: 'MORNING' },
+        { compHours: 2.5, startDate: '2026-10-12', endDate: '2026-10-12', session: 'MORNING' },
+        { compHours: 3, startDate: '2026-11-03', endDate: '2026-11-03', session: 'MORNING' },
+      ],
+    });
+
+    const withoutReason = parseZaloLeaveCommand(
+      'xnb Nguyễn Thị Lê 2.5 6/10, 2,5 12/10, 3h 3/11',
+      parserOpts,
+    );
+    expect(withoutReason).toMatchObject({
+      kind: 'COMP_LEAVE',
+      employeeRefs: ['Nguyễn Thị Lê'],
+      reason: 'Nghỉ bù 8h',
+      entries: [
+        { compHours: 2.5, startDate: '2026-10-06' },
+        { compHours: 2.5, startDate: '2026-10-12' },
+        { compHours: 3, startDate: '2026-11-03' },
+      ],
+    });
+
+    const withExplicitReasonAndSessions = parseZaloLeaveCommand(
+      'xnb Nguyễn Thị Lê 4 6/10 sáng, 4 7/10 chiều Lý do: Việc nhà',
+      parserOpts,
+    );
+    expect(withExplicitReasonAndSessions).toMatchObject({
+      kind: 'COMP_LEAVE',
+      reason: 'Việc nhà',
+      entries: [
+        { compHours: 4, startDate: '2026-10-06', session: 'MORNING' },
+        { compHours: 4, startDate: '2026-10-07', session: 'AFTERNOON' },
+      ],
+    });
+  });
+
+  it('expands 1, 2, and 3 semicolon-separated daily plan tasks to all 3 slots while preserving commas inside tasks', () => {
+    const plan = parseZaloLeaveCommand(
+      [
+        'kehoachngay Tổ Lái Máy 3/12:',
+        'Hương: Phun phân trên green 18 hố, 4 green tập, vườn ươm 13',
+        'Công, Thiết: Cắt green 18 hố, 4 green tập; Cào mép bunker hố 1-18',
+        'Minh, An: Cắt green; Cắt bc35 sườn hồ; Cào mép bunker',
+      ].join('\n'),
+      parserOpts,
+    );
+    expect(plan).toEqual({
+      kind: 'DAILY_PLAN',
+      command: 'kehoachngay',
+      teamHint: 'Tổ Lái Máy',
+      planDate: '2026-12-03',
+      rows: [
+        {
+          employeeRef: 'Hương',
+          task1: 'Phun phân trên green 18 hố, 4 green tập, vườn ươm 13',
+          task2: 'Phun phân trên green 18 hố, 4 green tập, vườn ươm 13',
+          task3: 'Phun phân trên green 18 hố, 4 green tập, vườn ươm 13',
+          note: null,
+        },
+        {
+          employeeRef: 'Công',
+          task1: 'Cắt green 18 hố, 4 green tập',
+          task2: 'Cào mép bunker hố 1-18',
+          task3: 'Cào mép bunker hố 1-18',
+          note: null,
+        },
+        {
+          employeeRef: 'Thiết',
+          task1: 'Cắt green 18 hố, 4 green tập',
+          task2: 'Cào mép bunker hố 1-18',
+          task3: 'Cào mép bunker hố 1-18',
+          note: null,
+        },
+        {
+          employeeRef: 'Minh',
+          task1: 'Cắt green',
+          task2: 'Cắt bc35 sườn hồ',
+          task3: 'Cào mép bunker',
+          note: null,
+        },
+        {
+          employeeRef: 'An',
+          task1: 'Cắt green',
+          task2: 'Cắt bc35 sườn hồ',
+          task3: 'Cào mép bunker',
+          note: null,
+        },
+      ],
+    });
+
+    const planBs = parseZaloLeaveCommand(
+      [
+        'kehoachngaybs Tổ BVTV 3/12:',
+        'Luật, Luyến: Phun thuốc phòng bệnh, giun đất trên fw; Bắt dế trên green, vườn ươm 4',
+      ].join('\n'),
+      parserOpts,
+    );
+    expect(planBs).toMatchObject({
+      kind: 'DAILY_PLAN',
+      command: 'kehoachngaybs',
+      isSupplement: true,
+      rows: [
+        {
+          employeeRef: 'Luật',
+          task1: 'Phun thuốc phòng bệnh, giun đất trên fw',
+          task2: 'Bắt dế trên green, vườn ươm 4',
+          task3: 'Bắt dế trên green, vườn ươm 4',
+        },
+        {
+          employeeRef: 'Luyến',
+          task1: 'Phun thuốc phòng bệnh, giun đất trên fw',
+          task2: 'Bắt dế trên green, vườn ươm 4',
+          task3: 'Bắt dế trên green, vườn ươm 4',
+        },
+      ],
+    });
+  });
+
+  it('supports "Cả ngày" / "1 ngày" and "Lý do" without colon on leave commands', () => {
+    expect(
+      parseZaloLeaveCommand('xnp Nguyễn Thị Chinh 3/12 cả ngày lý do Việc gia đình', parserOpts),
+    ).toEqual({
+      kind: 'PARSED',
+      command: 'xnp',
+      leaveType: 'ANNUAL',
+      employeeRef: 'Nguyễn Thị Chinh',
+      startDate: '2026-12-03',
+      endDate: '2026-12-03',
+      session: 'FULL_DAY',
+      reason: 'Việc gia đình',
+    });
+
+    expect(
+      parseZaloLeaveCommand('xnp Nguyễn Thị Chinh 3/12 1 ngày Lý do - Cưới cháu', parserOpts),
+    ).toEqual({
+      kind: 'PARSED',
+      command: 'xnp',
+      leaveType: 'ANNUAL',
+      employeeRef: 'Nguyễn Thị Chinh',
+      startDate: '2026-12-03',
+      endDate: '2026-12-03',
+      session: 'FULL_DAY',
+      reason: 'Cưới cháu',
+    });
+
+    expect(
+      parseZaloLeaveCommand('xnol Bùi Thị Hương 4/12 lý do việc cá nhân', parserOpts),
+    ).toEqual({
+      kind: 'PARSED',
+      command: 'xnol',
+      leaveType: 'UNPAID',
+      employeeRef: 'Bùi Thị Hương',
+      startDate: '2026-12-04',
+      endDate: '2026-12-04',
+      session: 'FULL_DAY',
+      reason: 'việc cá nhân',
+    });
+
+    expect(
+      parseZaloLeaveCommand('xnb Đỗ Văn Lợi 4h 13/12 Lý do cưới cháu', parserOpts),
+    ).toMatchObject({
+      kind: 'COMP_LEAVE',
+      employeeRefs: ['Đỗ Văn Lợi'],
+      compHours: 4,
+      startDate: '2026-12-13',
+      reason: 'cưới cháu',
+    });
+  });
+
+  it('supports multiple non-consecutive dates separated by commas on leave commands (e.g. xnp Nguyễn Minh 11/12,13/12 lý do: bận việc nhà)', () => {
+    expect(
+      parseZaloLeaveCommand('xnp Nguyễn Minh 11/12,13/12 lý do: bận việc nhà', parserOpts),
+    ).toEqual({
+      kind: 'PARSED',
+      command: 'xnp',
+      leaveType: 'ANNUAL',
+      employeeRef: 'Nguyễn Minh',
+      startDate: '2026-12-11',
+      endDate: '2026-12-11',
+      session: 'FULL_DAY',
+      reason: 'bận việc nhà',
+      dateRanges: [
+        { startDate: '2026-12-11', endDate: '2026-12-11' },
+        { startDate: '2026-12-13', endDate: '2026-12-13' },
+      ],
+    });
+
+    expect(
+      parseZaloLeaveCommand('xnp Nguyễn Minh 11/12, 13/12, 15/12 0,5 sáng lý do việc nhà', parserOpts),
+    ).toMatchObject({
+      kind: 'PARSED',
+      session: 'MORNING',
+      reason: 'việc nhà',
+      dateRanges: [
+        { startDate: '2026-12-11', endDate: '2026-12-11' },
+        { startDate: '2026-12-13', endDate: '2026-12-13' },
+        { startDate: '2026-12-15', endDate: '2026-12-15' },
+      ],
+    });
+
+    expect(
+      parseZaloLeaveCommand('xnp Nguyễn Minh 11/12-12/12, 15/12 cả ngày lý do bận việc', parserOpts),
+    ).toMatchObject({
+      kind: 'PARSED',
+      session: 'FULL_DAY',
+      dateRanges: [
+        { startDate: '2026-12-11', endDate: '2026-12-12' },
+        { startDate: '2026-12-15', endDate: '2026-12-15' },
+      ],
+    });
+
+    // Weekly leave (xnt) still rejects multiple comma-separated dates
+    expect(parseZaloLeaveCommand('xnt Nguyễn Minh 11/12,13/12', parserOpts).kind).toBe('INVALID_SYNTAX');
+  });
+
+  it('rejects kehoachngay / kehoachngaybs lines missing ":" between employee names and tasks', () => {
+    const missingColon = parseZaloLeaveCommand(
+      [
+        'kehoachngay tổ cảnh quan 04/12',
+        '-- giang + anh chiến + chị Lệ + chị tươi đánh bầu cây trúc mây sườn hồ 10.',
+        '-- chị Thủy + chị thoa + chị Yến thu dọn cây trồng trước sảnh.',
+      ].join('\n'),
+      parserOpts,
+    );
+    expect(missingColon.kind).toBe('INVALID_SYNTAX');
+    if (missingColon.kind === 'INVALID_SYNTAX') {
+      expect(missingColon.message).toContain('Thiếu dấu ":"');
+      expect(missingColon.message).toContain('Dòng 1');
+      expect(missingColon.message).toContain('Dòng 2');
+    }
+
+    const missingColonBs = parseZaloLeaveCommand(
+      ['kehoachngaybs Tổ BVTV 04/12', '- A Thủy phun thuốc giun'].join('\n'),
+      parserOpts,
+    );
+    expect(missingColonBs.kind).toBe('INVALID_SYNTAX');
   });
 });

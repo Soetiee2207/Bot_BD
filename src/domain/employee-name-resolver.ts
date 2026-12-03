@@ -267,20 +267,65 @@ function filterByParenHint(candidates: Employee[], parenHint?: string | null): E
 
 function extractParenHint(rawQuery: string): { cleanQuery: string; parenHint: string | null } {
   const match = /\(([^)]+)\)/.exec(rawQuery);
-  if (!match) return { cleanQuery: rawQuery, parenHint: null };
-  const hint = match[1]!.trim();
-  const normHint = normAscii(hint);
-  if (normHint === 'a' || normHint === 'b') {
+  if (match) {
+    const hint = match[1]!.trim();
+    const normHint = normAscii(hint);
+    if (normHint === 'a' || normHint === 'b') {
+      return {
+        cleanQuery: rawQuery.replace(/\([^)]*\)/g, ` ${hint}`).replace(/\s+/g, ' ').trim(),
+        parenHint: null,
+      };
+    }
+    const cleanQuery = rawQuery.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
     return {
-      cleanQuery: rawQuery.replace(/\([^)]*\)/g, ` ${hint}`).replace(/\s+/g, ' ').trim(),
-      parenHint: null,
+      cleanQuery: cleanQuery || rawQuery,
+      parenHint: hint || null,
     };
   }
-  const cleanQuery = rawQuery.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
-  return {
-    cleanQuery: cleanQuery || rawQuery,
-    parenHint: hint || null,
-  };
+
+  // Also recognize unparenthesized trailing role hints like "bà Hương bunker" or "Hương green"
+  const trailingHint = /^(.+?)\s+(bunker|green)\s*$/i.exec(rawQuery.trim());
+  if (trailingHint) {
+    return {
+      cleanQuery: trailingHint[1]!.trim(),
+      parenHint: trailingHint[2]!.trim(),
+    };
+  }
+
+  return { cleanQuery: rawQuery, parenHint: null };
+}
+
+const KNOWN_EMPLOYEE_ALIASES: ReadonlyArray<{
+  aliasAscii: string;
+  targetFullNameAscii: string;
+}> = [
+  { aliasAscii: 'nga a', targetFullNameAscii: 'pham thi nga' },
+  { aliasAscii: 'nga b', targetFullNameAscii: 'luong thi nga' },
+];
+
+const BA_HONORIFIC_RE = /^b[àa]\s+/i;
+
+function resolveKnownAlias(
+  rawQuery: string,
+  cleanAscii: string,
+  parenHint: string | null,
+  indexed: IndexedEmployee[],
+): Employee | null {
+  for (const entry of KNOWN_EMPLOYEE_ALIASES) {
+    if (cleanAscii === entry.aliasAscii) {
+      const hit = indexed.find((i) => i.fullAscii === entry.targetFullNameAscii);
+      if (hit) return hit.emp;
+    }
+  }
+  // "bà Hương" / "bà Hương bunker" / "Hương bunker" / "C. Hương( bunker)" -> Hoàng Thị Mai Hương
+  if (cleanAscii === 'huong') {
+    const hintAscii = normAscii(parenHint ?? '');
+    if (hintAscii.includes('bunker') || BA_HONORIFIC_RE.test(rawQuery.trim())) {
+      const hit = indexed.find((i) => i.fullAscii === 'hoang thi mai huong');
+      if (hit) return hit.emp;
+    }
+  }
+  return null;
 }
 
 function resolveWithTeamDisambiguation(
@@ -314,6 +359,26 @@ function resolveWithTeamDisambiguation(
     };
   }
   const toShow = teamMatches.length >= 2 ? teamMatches : narrowed;
+  // In Tổ Máy, Hoàng Thị Mai Hương is referred to as "bà Hương bunker" / "Hương (bunker)",
+  // so plain "C. Hương" / "Hương" without "bunker"/"bà" resolves to Bùi Thị Hương.
+  if (
+    toShow.length === 2 &&
+    !parenHint &&
+    !BA_HONORIFIC_RE.test(rawQuery.trim())
+  ) {
+    const names = new Set(toShow.map((e) => normAscii(e.fullName)));
+    if (names.has('bui thi huong') && names.has('hoang thi mai huong')) {
+      const buiHuong = toShow.find((e) => normAscii(e.fullName) === 'bui thi huong');
+      if (buiHuong) {
+        return {
+          status: 'MATCHED',
+          employee: buiHuong,
+          matchType,
+          confidence: Math.max(0.75, confidence - 0.04),
+        };
+      }
+    }
+  }
   return buildAmbiguousResult(rawQuery, toShow);
 }
 
@@ -401,6 +466,12 @@ export function resolveEmployeeName(
 
   if (!cleanAscii) {
     return buildNotFoundResult(trimmed, []);
+  }
+
+  // Tier 0.5: Known team aliases (Nga A, Nga B, bà Hương / Hương bunker)
+  const aliasMatch = resolveKnownAlias(trimmed, cleanAscii, parenHint, indexed);
+  if (aliasMatch) {
+    return { status: 'MATCHED', employee: aliasMatch, matchType: 'EXACT_ASCII', confidence: 0.98 };
   }
 
   // Tier 1: EXACT_ACCENT (check raw accented first, then honorific-stripped)

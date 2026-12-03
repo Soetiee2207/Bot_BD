@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { formatDdMmYyyy } from '@/lib/date-vn';
 import {
   WORK_REPORT_TEAM_LABELS,
+  WORK_REPORT_TEAM_SECTION_PREFIXES,
   type DailyWorkReportEntry,
   type DailyWorkViewResponse,
   type WorkReportEntryType,
@@ -11,7 +12,7 @@ import {
 } from '@/types/work-report.types';
 import { ExcelCell } from './ExcelCell';
 
-const TEAM_KEYS: WorkReportTeamKey[] = ['TO_MAY', 'TO_CANH_QUAN', 'TO_PHUN_TUOI'];
+const TEAM_KEYS: WorkReportTeamKey[] = ['TO_MAY', 'TO_CANH_QUAN', 'TO_BVTV', 'TO_PHUN_TUOI'];
 
 export interface DailyReportSheetProps {
   data: DailyWorkViewResponse;
@@ -81,7 +82,7 @@ export function DailyReportSpreadsheet({
                 {excelRow++}
               </td>
               <td colSpan={8} className="py-1 text-center text-[11px] font-bold">
-                CƠ CẤU 03 TỔ – BÁO CÁO CÔNG VIỆC TRONG NGÀY & KẾ HOẠCH NGÀY KẾ TIẾP
+                CƠ CẤU 03 TỔ – 04 NHÓM TÁC NGHIỆP
               </td>
             </tr>
 
@@ -104,42 +105,93 @@ export function DailyReportSpreadsheet({
               </td>
             </tr>
 
-            {/* Rows 4-6: Headcounts for Report Date D and Plan Date D+1 */}
-            {TEAM_KEYS.map((tk) => {
-              const hc = hcMap.get(tk);
-              const nextHc = nextHcMap.get(tk);
-              return (
-                <tr key={`hc-${tk}`} className="border-b border-slate-300">
-                  <td className="border-r border-slate-300 bg-slate-100 py-1 text-center text-[10px] text-slate-500">
-                    {excelRow++}
-                  </td>
-                  <td className="border-r border-slate-300 bg-slate-50 px-1.5 py-1 text-center font-medium text-slate-700">
-                    Nhân sự
-                  </td>
-                  <td colSpan={4} className="border-r-2 border-slate-400 px-2 py-1">
-                    <strong>{hc?.teamLabel ?? WORK_REPORT_TEAM_LABELS[tk]}:</strong> Sáng{' '}
-                    <strong>
-                      {hc?.morningPresent ?? 0}/{hc?.totalEmployees ?? 0}
-                    </strong>
-                    , chiều{' '}
-                    <strong>
-                      {hc?.afternoonPresent ?? 0}/{hc?.totalEmployees ?? 0}
-                    </strong>
-                    {hc?.leaveNamesText ? (
-                      <span className="ml-2 text-amber-700">(Nghỉ: {hc.leaveNamesText})</span>
-                    ) : null}
-                  </td>
-                  <td colSpan={3} className="bg-slate-50/40 px-2 py-1 text-[11px] text-slate-700">
-                    <strong>{nextHc?.teamLabel ?? WORK_REPORT_TEAM_LABELS[tk]} ({formatDdMmYyyy(data.nextDate)}):</strong>{' '}
-                    Sáng {nextHc?.morningPresent ?? 0}/{nextHc?.totalEmployees ?? 0}, chiều{' '}
-                    {nextHc?.afternoonPresent ?? 0}/{nextHc?.totalEmployees ?? 0}
-                  </td>
-                </tr>
-              );
-            })}
+            {/* Rows 4-6: Headcounts for Report Date D and Plan Date D+1 (3 HR Teams) */}
+            {(
+              [
+                {
+                  key: 'TO_MAY',
+                  label: 'Tổ Máy',
+                  hc: hcMap.get('TO_MAY'),
+                  nextHc: nextHcMap.get('TO_MAY'),
+                },
+                {
+                  key: 'TO_CANH_QUAN',
+                  label: 'Tổ Cảnh quan',
+                  hc: hcMap.get('TO_CANH_QUAN'),
+                  nextHc: nextHcMap.get('TO_CANH_QUAN'),
+                },
+                {
+                  key: 'TO_PHUN_TUOI_COMBINED',
+                  label: 'Tổ Phun tưới & BVTV',
+                  hc: {
+                    totalEmployees:
+                      (hcMap.get('TO_BVTV')?.totalEmployees ?? 0) +
+                      (hcMap.get('TO_PHUN_TUOI')?.totalEmployees ?? 0),
+                    morningPresent:
+                      (hcMap.get('TO_BVTV')?.morningPresent ?? 0) +
+                      (hcMap.get('TO_PHUN_TUOI')?.morningPresent ?? 0),
+                    afternoonPresent:
+                      (hcMap.get('TO_BVTV')?.afternoonPresent ?? 0) +
+                      (hcMap.get('TO_PHUN_TUOI')?.afternoonPresent ?? 0),
+                    leaveNamesText: [
+                      hcMap.get('TO_BVTV')?.leaveNamesText,
+                      hcMap.get('TO_PHUN_TUOI')?.leaveNamesText,
+                    ]
+                      .filter(Boolean)
+                      .join('; '),
+                  },
+                  nextHc: {
+                    totalEmployees:
+                      (nextHcMap.get('TO_BVTV')?.totalEmployees ?? 0) +
+                      (nextHcMap.get('TO_PHUN_TUOI')?.totalEmployees ?? 0),
+                    morningPresent:
+                      (nextHcMap.get('TO_BVTV')?.morningPresent ?? 0) +
+                      (nextHcMap.get('TO_PHUN_TUOI')?.morningPresent ?? 0),
+                    afternoonPresent:
+                      (nextHcMap.get('TO_BVTV')?.afternoonPresent ?? 0) +
+                      (nextHcMap.get('TO_PHUN_TUOI')?.afternoonPresent ?? 0),
+                    leaveNamesText: [
+                      nextHcMap.get('TO_BVTV')?.leaveNamesText,
+                      nextHcMap.get('TO_PHUN_TUOI')?.leaveNamesText,
+                    ]
+                      .filter(Boolean)
+                      .join('; '),
+                  },
+                },
+              ] as const
+            ).map(({ key, label, hc, nextHc }) => (
+              <tr key={`hc-${key}`} className="border-b border-slate-300">
+                <td className="border-r border-slate-300 bg-slate-100 py-1 text-center text-[10px] text-slate-500">
+                  {excelRow++}
+                </td>
+                <td className="border-r border-slate-300 bg-slate-50 px-1.5 py-1 text-center font-medium text-slate-700">
+                  Nhân sự
+                </td>
+                <td colSpan={4} className="border-r-2 border-slate-400 px-2 py-1">
+                  <strong>{label}:</strong> Sáng{' '}
+                  <strong>
+                    {hc?.morningPresent ?? 0}/{hc?.totalEmployees ?? 0}
+                  </strong>
+                  , chiều{' '}
+                  <strong>
+                    {hc?.afternoonPresent ?? 0}/{hc?.totalEmployees ?? 0}
+                  </strong>
+                  {hc?.leaveNamesText ? (
+                    <span className="ml-2 text-amber-700">(Nghỉ: {hc.leaveNamesText})</span>
+                  ) : null}
+                </td>
+                <td colSpan={3} className="bg-slate-50/40 px-2 py-1 text-[11px] text-slate-700">
+                  <strong>
+                    {label} ({formatDdMmYyyy(data.nextDate)}):
+                  </strong>{' '}
+                  Sáng {nextHc?.morningPresent ?? 0}/{nextHc?.totalEmployees ?? 0}, chiều{' '}
+                  {nextHc?.afternoonPresent ?? 0}/{nextHc?.totalEmployees ?? 0}
+                </td>
+              </tr>
+            ))}
 
-            {/* 3 Team Blocks inside the same unified Excel Table */}
-            {TEAM_KEYS.map((teamKey, teamIdx) => {
+            {/* 4 Group Blocks (1. Tổ Máy, 2. Tổ Cảnh quan, 3A. Nhóm BVTV, 3B. Nhóm Tưới nước) */}
+            {TEAM_KEYS.map((teamKey) => {
               const doneItems = data.entries.filter(
                 (e) => e.teamKey === teamKey && e.entryType === 'DONE',
               );
@@ -160,7 +212,7 @@ export function DailyReportSpreadsheet({
                     <td colSpan={8} className="px-2.5 py-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-bold uppercase text-white">
-                          {teamIdx + 1}. {WORK_REPORT_TEAM_LABELS[teamKey]}
+                          {WORK_REPORT_TEAM_SECTION_PREFIXES[teamKey]} {WORK_REPORT_TEAM_LABELS[teamKey]}
                         </span>
                         <div className="flex items-center gap-1.5">
                           <Button

@@ -18,6 +18,7 @@ import { MIGRATION_015_SQL } from './015_work_reports_and_daily_plans.js';
 import { MIGRATION_016_SQL } from './016_soft_delete_support.js';
 import { MIGRATION_017_SQL } from './017_employee_zalo_bot_links.js';
 import { MIGRATION_018_SQL } from './018_zalo_bot_scope.js';
+import { MIGRATION_019_SQL } from './019_split_bvtv_team_key.js';
 
 export interface Migration {
   version: number;
@@ -46,6 +47,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 16, name: 'soft_delete_support', sql: MIGRATION_016_SQL },
   { version: 17, name: 'employee_zalo_bot_links', sql: MIGRATION_017_SQL },
   { version: 18, name: 'zalo_bot_scope', sql: MIGRATION_018_SQL },
+  { version: 19, name: 'split_bvtv_team_key', sql: MIGRATION_019_SQL, disableForeignKeys: true },
 ];
 
 export interface MigrationResult {

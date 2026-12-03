@@ -16,7 +16,8 @@ import { ExcelCell } from './ExcelCell';
 const EXCEL_PLAN_TEAM_LABELS: Record<WorkReportTeamKey, string> = {
   TO_MAY: 'TỔ LÁI MÁY',
   TO_CANH_QUAN: 'TỔ CẢNH QUAN',
-  TO_PHUN_TUOI: 'TỔ PHUN TƯỚI & BVTV',
+  TO_BVTV: 'BẢO VỆ THỰC VẬT',
+  TO_PHUN_TUOI: 'TỔ PHUN TƯỚI',
 };
 
 export interface QuickCreatePlanPayload {
@@ -118,7 +119,7 @@ const DEFAULT_FALLBACK_BLOCKS: DailyPlanLayoutBlock[] = [
     rows: [],
   },
   {
-    teamKey: 'TO_PHUN_TUOI',
+    teamKey: 'TO_BVTV',
     teamDisplayName: 'BẢO VỆ THỰC VẬT',
     shiftTime: '3h00-7h00 và 14h30–17h30',
     teamBgHex: '#E2F0D9',
@@ -397,9 +398,11 @@ export function DailyPlanSpreadsheet({
     if (!tNorm) continue;
     const lvTeamKey: WorkReportTeamKey = tNorm.includes('canh quan')
       ? 'TO_CANH_QUAN'
-      : tNorm.includes('phun') || tNorm.includes('tuoi') || tNorm.includes('bvtv')
-        ? 'TO_PHUN_TUOI'
-        : 'TO_MAY';
+      : tNorm.includes('bvtv') && !tNorm.includes('phun') && !tNorm.includes('tuoi')
+        ? 'TO_BVTV'
+        : tNorm.includes('phun') || tNorm.includes('tuoi') || tNorm.includes('bvtv')
+          ? 'TO_PHUN_TUOI'
+          : 'TO_MAY';
     const targetBlockEntry =
       blockRowsMap.find(
         (b) => b.block.teamKey === lvTeamKey && b.block.teamDisplayName !== 'BẢO VỆ THỰC VẬT',

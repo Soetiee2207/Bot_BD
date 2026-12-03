@@ -1,11 +1,19 @@
-export type WorkReportTeamKey = 'TO_MAY' | 'TO_CANH_QUAN' | 'TO_PHUN_TUOI';
+export type WorkReportTeamKey = 'TO_MAY' | 'TO_CANH_QUAN' | 'TO_BVTV' | 'TO_PHUN_TUOI';
 export type WorkReportTemplateKind = 'DAILY_REPORT' | 'DAILY_PLAN';
 export type WorkReportEntryType = 'DONE' | 'NEXT_PLAN';
 
 export const WORK_REPORT_TEAM_LABELS: Record<WorkReportTeamKey, string> = {
   TO_MAY: 'Tổ Máy',
   TO_CANH_QUAN: 'Tổ Cảnh quan',
-  TO_PHUN_TUOI: 'Tổ Phun tưới & BVTV',
+  TO_BVTV: 'Tổ Phun tưới – Nhóm Bảo vệ thực vật',
+  TO_PHUN_TUOI: 'Tổ Phun tưới – Nhóm Tưới nước',
+};
+
+export const WORK_REPORT_TEAM_SECTION_PREFIXES: Record<WorkReportTeamKey, string> = {
+  TO_MAY: '1.',
+  TO_CANH_QUAN: '2.',
+  TO_BVTV: '3A.',
+  TO_PHUN_TUOI: '3B.',
 };
 
 export interface WorkReportTemplate {

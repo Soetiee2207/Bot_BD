@@ -793,6 +793,86 @@ export class ZaloEventRouter {
     botCtx?: BotFormatterContext;
   }): Promise<ZaloRouteOutcome> {
     const { parsed, employee, inboxEvent, chatId, messageId, rawText, group, bot, client, botCtx } = params;
+
+    // Multi-date comma-separated leave (e.g. "xnp Nguyễn Minh 11/12,13/12 lý do: bận việc nhà")
+    if (parsed.dateRanges && parsed.dateRanges.length > 1) {
+      const actor = { actorType: 'BOT' as const, adminId: null, ipAddress: null };
+      const formatDateShort = (s: string, e: string) =>
+        s === e ? `${s.slice(8, 10)}/${s.slice(5, 7)}` : `${s.slice(8, 10)}/${s.slice(5, 7)}-${e.slice(8, 10)}/${e.slice(5, 7)}`;
+      const lines: string[] = [];
+      let firstLeaveRequestId: string | undefined;
+      let createdCount = 0;
+      const sessionSuffix =
+        parsed.session === 'FULL_DAY' ? '' : ` (${LEAVE_SESSION_LABELS[parsed.session]})`;
+      const reasonSuffix = parsed.reason ? ` (${parsed.reason})` : '';
+
+      for (let idx = 0; idx < parsed.dateRanges.length; idx += 1) {
+        const range = parsed.dateRanges[idx]!;
+        const dt = formatDateShort(range.startDate, range.endDate);
+        if (parsed.leaveType === 'ANNUAL' && this.deps.balances) {
+          const reqYear = yearOf(range.endDate);
+          const reqMonth = Number(range.endDate.slice(5, 7));
+          const availableForMonth = this.deps.balances.getAvailableUnitsForMonth(
+            employee.id,
+            reqYear,
+            reqMonth,
+          );
+          if (availableForMonth !== null) {
+            const pendingUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
+            const effectiveAvailable = Math.max(0, availableForMonth - pendingUnits);
+            const requestedUnits = durationUnits(range.startDate, range.endDate, parsed.session);
+            if (effectiveAvailable < requestedUnits) {
+              lines.push(
+                `❌ ${employee.employeeCode} - ${employee.fullName} (${dt}) | Không đủ phép năm (còn ${unitsToDays(effectiveAvailable)} ngày, xin ${unitsToDays(requestedUnits)} ngày)`,
+              );
+              continue;
+            }
+          }
+        }
+
+        try {
+          const res = this.deps.leaveRequests.create(
+            {
+              employeeCode: employee.employeeCode,
+              leaveType: parsed.leaveType,
+              session: parsed.session,
+              startDate: range.startDate,
+              endDate: range.endDate,
+              reason: parsed.reason,
+              source: 'ZALO',
+              sourceMessageId: `${messageId}#${idx + 1}`,
+              rawMessage: rawText,
+              zaloGroupId: group.id,
+              zaloBotId: bot?.id ?? null,
+            },
+            actor,
+          );
+          if (!firstLeaveRequestId) firstLeaveRequestId = res.request.id;
+          if (res.outcome !== 'DUPLICATE_MESSAGE') createdCount += 1;
+          const statusText = res.request.status === 'APPROVED' ? 'Đã duyệt' : 'Chờ duyệt';
+          lines.push(
+            `✅ ${employee.employeeCode} - ${employee.fullName} | ${LEAVE_TYPE_LABELS[res.request.leaveType]} ${dt}${sessionSuffix}${reasonSuffix} (${statusText})`,
+          );
+        } catch (err) {
+          if (err instanceof AppError) {
+            lines.push(`❌ ${employee.employeeCode} - ${employee.fullName} (${dt}) | ${err.message}`);
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      await this.sendReplyAndTrack(
+        client,
+        inboxEvent,
+        chatId,
+        formatZaloBatchReply(lines, `📋 KẾT QUẢ ${LEAVE_TYPE_LABELS[parsed.leaveType].toUpperCase()}`),
+      );
+      return createdCount > 0
+        ? { action: 'LEAVE_CREATED', leaveRequestId: firstLeaveRequestId }
+        : { action: 'REPLIED_BUSINESS_ERROR', leaveRequestId: firstLeaveRequestId };
+    }
+
     if (parsed.leaveType === 'ANNUAL' && this.deps.balances) {
       const reqYear = yearOf(parsed.endDate);
       const reqMonth = Number(parsed.endDate.slice(5, 7));
@@ -1135,61 +1215,98 @@ export class ZaloEventRouter {
         };
       }
 
-      if (parsed.leaveType === 'ANNUAL' && this.deps.balances) {
-        const reqYear = yearOf(parsed.endDate);
-        const reqMonth = Number(parsed.endDate.slice(5, 7));
-        const availableForMonth = this.deps.balances.getAvailableUnitsForMonth(
-          employee.id,
-          reqYear,
-          reqMonth,
-        );
-        if (availableForMonth !== null) {
-          const pendingUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
-          const effectiveAvailable = Math.max(0, availableForMonth - pendingUnits);
-          const requestedUnits = durationUnits(parsed.startDate, parsed.endDate, parsed.session);
-          if (effectiveAvailable < requestedUnits) {
-            return {
-              summaryLine: `❌ ${employee.employeeCode} - ${employee.fullName} | Không đủ phép năm (còn ${unitsToDays(effectiveAvailable)} ngày, xin ${unitsToDays(requestedUnits)} ngày)`,
-            };
+      const ranges =
+        parsed.dateRanges && parsed.dateRanges.length > 1
+          ? parsed.dateRanges
+          : [{ startDate: parsed.startDate, endDate: parsed.endDate }];
+
+      const subLines: string[] = [];
+      let firstLeaveRequestId: string | undefined;
+      let anyCreated = false;
+      let allDuplicate = true;
+
+      for (let idx = 0; idx < ranges.length; idx += 1) {
+        const range = ranges[idx]!;
+        const dt = formatDateShort(range.startDate, range.endDate);
+        if (parsed.leaveType === 'ANNUAL' && this.deps.balances) {
+          const reqYear = yearOf(range.endDate);
+          const reqMonth = Number(range.endDate.slice(5, 7));
+          const availableForMonth = this.deps.balances.getAvailableUnitsForMonth(
+            employee.id,
+            reqYear,
+            reqMonth,
+          );
+          if (availableForMonth !== null) {
+            const pendingUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
+            const effectiveAvailable = Math.max(0, availableForMonth - pendingUnits);
+            const requestedUnits = durationUnits(range.startDate, range.endDate, parsed.session);
+            if (effectiveAvailable < requestedUnits) {
+              subLines.push(
+                `❌ ${employee.employeeCode} - ${employee.fullName} (${dt}) | Không đủ phép năm (còn ${unitsToDays(effectiveAvailable)} ngày, xin ${unitsToDays(requestedUnits)} ngày)`,
+              );
+              allDuplicate = false;
+              continue;
+            }
+          }
+        }
+
+        const itemSourceId = ranges.length === 1 ? lineSourceId : `${lineSourceId}#${idx + 1}`;
+        try {
+          const result = this.deps.leaveRequests.create(
+            {
+              employeeCode: employee.employeeCode,
+              leaveType: parsed.leaveType,
+              session: parsed.session,
+              startDate: range.startDate,
+              endDate: range.endDate,
+              reason: parsed.reason,
+              source: 'ZALO',
+              sourceMessageId: itemSourceId,
+              rawMessage: rawLine,
+              zaloGroupId: group.id,
+              zaloBotId: bot?.id ?? null,
+            },
+            actor,
+          );
+
+          const sessionSuffix =
+            result.request.session === 'FULL_DAY' ? '' : ` (${LEAVE_SESSION_LABELS[result.request.session]})`;
+          const reasonSuffix = result.request.reason ? ` (${result.request.reason})` : '';
+
+          if (!firstLeaveRequestId) firstLeaveRequestId = result.request.id;
+
+          if (result.outcome === 'WEEKLY_AUTO_REJECTED') {
+            subLines.push(
+              `❌ ${employee.employeeCode} - ${employee.fullName} | ${result.request.rejectionReason ?? 'Hết hạn mức nghỉ tuần'}`,
+            );
+            allDuplicate = false;
+            continue;
+          }
+
+          if (result.outcome !== 'DUPLICATE_MESSAGE') {
+            anyCreated = true;
+            allDuplicate = false;
+          }
+
+          const statusText = result.request.status === 'APPROVED' ? 'Đã duyệt' : 'Chờ duyệt';
+          subLines.push(
+            `✅ ${employee.employeeCode} - ${employee.fullName} | ${LEAVE_TYPE_LABELS[result.request.leaveType]} ${dt}${sessionSuffix}${reasonSuffix} (${statusText})`,
+          );
+        } catch (err) {
+          if (err instanceof AppError) {
+            subLines.push(`❌ Dòng ${lineNumber} (${employee.employeeCode}, ${dt}): ${err.message}`);
+            allDuplicate = false;
+          } else {
+            throw err;
           }
         }
       }
 
-      const result = this.deps.leaveRequests.create(
-        {
-          employeeCode: employee.employeeCode,
-          leaveType: parsed.leaveType,
-          session: parsed.session,
-          startDate: parsed.startDate,
-          endDate: parsed.endDate,
-          reason: parsed.reason,
-          source: 'ZALO',
-          sourceMessageId: lineSourceId,
-          rawMessage: rawLine,
-          zaloGroupId: group.id,
-          zaloBotId: bot?.id ?? null,
-        },
-        actor,
-      );
-
-      const dt = formatDateShort(result.request.startDate, result.request.endDate);
-      const sessionSuffix =
-        result.request.session === 'FULL_DAY' ? '' : ` (${LEAVE_SESSION_LABELS[result.request.session]})`;
-      const reasonSuffix = result.request.reason ? ` (${result.request.reason})` : '';
-
-      if (result.outcome === 'WEEKLY_AUTO_REJECTED') {
-        return {
-          summaryLine: `❌ ${employee.employeeCode} - ${employee.fullName} | ${result.request.rejectionReason ?? 'Hết hạn mức nghỉ tuần'}`,
-          leaveRequestId: result.request.id,
-        };
-      }
-
-      const statusText = result.request.status === 'APPROVED' ? 'Đã duyệt' : 'Chờ duyệt';
       return {
-        summaryLine: `✅ ${employee.employeeCode} - ${employee.fullName} | ${LEAVE_TYPE_LABELS[result.request.leaveType]} ${dt}${sessionSuffix}${reasonSuffix} (${statusText})`,
-        leaveRequestId: result.request.id,
-        created: result.outcome !== 'DUPLICATE_MESSAGE',
-        duplicate: result.outcome === 'DUPLICATE_MESSAGE',
+        summaryLine: subLines.join('\n'),
+        leaveRequestId: firstLeaveRequestId,
+        created: anyCreated,
+        duplicate: allDuplicate && subLines.length > 0,
       };
     } catch (err) {
       if (err instanceof AppError) {
@@ -1272,8 +1389,17 @@ export class ZaloEventRouter {
   }): { lines: string[]; firstLeaveRequestId?: string; createdCount: number } {
     const { parsed, senderEmployee, rawLine, group, bot, baseSourceId } = params;
     const actor = { actorType: 'BOT' as const, adminId: null, ipAddress: null };
-    const dateDdMm = `${parsed.startDate.slice(8, 10)}/${parsed.startDate.slice(5, 7)}`;
-    const hrsLabel = formatCompHoursNumber(parsed.compHours);
+    const entries =
+      parsed.entries && parsed.entries.length > 0
+        ? parsed.entries
+        : [
+            {
+              compHours: parsed.compHours,
+              startDate: parsed.startDate,
+              endDate: parsed.endDate,
+              session: parsed.session,
+            },
+          ];
     const lines: string[] = [];
     let firstLeaveRequestId: string | undefined;
     let createdCount = 0;
@@ -1300,36 +1426,45 @@ export class ZaloEventRouter {
         continue;
       }
 
-      const itemSourceId =
-        parsed.employeeRefs.length === 1 ? baseSourceId : `${baseSourceId}#${target.employeeCode}`;
-      try {
-        const res = this.deps.leaveRequests.create(
-          {
-            employeeCode: target.employeeCode,
-            leaveType: 'COMPENSATORY',
-            session: parsed.session,
-            startDate: parsed.startDate,
-            endDate: parsed.endDate,
-            compHours: parsed.compHours,
-            reason: parsed.reason,
-            source: 'ZALO',
-            sourceMessageId: itemSourceId,
-            rawMessage: rawLine,
-            zaloGroupId: group.id,
-            zaloBotId: bot?.id ?? null,
-          },
-          actor,
-        );
-        if (!firstLeaveRequestId) firstLeaveRequestId = res.request.id;
-        if (res.outcome !== 'DUPLICATE_MESSAGE') createdCount++;
-        lines.push(
-          `✅ ${target.employeeCode} - ${target.fullName} | Nghỉ bù ${hrsLabel}h ngày ${dateDdMm} (NB-${hrsLabel} - Chờ duyệt)`,
-        );
-      } catch (err) {
-        if (err instanceof AppError) {
-          lines.push(`❌ ${target.employeeCode} - ${target.fullName} | ${err.message}`);
-        } else {
-          throw err;
+      for (let entryIdx = 0; entryIdx < entries.length; entryIdx += 1) {
+        const entry = entries[entryIdx]!;
+        const dateDdMm = `${entry.startDate.slice(8, 10)}/${entry.startDate.slice(5, 7)}`;
+        const hrsLabel = formatCompHoursNumber(entry.compHours);
+        const itemSourceId =
+          parsed.employeeRefs.length === 1 && entries.length === 1
+            ? baseSourceId
+            : entries.length === 1
+              ? `${baseSourceId}#${target.employeeCode}`
+              : `${baseSourceId}#${target.employeeCode}#${entryIdx + 1}`;
+        try {
+          const res = this.deps.leaveRequests.create(
+            {
+              employeeCode: target.employeeCode,
+              leaveType: 'COMPENSATORY',
+              session: entry.session,
+              startDate: entry.startDate,
+              endDate: entry.endDate,
+              compHours: entry.compHours,
+              reason: parsed.reason,
+              source: 'ZALO',
+              sourceMessageId: itemSourceId,
+              rawMessage: rawLine,
+              zaloGroupId: group.id,
+              zaloBotId: bot?.id ?? null,
+            },
+            actor,
+          );
+          if (!firstLeaveRequestId) firstLeaveRequestId = res.request.id;
+          if (res.outcome !== 'DUPLICATE_MESSAGE') createdCount++;
+          lines.push(
+            `✅ ${target.employeeCode} - ${target.fullName} | Nghỉ bù ${hrsLabel}h ngày ${dateDdMm} (NB-${hrsLabel} - Chờ duyệt)`,
+          );
+        } catch (err) {
+          if (err instanceof AppError) {
+            lines.push(`❌ ${target.employeeCode} - ${target.fullName} (${dateDdMm}) | ${err.message}`);
+          } else {
+            throw err;
+          }
         }
       }
     }

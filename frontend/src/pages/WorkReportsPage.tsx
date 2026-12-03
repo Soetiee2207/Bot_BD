@@ -56,7 +56,7 @@ import {
   type WorkReportTemplateKind,
 } from '@/types/work-report.types';
 
-const TEAM_KEYS: WorkReportTeamKey[] = ['TO_MAY', 'TO_CANH_QUAN', 'TO_PHUN_TUOI'];
+const TEAM_KEYS: WorkReportTeamKey[] = ['TO_MAY', 'TO_CANH_QUAN', 'TO_BVTV', 'TO_PHUN_TUOI'];
 
 export function WorkReportsPage() {
   const todayVn = useMemo(() => getTodayVietnamDate(), []);

@@ -3,6 +3,7 @@ import ExcelJS from 'exceljs';
 import {
   WORK_REPORT_TEAM_KEYS,
   WORK_REPORT_TEAM_LABELS,
+  WORK_REPORT_TEAM_SECTION_PREFIXES,
   type DailyWorkReportEntry,
   type WorkReportTeamKey,
 } from '../../domain/entities.js';
@@ -41,18 +42,53 @@ function normalizeText(s: string): string {
 function findTeamSectionHeader(norm: string): WorkReportTeamKey | null {
   if (/^1[.\s].*TO\s*MAY/.test(norm)) return 'TO_MAY';
   if (/^2[.\s].*TO\s*CANH\s*QUAN/.test(norm)) return 'TO_CANH_QUAN';
-  if (/^3[AB]?[.\s].*(PHUN\s*TUOI|BAO\s*VE\s*THUC\s*VAT|TUOI\s*NUOC)/.test(norm)) {
+  if (
+    /^3A[.\s]/.test(norm) ||
+    (/^3[AB]?[.\s]/.test(norm) && (norm.includes('BAO VE THUC VAT') || norm.includes('BVTV')))
+  ) {
+    return 'TO_BVTV';
+  }
+  if (/^3B[.\s]/.test(norm) || /^3[AB]?[.\s].*(PHUN\s*TUOI|TUOI\s*NUOC)/.test(norm)) {
     return 'TO_PHUN_TUOI';
   }
   return null;
 }
 
+const FONT_NAME = 'Times New Roman';
+const FONT_SIZE = 12;
+
 const THIN_BORDER: Partial<ExcelJS.Borders> = {
-  top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-  left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-  bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-  right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+  top: { style: 'thin', color: { argb: 'FF94A3B8' } },
+  left: { style: 'thin', color: { argb: 'FF94A3B8' } },
+  bottom: { style: 'thin', color: { argb: 'FF94A3B8' } },
+  right: { style: 'thin', color: { argb: 'FF94A3B8' } },
 };
+
+function resolveTemplatePath(filePath: string | null): string | null {
+  if (!filePath) return null;
+  if (fs.existsSync(filePath)) return filePath;
+  if (process.platform === 'win32' && /^\/mnt\/([a-z])\//i.test(filePath)) {
+    const converted = filePath
+      .replace(/^\/mnt\/([a-z])\//i, (_m, drive: string) => `${drive.toUpperCase()}:\\`)
+      .replace(/\//g, '\\');
+    if (fs.existsSync(converted)) return converted;
+  }
+  return null;
+}
+
+function estimateWrappedRowHeight(texts: Array<{ text: string; colWidth: number }>, minHeight = 26): number {
+  let maxLines = 1;
+  for (const { text, colWidth } of texts) {
+    if (!text) continue;
+    const charsPerLine = Math.max(12, Math.floor(colWidth * 0.92));
+    let lines = 0;
+    for (const para of text.split(/\r?\n/)) {
+      lines += Math.max(1, Math.ceil(para.length / charsPerLine));
+    }
+    if (lines > maxLines) maxLines = lines;
+  }
+  return Math.max(minHeight, maxLines * 18 + 10);
+}
 
 function styleBoxRange(
   ws: ExcelJS.Worksheet,
@@ -72,9 +108,9 @@ function styleBoxRange(
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: opts.fillArgb } };
     }
     if (opts?.font) {
-      cell.font = { name: 'Calibri', size: 11, ...opts.font };
+      cell.font = { name: FONT_NAME, size: FONT_SIZE, ...opts.font };
     } else if (!cell.font?.name) {
-      cell.font = { name: 'Calibri', size: 11 };
+      cell.font = { name: FONT_NAME, size: FONT_SIZE };
     }
     if (opts?.alignment) {
       cell.alignment = opts.alignment;
@@ -87,30 +123,39 @@ function buildFallbackDailyReportWorkbook(params: BuildDailyReportExcelParams): 
   const ws = wb.addWorksheet(`BC ${params.reportDate.slice(8, 10)}.${params.reportDate.slice(5, 7)}`);
 
   ws.columns = [
-    { width: 16 },
-    { width: 68 },
+    { width: 16.5 },
+    { width: 80 },
     { width: 18 },
-    { width: 18 },
-    { width: 16 },
-    { width: 68 },
+    { width: 19 },
+    { width: 16.5 },
+    { width: 80 },
   ];
+
+  ws.pageSetup = {
+    paperSize: 9,
+    orientation: 'landscape',
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+    margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.25, footer: 0.25 },
+  };
 
   // Row 1: Dark-teal title banner matching BC công việc hằng ngày BP.BD - Heronlake 2026..xlsx
   ws.mergeCells('A1:F1');
   ws.getCell('A1').value = 'BÁO CÁO CÔNG VIỆC HẰNG NGÀY – BỘ PHẬN BẢO DƯỠNG';
   styleBoxRange(ws, 1, 1, 6, {
     fillArgb: 'FF153D50',
-    font: { bold: true, size: 12, color: { argb: 'FFFFFFFF' } },
+    font: { bold: true, size: FONT_SIZE, color: { argb: 'FFFFFFFF' } },
     alignment: { horizontal: 'center', vertical: 'middle' },
   });
-  ws.getRow(1).height = 30;
+  ws.getRow(1).height = 32;
 
   // Row 2: Subtitle bar
   ws.mergeCells('A2:F2');
-  ws.getCell('A2').value = 'CƠ CẤU 03 TỔ – BÁO CÁO CÔNG VIỆC TRONG NGÀY & KẾ HOẠCH NGÀY KẾ TIẾP';
+  ws.getCell('A2').value = 'CƠ CẤU 03 TỔ – 04 NHÓM TÁC NGHIỆP';
   styleBoxRange(ws, 2, 1, 6, {
     fillArgb: 'FFEAF2F5',
-    font: { bold: true, size: 11, color: { argb: 'FF153D50' } },
+    font: { bold: true, size: FONT_SIZE, color: { argb: 'FF153D50' } },
     alignment: { horizontal: 'center', vertical: 'middle' },
   });
   ws.getRow(2).height = 24;
@@ -120,40 +165,58 @@ function buildFallbackDailyReportWorkbook(params: BuildDailyReportExcelParams): 
   ws.getCell('B3').value = formatDdMmYyyy(params.reportDate);
   ws.getCell('E3').value = 'Ngày kế hoạch';
   ws.getCell('F3').value = formatDdMmYyyy(params.nextDate);
-  styleBoxRange(ws, 3, 1, 6, { font: { size: 11 }, alignment: { vertical: 'middle' } });
-  ws.getCell('A3').font = { name: 'Calibri', bold: true, size: 11 };
-  ws.getCell('E3').font = { name: 'Calibri', bold: true, size: 11 };
-  ws.getRow(3).height = 22;
+  styleBoxRange(ws, 3, 1, 6, { font: { size: FONT_SIZE }, alignment: { vertical: 'middle', wrapText: true } });
+  ws.getCell('A3').font = { name: FONT_NAME, bold: true, size: FONT_SIZE };
+  ws.getCell('E3').font = { name: FONT_NAME, bold: true, size: FONT_SIZE };
+  ws.getRow(3).height = 24;
 
   // Row 4: Prepared by / Dept Head
   ws.getCell('A4').value = 'Người lập';
   ws.getCell('B4').value = params.preparedBy ?? 'Nguyễn Thị Kim Ngân';
   ws.getCell('E4').value = 'Trưởng bộ phận';
   ws.getCell('F4').value = params.departmentHead ?? 'Bùi Văn Tiền';
-  styleBoxRange(ws, 4, 1, 6, { font: { size: 11 }, alignment: { vertical: 'middle' } });
-  ws.getCell('A4').font = { name: 'Calibri', bold: true, size: 11 };
-  ws.getCell('E4').font = { name: 'Calibri', bold: true, size: 11 };
-  ws.getRow(4).height = 22;
+  styleBoxRange(ws, 4, 1, 6, { font: { size: FONT_SIZE }, alignment: { vertical: 'middle', wrapText: true } });
+  ws.getCell('A4').font = { name: FONT_NAME, bold: true, size: FONT_SIZE };
+  ws.getCell('E4').font = { name: FONT_NAME, bold: true, size: FONT_SIZE };
+  ws.getRow(4).height = 24;
 
   const hcMap = new Map(params.headcounts.map((h) => [h.teamKey, h]));
   const nextHcMap = new Map((params.nextHeadcounts ?? params.headcounts).map((h) => [h.teamKey, h]));
 
-  WORK_REPORT_TEAM_KEYS.forEach((teamKey, idx) => {
+  const combinedTeam3Hc = (map: Map<WorkReportTeamKey, TeamHeadcountSummary>): TeamHeadcountSummary => {
+    const bv = map.get('TO_BVTV');
+    const pt = map.get('TO_PHUN_TUOI');
+    const leaveParts = [bv?.leaveNamesText, pt?.leaveNamesText].filter(Boolean);
+    return {
+      teamKey: 'TO_PHUN_TUOI',
+      teamLabel: 'Tổ Phun tưới & BVTV',
+      totalEmployees: (bv?.totalEmployees ?? 0) + (pt?.totalEmployees ?? 0),
+      morningPresent: (bv?.morningPresent ?? 0) + (pt?.morningPresent ?? 0),
+      afternoonPresent: (bv?.afternoonPresent ?? 0) + (pt?.afternoonPresent ?? 0),
+      leaveNamesText: leaveParts.join('; '),
+    };
+  };
+
+  const headcountRows: Array<{ label: string; hc: TeamHeadcountSummary | undefined; nextHc: TeamHeadcountSummary | undefined }> = [
+    { label: 'Tổ Máy', hc: hcMap.get('TO_MAY'), nextHc: nextHcMap.get('TO_MAY') },
+    { label: 'Tổ Cảnh quan', hc: hcMap.get('TO_CANH_QUAN'), nextHc: nextHcMap.get('TO_CANH_QUAN') },
+    { label: 'Tổ Phun tưới & BVTV', hc: combinedTeam3Hc(hcMap), nextHc: combinedTeam3Hc(nextHcMap) },
+  ];
+
+  headcountRows.forEach(({ label, hc, nextHc }, idx) => {
     const row = 5 + idx;
-    const hc = hcMap.get(teamKey);
-    const nextHc = nextHcMap.get(teamKey);
     ws.getCell(row, 1).value = 'Nhân sự';
     ws.getCell(row, 2).value = hc
-      ? `${hc.teamLabel}: Sáng ${hc.morningPresent}/${hc.totalEmployees}, chiều ${hc.afternoonPresent}/${hc.totalEmployees}`
-      : `${WORK_REPORT_TEAM_LABELS[teamKey]}:`;
+      ? `${label}: Sáng ${hc.morningPresent}/${hc.totalEmployees}, chiều ${hc.afternoonPresent}/${hc.totalEmployees}`
+      : `${label}:`;
     ws.getCell(row, 5).value = 'Nhân sự';
     ws.getCell(row, 6).value = nextHc
-      ? `${nextHc.teamLabel}: Sáng ${nextHc.morningPresent}/${nextHc.totalEmployees}, chiều ${nextHc.afternoonPresent}/${nextHc.totalEmployees}`
-      : `${WORK_REPORT_TEAM_LABELS[teamKey]}:`;
-    styleBoxRange(ws, row, 1, 6, { font: { size: 11 }, alignment: { vertical: 'middle', wrapText: true } });
-    ws.getCell(row, 1).font = { name: 'Calibri', bold: true, size: 11 };
-    ws.getCell(row, 5).font = { name: 'Calibri', bold: true, size: 11 };
-    ws.getRow(row).height = 20;
+      ? `${label}: Sáng ${nextHc.morningPresent}/${nextHc.totalEmployees}, chiều ${nextHc.afternoonPresent}/${nextHc.totalEmployees}`
+      : `${label}:`;
+    styleBoxRange(ws, row, 1, 6, { font: { size: FONT_SIZE }, alignment: { vertical: 'middle', wrapText: true } });
+    ws.getCell(row, 1).font = { name: FONT_NAME, bold: true, size: FONT_SIZE };
+    ws.getCell(row, 5).font = { name: FONT_NAME, bold: true, size: FONT_SIZE };
+    ws.getRow(row).height = 24;
   });
 
   let cursor = 8;
@@ -167,13 +230,13 @@ function buildFallbackDailyReportWorkbook(params: BuildDailyReportExcelParams): 
     );
 
     ws.mergeCells(cursor, 1, cursor, 6);
-    ws.getCell(cursor, 1).value = `${i + 1}. ${WORK_REPORT_TEAM_LABELS[teamKey].toUpperCase()}`;
+    ws.getCell(cursor, 1).value = `${WORK_REPORT_TEAM_SECTION_PREFIXES[teamKey]} ${WORK_REPORT_TEAM_LABELS[teamKey].toUpperCase()}`;
     styleBoxRange(ws, cursor, 1, 6, {
       fillArgb: 'FF225C6D',
-      font: { bold: true, size: 11, color: { argb: 'FFFFFFFF' } },
+      font: { bold: true, size: FONT_SIZE, color: { argb: 'FFFFFFFF' } },
       alignment: { horizontal: 'left', vertical: 'middle' },
     });
-    ws.getRow(cursor).height = 25;
+    ws.getRow(cursor).height = 27;
     cursor += 1;
 
     const headers = [
@@ -189,10 +252,10 @@ function buildFallbackDailyReportWorkbook(params: BuildDailyReportExcelParams): 
     });
     styleBoxRange(ws, cursor, 1, 6, {
       fillArgb: 'FFDDEBF1',
-      font: { bold: true, size: 11, color: { argb: 'FF153D50' } },
+      font: { bold: true, size: FONT_SIZE, color: { argb: 'FF153D50' } },
       alignment: { horizontal: 'center', vertical: 'middle', wrapText: true },
     });
-    ws.getRow(cursor).height = 26;
+    ws.getRow(cursor).height = 27;
     cursor += 1;
 
     const maxRows = Math.max(doneItems.length, nextItems.length, 3);
@@ -206,29 +269,74 @@ function buildFallbackDailyReportWorkbook(params: BuildDailyReportExcelParams): 
       ws.getCell(cursor, 5).value = next ? r + 1 : '';
       ws.getCell(cursor, 6).value = next ? next.content : '';
       styleBoxRange(ws, cursor, 1, 6, {
-        font: { size: 11 },
-        alignment: { vertical: 'middle', wrapText: true },
+        font: { size: FONT_SIZE },
+        alignment: { horizontal: 'left', vertical: 'middle', wrapText: true },
       });
+      ws.getCell(cursor, 1).font = { name: FONT_NAME, bold: true, size: FONT_SIZE, color: { argb: 'FF153D50' } };
       ws.getCell(cursor, 1).alignment = { horizontal: 'center', vertical: 'middle' };
+      ws.getCell(cursor, 4).font = { name: FONT_NAME, bold: true, size: FONT_SIZE, color: { argb: 'FF153D50' } };
       ws.getCell(cursor, 4).alignment = { horizontal: 'center', vertical: 'middle' };
+      ws.getCell(cursor, 5).font = { name: FONT_NAME, bold: true, size: FONT_SIZE, color: { argb: 'FF153D50' } };
       ws.getCell(cursor, 5).alignment = { horizontal: 'center', vertical: 'middle' };
-      ws.getRow(cursor).height = 24;
+      ws.getRow(cursor).height = estimateWrappedRowHeight(
+        [
+          { text: done?.content ?? '', colWidth: 80 },
+          { text: done?.adjustmentNote ?? '', colWidth: 18 },
+          { text: next?.content ?? '', colWidth: 80 },
+        ],
+        28,
+      );
       cursor += 1;
     }
 
+    const leaveToday = hc?.leaveNamesText || 'Đủ quân số';
+    const leaveNext = nextHc?.leaveNamesText || 'Đủ quân số';
     ws.getCell(cursor, 1).value = 'NGHỈ';
-    ws.getCell(cursor, 2).value = hc?.leaveNamesText || 'Đủ quân số';
+    ws.getCell(cursor, 2).value = leaveToday;
     ws.getCell(cursor, 5).value = 'NGHỈ';
-    ws.getCell(cursor, 6).value = nextHc?.leaveNamesText || 'Đủ quân số';
+    ws.getCell(cursor, 6).value = leaveNext;
     styleBoxRange(ws, cursor, 1, 6, {
       fillArgb: 'FFFFFBEB',
-      font: { size: 11, color: { argb: 'FF78350F' } },
-      alignment: { vertical: 'middle', wrapText: true },
+      font: { size: FONT_SIZE, color: { argb: 'FF78350F' } },
+      alignment: { horizontal: 'left', vertical: 'middle', wrapText: true },
     });
-    ws.getCell(cursor, 1).font = { name: 'Calibri', bold: true, size: 11, color: { argb: 'FF78350F' } };
+    ws.getCell(cursor, 1).font = { name: FONT_NAME, bold: true, size: FONT_SIZE, color: { argb: 'FF78350F' } };
     ws.getCell(cursor, 1).alignment = { horizontal: 'center', vertical: 'middle' };
-    ws.getCell(cursor, 5).font = { name: 'Calibri', bold: true, size: 11, color: { argb: 'FF78350F' } };
+    ws.getCell(cursor, 5).font = { name: FONT_NAME, bold: true, size: FONT_SIZE, color: { argb: 'FF78350F' } };
     ws.getCell(cursor, 5).alignment = { horizontal: 'center', vertical: 'middle' };
+    ws.getRow(cursor).height = estimateWrappedRowHeight(
+      [
+        { text: leaveToday, colWidth: 80 },
+        { text: leaveNext, colWidth: 80 },
+      ],
+      27,
+    );
+    cursor += 1;
+  }
+
+  // Footer: III. PHỐI HỢP – LƯU Ý – XÁC NHẬN matching original template
+  ws.mergeCells(cursor, 1, cursor, 6);
+  ws.getCell(cursor, 1).value = 'III. PHỐI HỢP – LƯU Ý – XÁC NHẬN';
+  styleBoxRange(ws, cursor, 1, 6, {
+    fillArgb: 'FF225C6D',
+    font: { bold: true, size: FONT_SIZE, color: { argb: 'FFFFFFFF' } },
+    alignment: { horizontal: 'left', vertical: 'middle' },
+  });
+  ws.getRow(cursor).height = 27;
+  cursor += 1;
+
+  const coordNotes = [
+    '- Tổ Máy ↔ Nhóm Tưới: phối hợp lịch cắt cỏ và tưới sau cắt; tránh tưới trong khi máy đang cắt.',
+    '- Nhóm BVTV ↔ Nhóm Tưới: thống nhất rắc phân Green và tưới sau bón; xác minh thời gian.',
+    '- Nhóm BVTV ↔ Điều hành Golf: kiểm soát khu vực phun điểm; bảo đảm an toàn golfer và tuân thủ nhãn thuốc.',
+  ];
+  for (const note of coordNotes) {
+    ws.mergeCells(cursor, 1, cursor, 6);
+    ws.getCell(cursor, 1).value = note;
+    styleBoxRange(ws, cursor, 1, 6, {
+      font: { size: FONT_SIZE },
+      alignment: { horizontal: 'left', vertical: 'middle', wrapText: true },
+    });
     ws.getRow(cursor).height = 24;
     cursor += 1;
   }
@@ -239,13 +347,14 @@ function buildFallbackDailyReportWorkbook(params: BuildDailyReportExcelParams): 
 export async function buildDailyReportExcelCopy(
   params: BuildDailyReportExcelParams,
 ): Promise<Buffer> {
-  if (!params.templateFilePath || !fs.existsSync(params.templateFilePath)) {
+  const resolvedTemplatePath = resolveTemplatePath(params.templateFilePath);
+  if (!resolvedTemplatePath) {
     const wb = buildFallbackDailyReportWorkbook(params);
     return Buffer.from(await wb.xlsx.writeBuffer());
   }
 
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.readFile(params.templateFilePath);
+  await wb.xlsx.readFile(resolvedTemplatePath);
 
   // Pick the most recent report sheet or first worksheet
   const ws =
@@ -291,14 +400,28 @@ export async function buildDailyReportExcelCopy(
     }
     if (aNorm.includes('NHAN SU') || eNorm.includes('NHAN SU')) {
       const bNorm = normalizeText(cellText(ws.getCell(r, 2)));
+      const fallbackHrKeys: WorkReportTeamKey[] = ['TO_MAY', 'TO_CANH_QUAN', 'TO_PHUN_TUOI'];
       let teamKey: WorkReportTeamKey | null = null;
       if (bNorm.includes('MAY')) teamKey = 'TO_MAY';
       else if (bNorm.includes('CANH QUAN')) teamKey = 'TO_CANH_QUAN';
       else if (bNorm.includes('PHUN TUOI') || bNorm.includes('BVTV')) teamKey = 'TO_PHUN_TUOI';
-      else teamKey = WORK_REPORT_TEAM_KEYS[nhansuRowOffset] ?? null;
+      else teamKey = fallbackHrKeys[nhansuRowOffset] ?? null;
       nhansuRowOffset += 1;
 
-      if (teamKey) {
+      if (teamKey === 'TO_PHUN_TUOI') {
+        const formatCombined = (map: Map<WorkReportTeamKey, TeamHeadcountSummary>) => {
+          const bv = map.get('TO_BVTV');
+          const pt = map.get('TO_PHUN_TUOI');
+          const total = (bv?.totalEmployees ?? 0) + (pt?.totalEmployees ?? 0);
+          const morning = (bv?.morningPresent ?? 0) + (pt?.morningPresent ?? 0);
+          const afternoon = (bv?.afternoonPresent ?? 0) + (pt?.afternoonPresent ?? 0);
+          const leaveParts = [bv?.leaveNamesText, pt?.leaveNamesText].filter(Boolean);
+          const leaveSuffix = leaveParts.length > 0 ? ` (Nghỉ: ${leaveParts.join('; ')})` : '';
+          return `Tổ Phun tưới & BVTV: Sáng ${morning}/${total}, chiều ${afternoon}/${total}${leaveSuffix}`;
+        };
+        ws.getCell(r, 2).value = formatCombined(hcMap);
+        ws.getCell(r, 6).value = formatCombined(nextHcMap);
+      } else if (teamKey) {
         const hc = hcMap.get(teamKey);
         if (hc) {
           const leaveSuffix = hc.leaveNamesText ? ` (Nghỉ: ${hc.leaveNamesText})` : '';
@@ -380,6 +503,9 @@ export async function buildDailyReportExcelCopy(
       sec.nghiRow += extra;
     }
 
+    const col2Width = ws.getColumn(2).width || 80;
+    const col3Width = ws.getColumn(3).width || 18;
+    const col6Width = ws.getColumn(6).width || 80;
     const totalSlots = sec.nghiRow - sec.dataStartRow;
     for (let idx = 0; idx < totalSlots; idx += 1) {
       const rowNum = sec.dataStartRow + idx;
@@ -391,12 +517,56 @@ export async function buildDailyReportExcelCopy(
       ws.getCell(rowNum, 4).value = done?.completionPct ?? null;
       ws.getCell(rowNum, 5).value = next ? idx + 1 : null;
       ws.getCell(rowNum, 6).value = next ? next.content : null;
+
+      for (let c = 1; c <= 6; c += 1) {
+        const cell = ws.getCell(rowNum, c);
+        if (!cell.border || !cell.border.top) {
+          cell.border = THIN_BORDER;
+        }
+        cell.font = {
+          name: FONT_NAME,
+          size: FONT_SIZE,
+          bold: c === 1 || c === 4 || c === 5,
+          color: c === 1 || c === 4 || c === 5 ? { argb: 'FF153D50' } : undefined,
+        };
+        cell.alignment =
+          c === 1 || c === 4 || c === 5
+            ? { horizontal: 'center', vertical: 'middle', wrapText: true }
+            : { horizontal: 'left', vertical: 'middle', wrapText: true };
+      }
+
+      ws.getRow(rowNum).height = estimateWrappedRowHeight(
+        [
+          { text: done?.content ?? '', colWidth: col2Width },
+          { text: done?.adjustmentNote ?? '', colWidth: col3Width },
+          { text: next?.content ?? '', colWidth: col6Width },
+        ],
+        28,
+      );
     }
 
     const hc = hcMap.get(sec.teamKey);
-    ws.getCell(sec.nghiRow, 2).value = hc?.leaveNamesText || 'Đủ quân số';
+    const leaveToday = hc?.leaveNamesText || 'Đủ quân số';
+    ws.getCell(sec.nghiRow, 2).value = leaveToday;
     const nextHc = nextHcMap.get(sec.teamKey);
-    ws.getCell(sec.nghiRow, 6).value = nextHc?.leaveNamesText || 'Đủ quân số';
+    const leaveNext = nextHc?.leaveNamesText || 'Đủ quân số';
+    ws.getCell(sec.nghiRow, 6).value = leaveNext;
+    for (let c = 1; c <= 6; c += 1) {
+      const cell = ws.getCell(sec.nghiRow, c);
+      if (!cell.border || !cell.border.top) cell.border = THIN_BORDER;
+      cell.font = { name: FONT_NAME, size: FONT_SIZE, bold: c === 1 || c === 5 };
+      cell.alignment =
+        c === 1 || c === 5
+          ? { horizontal: 'center', vertical: 'middle', wrapText: true }
+          : { horizontal: 'left', vertical: 'middle', wrapText: true };
+    }
+    ws.getRow(sec.nghiRow).height = estimateWrappedRowHeight(
+      [
+        { text: leaveToday, colWidth: col2Width },
+        { text: leaveNext, colWidth: col6Width },
+      ],
+      27,
+    );
 
     // Clear any leftover sample PHÁT SINH / SỰ CỐ notes below NGHỈ row from template
     for (let k = sec.nghiRow + 1; k <= Math.min(ws.rowCount, sec.nghiRow + 3); k += 1) {
