@@ -17,7 +17,11 @@ export const leaveRequestCreateSchema = z
     startDate: isoDateSchema,
     /** Defaults to startDate (single-day request). */
     endDate: isoDateSchema.optional(),
-    compHours: z.coerce.number().positive('Số giờ nghỉ bù phải lớn hơn 0.').max(24, 'Số giờ nghỉ bù tối đa 24 giờ.').nullish(),
+    compHours: z.coerce
+      .number()
+      .min(0.5, 'Số giờ nghỉ bù phải từ 0.5 đến dưới 24 giờ.')
+      .lt(24, 'Số giờ nghỉ bù phải từ 0.5 đến dưới 24 giờ.')
+      .nullish(),
     reason: z.string().trim().max(1000).nullish(),
     source: z.enum(LEAVE_SOURCES).default('ADMIN'),
     sourceMessageId: z.string().trim().min(1).max(200).nullish(),
@@ -49,8 +53,8 @@ export const leaveRequestAdminUpdateSchema = z
     endDate: isoDateSchema.optional(),
     compHours: z.coerce
       .number()
-      .positive('Số giờ nghỉ bù phải lớn hơn 0.')
-      .max(24, 'Số giờ nghỉ bù tối đa 24 giờ.')
+      .min(0.5, 'Số giờ nghỉ bù phải từ 0.5 đến dưới 24 giờ.')
+      .lt(24, 'Số giờ nghỉ bù phải từ 0.5 đến dưới 24 giờ.')
       .nullish(),
     reason: z.string().trim().max(1000).nullish(),
   });

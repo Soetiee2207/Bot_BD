@@ -1195,6 +1195,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
     expect(sentMessages[0]!.text).toContain('⏳');
     expect(sentMessages[1]!.text).toContain('dự kiến còn 1 ngày');
     expect(sentMessages[2]!.text).toContain('⚠️ Sai cú pháp');
+    expect(sentMessages[2]!.text).toContain('• Lệnh: "');
     expect(sentMessages[3]!.text).toContain('❌');
     expect(sentMessages[3]!.text).toContain('Bị từ chối');
 
@@ -1417,5 +1418,53 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
     expect(sentMessages[0]!.text).toContain('dk [Họ và Tên]');
     expect(sentMessages[0]!.text).toContain('baocaongay / kehoachngay');
     expect(sentMessages[0]!.text).toContain('hd');
+  });
+
+  it('creates separate leave requests with distinct per-date sessions on a single xnp command', async () => {
+    const { container, emp1, sentMessages } = await setupIntegration();
+    const { zaloInbox } = container.repositories;
+    const { zaloWorker } = container.integrations;
+
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-xnp-mixed-sessions',
+      zaloChatId: 'zgr-hcns-01',
+      zaloUserId: 'zalo-user-01',
+      payload: makeGroupTextEvent({
+        messageId: 'msg-xnp-mixed-sessions',
+        text: 'xnp NV001 11/12 0,5 Chiều, 12/12 0,5 Sáng Lý do : bận việc gia đình',
+      }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+
+    await zaloWorker.drainAvailable();
+
+    const created = container.services.leaveRequests
+      .list({ employeeId: emp1.id, page: 1, limit: 20 })
+      .items.filter((r) => r.sourceMessageId?.startsWith('msg-xnp-mixed-sessions'));
+    expect(created).toHaveLength(2);
+
+    const day11 = created.find((r) => r.startDate === '2026-12-11')!;
+    const day12 = created.find((r) => r.startDate === '2026-12-12')!;
+    expect(day11).toMatchObject({
+      leaveType: 'ANNUAL',
+      session: 'AFTERNOON',
+      durationUnits: 1,
+      reason: 'bận việc gia đình',
+      status: 'PENDING',
+    });
+    expect(day12).toMatchObject({
+      leaveType: 'ANNUAL',
+      session: 'MORNING',
+      durationUnits: 1,
+      reason: 'bận việc gia đình',
+      status: 'PENDING',
+    });
+
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0]!.text).toContain('11/12 (Chiều)');
+    expect(sentMessages[0]!.text).toContain('12/12 (Sáng)');
   });
 });

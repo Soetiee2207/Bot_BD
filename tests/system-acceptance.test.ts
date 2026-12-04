@@ -254,12 +254,13 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
     expect(decisionReplies.length).toBe(12);
     expect(decisionReplies.some((m) => m.text.includes('Không đủ nhân sự'))).toBe(true);
 
-    // Verify annual balance deducted ONLY for approved ANNUAL (10 - 0.5 - 2 = 7.5) and comp hours deducted 4h (8 - 4 = 4h)
+    // Verify annual balance deducted ONLY for approved ANNUAL (10 - 0.5 - 2 = 7.5) ; comp hours NOT deducted
+    // because comp-hours pool is deferred for leave dated before 2027-01-01 (stays 8h)
     const empAfter = await app.inject({ method: 'GET', url: `/api/employees/${empId}`, headers: adminHeaders });
     expect(empAfter.json().data.balances[0].remainingAnnualDays).toBe(7.5);
     expect(empAfter.json().data.balances[0].usedWeeklySessions).toBe(2);
     expect(empAfter.json().data.balances[0].usedUnpaidDays).toBe(0.5);
-    expect(empAfter.json().data.compHoursAvailable).toBe(4);
+    expect(empAfter.json().data.compHoursAvailable).toBe(8);
 
     // Daily Staff Overview query for multi-day 2026-11-25 returns multiReq APPROVED
     const daily25 = await app.inject({

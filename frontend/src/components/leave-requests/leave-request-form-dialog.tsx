@@ -92,8 +92,8 @@ export function LeaveRequestFormDialog({
     let parsedCompHours: number | null = null;
     if (leaveType === 'COMPENSATORY') {
       const n = Number(compHours.replace(',', '.'));
-      if (!Number.isFinite(n) || n <= 0 || n > 24) {
-        toast.error('Số giờ nghỉ bù phải từ 0.5 đến 24 giờ.');
+      if (!Number.isFinite(n) || n < 0.5 || n >= 24) {
+        toast.error('Số giờ nghỉ bù phải từ 0.5 đến dưới 24 giờ.');
         return;
       }
       parsedCompHours = n;

@@ -1,4 +1,5 @@
 import type { Db } from '../database/connection.js';
+import { COMP_HOURS_ENFORCEMENT_START_DATE } from '../domain/comp-hours-policy.js';
 import type {
   CompHourTransaction,
   EmployeeCompHoursSummary,
@@ -64,6 +65,27 @@ function mapTx(r: CompHourTxRow): CompHourTransaction {
 function roundHours(val: number): number {
   return Math.round(val * 100) / 100;
 }
+
+/**
+ * Same as `v_employee_comp_hours`, but PENDING compensatory requests dated before
+ * the comp-hours enforcement start date are not held against the pool
+ * (see `domain/comp-hours-policy.ts`).
+ */
+const COMP_HOURS_SELECT = `
+  SELECT
+    e.id AS employee_id,
+    COALESCE((SELECT SUM(t.delta_hours) FROM comp_hour_transactions t WHERE t.employee_id = e.id), 0)
+      AS available_hours,
+    COALESCE((SELECT SUM(r.comp_hours) FROM leave_requests r
+              WHERE r.employee_id = e.id
+                AND r.is_deleted = 0
+                AND r.leave_type = 'COMPENSATORY'
+                AND r.status IN ('SUBMITTED', 'PENDING')
+                AND r.comp_hours IS NOT NULL
+                AND r.start_date >= @enforcementStart), 0)
+      AS pending_hours
+  FROM employees e
+  WHERE e.is_deleted = 0`;
 
 export class OvertimeRepository {
   constructor(private readonly db: Db) {}
@@ -150,8 +172,8 @@ export class OvertimeRepository {
 
   getBalance(employeeId: string): EmployeeCompHoursSummary {
     const row = this.db
-      .prepare('SELECT employee_id, available_hours, pending_hours FROM v_employee_comp_hours WHERE employee_id = ?')
-      .get(employeeId) as CompHoursViewRow | undefined;
+      .prepare(`${COMP_HOURS_SELECT} AND e.id = @employeeId`)
+      .get({ employeeId, enforcementStart: COMP_HOURS_ENFORCEMENT_START_DATE }) as CompHoursViewRow | undefined;
     if (!row) {
       return { employeeId, availableHours: 0, pendingHours: 0, usableHours: 0 };
     }
@@ -165,14 +187,14 @@ export class OvertimeRepository {
     const map = new Map<string, EmployeeCompHoursSummary>();
     if (employeeIds.length === 0) return map;
 
-    const placeholders = employeeIds.map(() => '?').join(', ');
+    const placeholders = employeeIds.map((_, i) => `@id${i}`).join(', ');
+    const params: Record<string, string> = { enforcementStart: COMP_HOURS_ENFORCEMENT_START_DATE };
+    employeeIds.forEach((id, i) => {
+      params[`id${i}`] = id;
+    });
     const rows = this.db
-      .prepare(
-        `SELECT employee_id, available_hours, pending_hours
-         FROM v_employee_comp_hours
-         WHERE employee_id IN (${placeholders})`,
-      )
-      .all(...employeeIds) as CompHoursViewRow[];
+      .prepare(`${COMP_HOURS_SELECT} AND e.id IN (${placeholders})`)
+      .all(params) as CompHoursViewRow[];
 
     for (const row of rows) {
       const availableHours = roundHours(row.available_hours);

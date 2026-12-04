@@ -1155,6 +1155,66 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     expect(parseZaloLeaveCommand('xnt Nguyễn Minh 11/12,13/12', parserOpts).kind).toBe('INVALID_SYNTAX');
   });
 
+  it('supports per-date sessions in one leave command (e.g. xnp Nguyễn Thị Chinh 11/12 0,5 Chiều, 12/12 0,5 Sáng Lý do : bận việc gia đình)', () => {
+    expect(
+      parseZaloLeaveCommand(
+        '@Bot Nghỉ phép xnp Nguyễn Thị Chinh 11/12 0,5 Chiều, 12/12 0,5 Sáng Lý do : bận việc gia đình',
+        { ...parserOpts, botNames: ['Bot Nghỉ phép'] },
+      ),
+    ).toEqual({
+      kind: 'PARSED',
+      command: 'xnp',
+      leaveType: 'ANNUAL',
+      employeeRef: 'Nguyễn Thị Chinh',
+      startDate: '2026-12-11',
+      endDate: '2026-12-11',
+      session: 'AFTERNOON',
+      reason: 'bận việc gia đình',
+      dateRanges: [
+        { startDate: '2026-12-11', endDate: '2026-12-11', session: 'AFTERNOON' },
+        { startDate: '2026-12-12', endDate: '2026-12-12', session: 'MORNING' },
+      ],
+    });
+
+    // Mixed: first date has explicit session, second date omits session (defaults to FULL_DAY)
+    expect(
+      parseZaloLeaveCommand(
+        'xnol Nguyễn Thị Chinh 11/12 0,5 Chiều, 12/12 Lý do: việc gia đình',
+        parserOpts,
+      ),
+    ).toMatchObject({
+      kind: 'PARSED',
+      command: 'xnol',
+      leaveType: 'UNPAID',
+      session: 'AFTERNOON',
+      dateRanges: [
+        { startDate: '2026-12-11', endDate: '2026-12-11', session: 'AFTERNOON' },
+        { startDate: '2026-12-12', endDate: '2026-12-12', session: 'FULL_DAY' },
+      ],
+    });
+
+    // Same date with morning and afternoon sessions
+    expect(
+      parseZaloLeaveCommand(
+        'xnp Nguyễn Thị Chinh 11/12 0,5 Sáng, 11/12 0,5 Chiều Lý do: bận việc',
+        parserOpts,
+      ),
+    ).toMatchObject({
+      kind: 'PARSED',
+      dateRanges: [
+        { startDate: '2026-12-11', endDate: '2026-12-11', session: 'MORNING' },
+        { startDate: '2026-12-11', endDate: '2026-12-11', session: 'AFTERNOON' },
+      ],
+    });
+
+    // Invalid session in one of the segments still produces INVALID_SYNTAX
+    const badSeg = parseZaloLeaveCommand(
+      'xnp Nguyễn Thị Chinh 11/12 0,5 Trưa, 12/12 0,5 Sáng Lý do: bận việc',
+      parserOpts,
+    );
+    expect(badSeg.kind).toBe('INVALID_SYNTAX');
+  });
+
   it('rejects kehoachngay / kehoachngaybs lines missing ":" between employee names and tasks', () => {
     const missingColon = parseZaloLeaveCommand(
       [
@@ -1176,5 +1236,66 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       parserOpts,
     );
     expect(missingColonBs.kind).toBe('INVALID_SYNTAX');
+  });
+
+  it('accepts comma/semicolon/period after "Lý do" and spelling "Lí do"', () => {
+    const r1 = parseZaloLeaveCommand(
+      '@Bot Nghỉ phép xnp Lưu Văn Công 8/12 cả ngày Lý do, đi khám bệnh',
+      { ...parserOpts, botNames: ['Bot Nghỉ phép'] },
+    );
+    expect(r1).toMatchObject({
+      kind: 'PARSED',
+      command: 'xnp',
+      leaveType: 'ANNUAL',
+      employeeRef: 'Lưu Văn Công',
+      startDate: '2026-12-08',
+      endDate: '2026-12-08',
+      session: 'FULL_DAY',
+      reason: 'đi khám bệnh',
+    });
+
+    const r2 = parseZaloLeaveCommand(
+      '@Bot Nghỉ phép xnp Trần Duy Huân 13/12 cả ngày Lý do, cưới cháu',
+      { ...parserOpts, botNames: ['Bot Nghỉ phép'] },
+    );
+    expect(r2).toMatchObject({
+      kind: 'PARSED',
+      command: 'xnp',
+      employeeRef: 'Trần Duy Huân',
+      startDate: '2026-12-13',
+      reason: 'cưới cháu',
+    });
+
+    const r3 = parseZaloLeaveCommand(
+      '@Bot Nghỉ phép xnb Hoàng Văn Thiết 4 13/12 sáng Lý do , bận việc nhà',
+      { ...parserOpts, botNames: ['Bot Nghỉ phép'] },
+    );
+    expect(r3).toMatchObject({
+      kind: 'COMP_LEAVE',
+      command: 'xnb',
+      employeeRefs: ['Hoàng Văn Thiết'],
+      compHours: 4,
+      startDate: '2026-12-13',
+      session: 'MORNING',
+      reason: 'bận việc nhà',
+    });
+
+    const r4 = parseZaloLeaveCommand(
+      'xnol Nguyễn Văn A 14/12 0,5 sáng Lí do; việc riêng',
+      parserOpts,
+    );
+    expect(r4).toMatchObject({
+      kind: 'PARSED',
+      command: 'xnol',
+      employeeRef: 'Nguyễn Văn A',
+      reason: 'việc riêng',
+    });
+
+    // Empty reason after comma still fails
+    const emptyReason = parseZaloLeaveCommand(
+      'xnp Lưu Văn Công 8/12 cả ngày Lý do,',
+      parserOpts,
+    );
+    expect(emptyReason.kind).toBe('INVALID_SYNTAX');
   });
 });

@@ -15,6 +15,13 @@ import { fixedClock } from '../src/shared/clock.js';
 import { CSRF_HEADER_NAME, SESSION_COOKIE_NAME } from '../src/security/http-auth.js';
 import { DEFAULT_TEST_NOW } from './helpers.js';
 
+// These scenarios exercise the full comp-hours pool, so enforce it regardless of
+// the temporary deferral (before 2027-01-01) defined in comp-hours-policy.ts.
+vi.mock('../src/domain/comp-hours-policy.js', () => ({
+  COMP_HOURS_ENFORCEMENT_START_DATE: '2000-01-01',
+  isCompHoursEnforced: () => true,
+}));
+
 function makeGroupMsg(messageId: string, userId: string, groupId: string, text: string): ZaloWebhookEvent {
   return {
     event_name: 'message.text.received',

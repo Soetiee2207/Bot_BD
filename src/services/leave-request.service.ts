@@ -1,5 +1,6 @@
 import { inImmediateTransaction, type Db } from '../database/connection.js';
 import { compareIsoDates, inclusiveDayCount, isoWeekKey, todayIn } from '../domain/calendar.js';
+import { isCompHoursEnforced } from '../domain/comp-hours-policy.js';
 import type { LeaveRequest } from '../domain/entities.js';
 import {
   LEAVE_TYPE_LABELS,
@@ -144,7 +145,12 @@ export class LeaveRequestService {
       const today = todayIn(this.options.businessTimezone, this.clock.now());
       const isPastDated = compareIsoDates(startDate, today) < 0;
 
-      if (input.leaveType === 'COMPENSATORY' && compHours !== null && this.overtime) {
+      if (
+        input.leaveType === 'COMPENSATORY' &&
+        compHours !== null &&
+        this.overtime &&
+        isCompHoursEnforced(startDate)
+      ) {
         const balance = this.overtime.getBalance(employee.id);
         if (compHours <= 0 || balance.usableHours <= 0 || compHours > balance.usableHours + 0.001) {
           throw new BusinessRuleError(
@@ -681,7 +687,8 @@ export class LeaveRequestService {
         (current.status === 'PENDING' || current.status === 'SUBMITTED') &&
         nextLeaveType === 'COMPENSATORY' &&
         nextCompHours !== null &&
-        this.overtime
+        this.overtime &&
+        isCompHoursEnforced(nextStartDate)
       ) {
         const balance = this.overtime.getBalance(current.employeeId);
         const currentHeld =

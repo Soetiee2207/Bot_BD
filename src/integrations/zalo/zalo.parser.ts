@@ -46,6 +46,8 @@ export type ZaloCommandCode =
 export interface ParsedZaloLeaveDateRange {
   startDate: string; // YYYY-MM-DD
   endDate: string; // YYYY-MM-DD
+  /** Populated when per-date sessions differ across entries (e.g. 11/12 0,5 chiều, 12/12 0,5 sáng). */
+  session?: LeaveSession;
 }
 
 export interface ParsedZaloLeaveCommand {
@@ -245,10 +247,10 @@ const HINT_XNCT =
 const USAGE_HINTS: Record<ZaloCommandCode, string> = {
   xnt: 'Mẫu đúng: xnt [Họ và Tên] [Ngày/Tháng]\nVí dụ: xnt Nguyễn Thị Chinh 20/11 (nghỉ cả ngày; tối đa 1 ngày/tuần)',
   xnp:
-    'Mẫu đúng: xnp [Họ và Tên] [Ngày / Nhiều ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnp Nguyễn Thị Chinh 11/12,13/12 cả ngày Lý do Việc gia đình (ngày rời dùng dấu phẩy 11/12,13/12; ngày liền dùng 25/11-28/11; bỏ trống buổi = Cả ngày; "Lý do" không bắt buộc dấu ":")',
+    'Mẫu đúng: xnp [Họ và Tên] [Ngày / Nhiều ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnp Nguyễn Thị Chinh 11/12 0,5 chiều, 12/12 0,5 sáng Lý do Việc gia đình (ngày rời dùng dấu phẩy 11/12,13/12 hoặc kèm buổi từng ngày; ngày liền dùng 25/11-28/11; bỏ trống buổi = Cả ngày; "Lý do" không bắt buộc dấu ":")',
   xnol:
     'Mẫu đúng: xnol [Họ và Tên] [Ngày/Tháng] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnol Bùi Thị Hương 20/11 cả ngày Lý do Việc cá nhân (ghi "Cả ngày" hoặc bỏ trống buổi đều tính Cả ngày; "Lý do" không bắt buộc dấu ":")',
-  xnb: 'Mẫu đúng: xnb [Tên] [Số giờ] [Ngày], [Số giờ] [Ngày], ... [Lý do: ... (tùy chọn)]\nVí dụ: xnb Nguyễn Thị Lê 2.5 6/10, 2,5 12/10, 3h 3/11 (hoặc xnb Bùi Thị Luyến, Lỗ Bá Luật 4 30/11)',
+  xnb: 'Mẫu đúng: xnb [Tên] [Số giờ] [Ngày] hoặc xnb [Tên] [Ngày] [Số giờ] (0.5 <= giờ < 24) [Lý do: ... (tùy chọn)]\nVí dụ: xnb Nguyễn Thị Lê 2.5 6/10, 2,5 12/10 (hoặc xnb Nguyễn Thị Yến 07/12 0.5 Lý do: ...)',
   xnl: HINT_XNL,
   xnbl: HINT_XNBL,
   xnbt: HINT_XNBT,
@@ -388,7 +390,7 @@ function parseSessionToken(raw: string): LeaveSession | null {
   return null;
 }
 
-const REASON_SECTION_RE = /(?:^|\s)l[ýy]\s*do(?:\s*[:\-]\s*|\s+)([\s\S]*)$/i;
+const REASON_SECTION_RE = /(?:^|\s)l[ýyíi]\s*do(?:\s*[:\-,;.]+\s*|\s+)([\s\S]*)$/i;
 
 const LEAVE_TYPE_ALIAS_MATCHERS: ReadonlyArray<{ type: LeaveType; pattern: RegExp }> = [
   { type: 'WEEKLY', pattern: /^(\/?x?nt|ngh[ỉi]\s*tu[ầa]n|nghi\s*tuan)(?=\s|$)/i },
@@ -722,6 +724,18 @@ function parseHoursToken(raw: string): number | null {
   return Math.round(val * 100) / 100;
 }
 
+const COMP_HOURS_TOKEN_LIKE_RE = /^[+-]?\d+(?:[.,]\d+)?(?:\s*(?:h|gi[ờo]))?$/i;
+
+function parseCompHoursToken(raw: string): number | null {
+  const m = /^(\d+(?:[.,]\d+)?)\s*(?:h|gi[ờo])?$/i.exec(raw.trim());
+  if (!m) return null;
+  const val = Number(m[1]!.replace(',', '.'));
+  if (!Number.isFinite(val)) return null;
+  const rounded = Math.round(val * 100) / 100;
+  if (rounded < 0.5 || rounded >= 24) return null;
+  return rounded;
+}
+
 function parseZaloOvertimeCommand(
   rest: string,
   opts: ZaloCommandParserOptions,
@@ -806,6 +820,22 @@ function parseZaloOvertimeCommand(
   };
 }
 
+function splitLeadingSessionAndNote(raw: string): {
+  session: LeaveSession | null;
+  note: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { session: null, note: '' };
+  const whole = parseSessionToken(trimmed);
+  if (whole) return { session: whole, note: '' };
+  const leading =
+    /^((?:0[.,]5\s+)?(?:sáng|sang|chiều|chieu)|cả\s*ngày|ca\s*ngay)\s+([\s\S]+)$/i.exec(trimmed);
+  if (leading) {
+    return { session: parseSessionToken(leading[1]!), note: leading[2]!.trim() };
+  }
+  return { session: null, note: trimmed };
+}
+
 function parseZaloCompLeaveCommand(
   rest: string,
   opts: ZaloCommandParserOptions,
@@ -847,11 +877,7 @@ function parseZaloCompLeaveCommand(
     .replace(/[\s,;+-]+$/, '')
     .trim();
 
-  // Extract trailing hours token right before first date: "<names> <hours>"
-  const hoursSuffixMatch =
-    /^([\s\S]+?)\s+(\d+(?:[.,]\d+)?(?:\s*(?:h|gi[ờo]))?)$/i.exec(beforeFirstDate) ??
-    /^([\s\S]+?)\s+(\S+(?:\s+gi[ờo])?)$/i.exec(beforeFirstDate);
-  if (!hoursSuffixMatch) {
+  if (!beforeFirstDate) {
     return {
       kind: 'INVALID_SYNTAX',
       command: 'xnb',
@@ -859,15 +885,33 @@ function parseZaloCompLeaveCommand(
     };
   }
 
-  const namesRaw = hoursSuffixMatch[1]!.replace(/[\s,;+-]+$/, '').trim();
-  const firstRawHours = hoursSuffixMatch[2]!.trim();
-  const firstHours = parseHoursToken(firstRawHours);
-  if (firstHours === null) {
-    return {
-      kind: 'INVALID_SYNTAX',
-      command: 'xnb',
-      message: `Số giờ nghỉ bù "${firstRawHours}" không hợp lệ (0 < giờ <= 24).\n${USAGE_HINTS['xnb']}`,
-    };
+  // Hỗ trợ cả 2 thứ tự:
+  // - Order A (cũ): xnb [Tên] [Giờ] [Ngày], [Giờ] [Ngày]...
+  // - Order B (mới): xnb [Tên] [Ngày] [Giờ], [Ngày] [Giờ]...
+  const trailingHoursCandidate = /^([\s\S]+?)\s+(\S+(?:\s+gi[ờo])?)$/i.exec(beforeFirstDate);
+  const hasHoursBeforeFirstDate = Boolean(
+    trailingHoursCandidate &&
+      COMP_HOURS_TOKEN_LIKE_RE.test(trailingHoursCandidate[2]!.trim()) &&
+      !/[,;+]\s*$/.test(trailingHoursCandidate[1]!),
+  );
+
+  let namesRaw: string;
+  let firstHoursFromPrefix: number | null = null;
+
+  if (hasHoursBeforeFirstDate && trailingHoursCandidate) {
+    namesRaw = trailingHoursCandidate[1]!.replace(/[\s,;+-]+$/, '').trim();
+    const firstRawHours = trailingHoursCandidate[2]!.trim();
+    const firstHours = parseCompHoursToken(firstRawHours);
+    if (firstHours === null) {
+      return {
+        kind: 'INVALID_SYNTAX',
+        command: 'xnb',
+        message: `Số giờ nghỉ bù "${firstRawHours}" không hợp lệ (0.5 <= giờ < 24).\n${USAGE_HINTS['xnb']}`,
+      };
+    }
+    firstHoursFromPrefix = firstHours;
+  } else {
+    namesRaw = beforeFirstDate;
   }
 
   const refsResult = parseEmployeeRefList(namesRaw);
@@ -882,85 +926,152 @@ function parseZaloCompLeaveCommand(
   const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
   const defaultYear = yearOf(today);
   const parsedEntries: ParsedZaloCompLeaveEntry[] = [];
+  let inlineNote = '';
 
-  for (let i = 0; i < dateMatches.length; i += 1) {
-    const cur = dateMatches[i]!;
-    let compHours: number;
+  if (firstHoursFromPrefix !== null) {
+    for (let i = 0; i < dateMatches.length; i += 1) {
+      const cur = dateMatches[i]!;
+      let compHours: number;
 
-    if (i === 0) {
-      compHours = firstHours;
-    } else {
-      const prev = dateMatches[i - 1]!;
-      let between = beforeReason
-        .slice(prev.endIdx, cur.startIdx)
+      if (i === 0) {
+        compHours = firstHoursFromPrefix;
+      } else {
+        const prev = dateMatches[i - 1]!;
+        let between = beforeReason
+          .slice(prev.endIdx, cur.startIdx)
+          .replace(/^[\s.,:;+-]+/, '')
+          .replace(/[\s.,:;+-]+$/, '')
+          .trim();
+
+        // Check if `between` starts with an optional session for the previous entry (e.g. "sáng, 4")
+        const leadingSessionMatch =
+          /^((?:0[.,]5\s+)?(?:sáng|sang|chiều|chieu)|cả\s*ngày|ca\s*ngay)[\s,;+-]+([\s\S]+)$/i.exec(
+            between,
+          );
+        if (leadingSessionMatch) {
+          const prevSession = parseSessionToken(leadingSessionMatch[1]!);
+          if (prevSession && parsedEntries[i - 1]) {
+            parsedEntries[i - 1]!.session = prevSession;
+          }
+          between = leadingSessionMatch[2]!.trim();
+        }
+
+        const parsedHours = parseCompHoursToken(between);
+        if (parsedHours === null) {
+          return {
+            kind: 'INVALID_SYNTAX',
+            command: 'xnb',
+            message: `Số giờ nghỉ bù "${between || '(trống)'}" trước ngày "${cur.rawDate}" không hợp lệ (0.5 <= giờ < 24).\n${USAGE_HINTS['xnb']}`,
+          };
+        }
+        compHours = parsedHours;
+      }
+
+      const parsedDate = parseSingleDate(cur.rawDate, defaultYear);
+      if (!parsedDate) {
+        return {
+          kind: 'INVALID_SYNTAX',
+          command: 'xnb',
+          message: `Ngày nghỉ bù "${cur.rawDate}" không hợp lệ.\n${USAGE_HINTS['xnb']}`,
+        };
+      }
+
+      parsedEntries.push({
+        compHours,
+        startDate: parsedDate.iso,
+        endDate: parsedDate.iso,
+        session: compHours <= 4 ? 'MORNING' : 'FULL_DAY',
+      });
+    }
+
+    const lastMatch = dateMatches[dateMatches.length - 1]!;
+    const afterLastDate = beforeReason
+      .slice(lastMatch.endIdx)
+      .replace(/^[.,:;\s]+/, '')
+      .trim();
+
+    if (afterLastDate) {
+      const parsedTail = splitLeadingSessionAndNote(afterLastDate);
+      if (parsedTail.session) {
+        parsedEntries[parsedEntries.length - 1]!.session = parsedTail.session;
+      }
+      inlineNote = parsedTail.note;
+    }
+  } else {
+    for (let i = 0; i < dateMatches.length; i += 1) {
+      const cur = dateMatches[i]!;
+      const parsedDate = parseSingleDate(cur.rawDate, defaultYear);
+      if (!parsedDate) {
+        return {
+          kind: 'INVALID_SYNTAX',
+          command: 'xnb',
+          message: `Ngày nghỉ bù "${cur.rawDate}" không hợp lệ.\n${USAGE_HINTS['xnb']}`,
+        };
+      }
+
+      const nextStart = i + 1 < dateMatches.length ? dateMatches[i + 1]!.startIdx : beforeReason.length;
+      let segment = beforeReason
+        .slice(cur.endIdx, nextStart)
         .replace(/^[\s.,:;+-]+/, '')
         .replace(/[\s.,:;+-]+$/, '')
         .trim();
 
-      // Check if `between` starts with an optional session for the previous entry (e.g. "sáng, 4")
-      const leadingSessionMatch =
-        /^((?:0[.,]5\s+)?(?:sáng|sang|chiều|chieu)|cả\s*ngày|ca\s*ngay)[\s,;+-]+([\s\S]+)$/i.exec(
-          between,
-        );
-      if (leadingSessionMatch) {
-        const prevSession = parseSessionToken(leadingSessionMatch[1]!);
-        if (prevSession && parsedEntries[i - 1]) {
-          parsedEntries[i - 1]!.session = prevSession;
-        }
-        between = leadingSessionMatch[2]!.trim();
-      }
-
-      const parsedHours = parseHoursToken(between);
-      if (parsedHours === null) {
+      if (!segment) {
         return {
           kind: 'INVALID_SYNTAX',
           command: 'xnb',
-          message: `Số giờ nghỉ bù "${between || '(trống)'}" trước ngày "${cur.rawDate}" không hợp lệ (0 < giờ <= 24).\n${USAGE_HINTS['xnb']}`,
+          message: `Thiếu số giờ nghỉ bù sau ngày "${cur.rawDate}" (0.5 <= giờ < 24).\n${USAGE_HINTS['xnb']}`,
         };
       }
-      compHours = parsedHours;
-    }
 
-    const parsedDate = parseSingleDate(cur.rawDate, defaultYear);
-    if (!parsedDate) {
-      return {
-        kind: 'INVALID_SYNTAX',
-        command: 'xnb',
-        message: `Ngày nghỉ bù "${cur.rawDate}" không hợp lệ.\n${USAGE_HINTS['xnb']}`,
-      };
-    }
-
-    parsedEntries.push({
-      compHours,
-      startDate: parsedDate.iso,
-      endDate: parsedDate.iso,
-      session: compHours <= 4 ? 'MORNING' : 'FULL_DAY',
-    });
-  }
-
-  const lastMatch = dateMatches[dateMatches.length - 1]!;
-  const afterLastDate = beforeReason
-    .slice(lastMatch.endIdx)
-    .replace(/^[.,:;\s]+/, '')
-    .trim();
-
-  let inlineNote = '';
-  if (afterLastDate) {
-    const maybeSession = parseSessionToken(afterLastDate);
-    if (maybeSession) {
-      parsedEntries[parsedEntries.length - 1]!.session = maybeSession;
-    } else {
-      const leadingSession =
-        /^((?:0[.,]5\s+)?(?:sáng|sang|chiều|chieu)|cả\s*ngày|ca\s*ngay)\s+([\s\S]+)$/i.exec(
-          afterLastDate,
-        );
-      if (leadingSession) {
-        const s = parseSessionToken(leadingSession[1]!);
-        if (s) parsedEntries[parsedEntries.length - 1]!.session = s;
-        inlineNote = leadingSession[2]!.trim();
-      } else {
-        inlineNote = afterLastDate;
+      let explicitSession: LeaveSession | null = null;
+      const wordSessionPrefix = /^(sáng|sang|chiều|chieu|cả\s*ngày|ca\s*ngay)\s+([\s\S]+)$/i.exec(
+        segment,
+      );
+      if (wordSessionPrefix) {
+        explicitSession = parseSessionToken(wordSessionPrefix[1]!);
+        segment = wordSessionPrefix[2]!.trim();
       }
+
+      const leadingHoursMatch =
+        /^([+-]?\d+(?:[.,]\d+)?(?:\s*(?:h|gi[ờo]))?)(?:\s+([\s\S]+))?$/i.exec(segment);
+      if (!leadingHoursMatch) {
+        return {
+          kind: 'INVALID_SYNTAX',
+          command: 'xnb',
+          message: `Số giờ nghỉ bù "${segment}" sau ngày "${cur.rawDate}" không hợp lệ (0.5 <= giờ < 24).\n${USAGE_HINTS['xnb']}`,
+        };
+      }
+
+      const rawHours = leadingHoursMatch[1]!.trim();
+      const compHours = parseCompHoursToken(rawHours);
+      if (compHours === null) {
+        return {
+          kind: 'INVALID_SYNTAX',
+          command: 'xnb',
+          message: `Số giờ nghỉ bù "${rawHours}" sau ngày "${cur.rawDate}" không hợp lệ (0.5 <= giờ < 24).\n${USAGE_HINTS['xnb']}`,
+        };
+      }
+
+      const trailing = (leadingHoursMatch[2] ?? '').trim();
+      if (trailing) {
+        let remainingNote = trailing;
+        if (!explicitSession) {
+          const parsedTail = splitLeadingSessionAndNote(trailing);
+          explicitSession = parsedTail.session;
+          remainingNote = parsedTail.note;
+        }
+        if (remainingNote && i === dateMatches.length - 1) {
+          inlineNote = remainingNote;
+        }
+      }
+
+      parsedEntries.push({
+        compHours,
+        startDate: parsedDate.iso,
+        endDate: parsedDate.iso,
+        session: explicitSession ?? (compHours <= 4 ? 'MORNING' : 'FULL_DAY'),
+      });
     }
   }
 
@@ -1105,14 +1216,24 @@ export function parseZaloLeaveCommand(
     };
   }
 
-  // Anchor on the first date, date range, or comma-separated list of dates/ranges (e.g. 11/12,13/12 or 25/11-28/11)
-  const singleDateOrRangePattern =
-    '\\d{1,2}\\s*\\/\\s*\\d{1,2}(?:\\s*\\/\\s*(?:\\d{4}|\\d{2}))?(?:\\s*-\\s*\\d{1,2}\\s*\\/\\s*\\d{1,2}(?:\\s*\\/\\s*(?:\\d{4}|\\d{2}))?)?';
-  const dateAnchorRe = new RegExp(
-    `(?:^|\\s)(${singleDateOrRangePattern}(?:\\s*[,;+]\\s*${singleDateOrRangePattern})*)[.,:;]?(?=\\s|$)`,
+  // Anchor on date/range tokens (supports shared session like "11/12, 13/12 0,5 sáng"
+  // as well as per-date sessions like "11/12 0,5 chiều, 12/12 0,5 sáng").
+  const singleDatePattern = '\\d{1,2}\\s*\\/\\s*\\d{1,2}(?:\\s*\\/\\s*(?:\\d{4}|\\d{2}))?';
+  const dateOrRangePattern = `${singleDatePattern}(?:\\s*-\\s*${singleDatePattern})?`;
+  const segmentDateRe = new RegExp(
+    `(?:^|[\\s,;+])(${dateOrRangePattern})(?=(?:[.,:;](?=[\\s,;+]|$))|[\\s,;+]|$)`,
+    'g',
   );
-  const dateAnchorMatch = dateAnchorRe.exec(beforeReason);
-  if (!dateAnchorMatch) {
+  const dateMatches: Array<{ rawDate: string; startIdx: number; endIdx: number }> = [];
+  let dm: RegExpExecArray | null;
+  while ((dm = segmentDateRe.exec(beforeReason)) !== null) {
+    const leadingLen = dm[0].length - dm[1]!.length;
+    const startIdx = dm.index + leadingLen;
+    const endIdx = startIdx + dm[1]!.length;
+    dateMatches.push({ rawDate: dm[1]!, startIdx, endIdx });
+  }
+
+  if (dateMatches.length === 0) {
     return {
       kind: 'INVALID_SYNTAX',
       command,
@@ -1120,10 +1241,8 @@ export function parseZaloLeaveCommand(
     };
   }
 
-  const dateAnchorStart =
-    dateAnchorMatch.index +
-    (dateAnchorMatch[0].startsWith(' ') || dateAnchorMatch[0].startsWith('\t') ? 1 : 0);
-  const employeeRef = beforeReason.slice(0, dateAnchorStart).trim().replace(/\s+/g, ' ');
+  const firstMatch = dateMatches[0]!;
+  const employeeRef = beforeReason.slice(0, firstMatch.startIdx).trim().replace(/\s+/g, ' ');
   if (!employeeRef) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -1132,41 +1251,76 @@ export function parseZaloLeaveCommand(
     };
   }
 
-  const rawDateList = dateAnchorMatch[1]!;
-  const sessionRaw = beforeReason
-    .slice(dateAnchorMatch.index + dateAnchorMatch[0].length)
-    .trim()
-    .replace(/\s+/g, ' ');
-
   const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
   const defaultYear = yearOf(today);
-  const rawDateSegments = rawDateList
-    .split(/\s*[,;+]\s*/)
-    .map((seg) => seg.replace(/\s*-\s*/, '-').trim())
-    .filter(Boolean);
 
-  const parsedRanges: ParsedZaloLeaveDateRange[] = [];
-  const seenRangeKeys = new Set<string>();
-  for (const seg of rawDateSegments) {
-    const parsedRange = parseDateOrRange(seg, defaultYear);
+  const rawEntries: Array<{ startDate: string; endDate: string; explicitSession: LeaveSession | null }> = [];
+  for (let i = 0; i < dateMatches.length; i += 1) {
+    const cur = dateMatches[i]!;
+    const normalizedDate = cur.rawDate.replace(/\s*-\s*/, '-').trim();
+    const parsedRange = parseDateOrRange(normalizedDate, defaultYear);
     if (!parsedRange) {
       return {
         kind: 'INVALID_SYNTAX',
         command,
-        message: `Ngày nghỉ "${seg}" không hợp lệ (dùng định dạng DD/MM, DD/MM-DD/MM hoặc DD/MM,DD/MM).\n${USAGE_HINTS[command]}`,
+        message: `Ngày nghỉ "${cur.rawDate}" không hợp lệ (dùng định dạng DD/MM, DD/MM-DD/MM hoặc DD/MM,DD/MM).\n${USAGE_HINTS[command]}`,
       };
     }
-    const key = `${parsedRange.startDate}:${parsedRange.endDate}`;
-    if (!seenRangeKeys.has(key)) {
-      seenRangeKeys.add(key);
-      parsedRanges.push(parsedRange);
+
+    const nextStart = i + 1 < dateMatches.length ? dateMatches[i + 1]!.startIdx : beforeReason.length;
+    const sessionRaw = beforeReason
+      .slice(cur.endIdx, nextStart)
+      .replace(/^[\s.,:;+]+/, '')
+      .replace(/[\s.,:;+]+$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    let explicitSession: LeaveSession | null = null;
+    if (sessionRaw) {
+      explicitSession = parseSessionToken(sessionRaw);
+      if (!explicitSession) {
+        return {
+          kind: 'INVALID_SYNTAX',
+          command,
+          message: `Buổi nghỉ "${sessionRaw}" không hợp lệ (chọn 0,5 Sáng, 0,5 Chiều hoặc Cả ngày).\n${USAGE_HINTS[command]}`,
+        };
+      }
+    }
+
+    rawEntries.push({
+      startDate: parsedRange.startDate,
+      endDate: parsedRange.endDate,
+      explicitSession,
+    });
+  }
+
+  // If multiple dates are listed without sessions except a single trailing session (e.g. "11/12, 13/12, 15/12 0,5 sáng"),
+  // apply that trailing session to all dates; otherwise omitted sessions default to FULL_DAY.
+  const hasLeadingExplicitSession = rawEntries.slice(0, -1).some((e) => e.explicitSession !== null);
+  const trailingSession = rawEntries[rawEntries.length - 1]!.explicitSession;
+  const resolvedEntries = rawEntries.map((entry) => ({
+    startDate: entry.startDate,
+    endDate: entry.endDate,
+    session:
+      rawEntries.length > 1 && !hasLeadingExplicitSession && trailingSession !== null
+        ? trailingSession
+        : (entry.explicitSession ?? ('FULL_DAY' as LeaveSession)),
+  }));
+
+  const dedupedEntries: Array<{ startDate: string; endDate: string; session: LeaveSession }> = [];
+  const seenKeys = new Set<string>();
+  for (const entry of resolvedEntries) {
+    const key = `${entry.startDate}:${entry.endDate}:${entry.session}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      dedupedEntries.push(entry);
     }
   }
 
-  const firstDateRange = parsedRanges[0]!;
+  const firstEntry = dedupedEntries[0]!;
   if (
     leaveType === 'WEEKLY' &&
-    (parsedRanges.length > 1 || firstDateRange.startDate !== firstDateRange.endDate)
+    (dedupedEntries.length > 1 || firstEntry.startDate !== firstEntry.endDate)
   ) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -1175,39 +1329,34 @@ export function parseZaloLeaveCommand(
     };
   }
 
-  let session: LeaveSession;
-
-  if (!sessionRaw) {
-    session = 'FULL_DAY';
-  } else {
-    const parsedSession = parseSessionToken(sessionRaw);
-    if (!parsedSession) {
-      return {
-        kind: 'INVALID_SYNTAX',
-        command,
-        message: `Buổi nghỉ "${sessionRaw}" không hợp lệ (chọn 0,5 Sáng, 0,5 Chiều hoặc Cả ngày).\n${USAGE_HINTS[command]}`,
-      };
-    }
-    if (leaveType === 'WEEKLY' && parsedSession !== 'FULL_DAY') {
-      return {
-        kind: 'INVALID_SYNTAX',
-        command,
-        message: `Nghỉ tuần (xnt) chỉ hỗ trợ nghỉ cả ngày, không hỗ trợ nghỉ nửa buổi.\n${USAGE_HINTS[command]}`,
-      };
-    }
-    session = parsedSession;
+  if (leaveType === 'WEEKLY' && firstEntry.session !== 'FULL_DAY') {
+    return {
+      kind: 'INVALID_SYNTAX',
+      command,
+      message: `Nghỉ tuần (xnt) chỉ hỗ trợ nghỉ cả ngày, không hỗ trợ nghỉ nửa buổi.\n${USAGE_HINTS[command]}`,
+    };
   }
+
+  const hasMixedSessions = dedupedEntries.some((e) => e.session !== firstEntry.session);
+  const dateRanges: ParsedZaloLeaveDateRange[] | undefined =
+    dedupedEntries.length > 1
+      ? dedupedEntries.map((e) =>
+          hasMixedSessions
+            ? { startDate: e.startDate, endDate: e.endDate, session: e.session }
+            : { startDate: e.startDate, endDate: e.endDate },
+        )
+      : undefined;
 
   return {
     kind: 'PARSED',
     command,
     leaveType,
     employeeRef,
-    startDate: firstDateRange.startDate,
-    endDate: firstDateRange.endDate,
-    session,
+    startDate: firstEntry.startDate,
+    endDate: firstEntry.endDate,
+    session: firstEntry.session,
     reason: reason && reason.length > 0 ? reason : null,
-    ...(parsedRanges.length > 1 ? { dateRanges: parsedRanges } : {}),
+    ...(dateRanges ? { dateRanges } : {}),
   };
 }
 

@@ -47,6 +47,7 @@ import {
 import {
   parseZaloLeaveCommand,
   parseZaloMultiLineMessage,
+  stripBotMentionPrefix,
   type ParsedZaloAmendCommand,
   type ParsedZaloCancelCommand,
   type ParsedZaloLeaveCommand,
@@ -129,6 +130,24 @@ function getBotScopeRejectionMessage(
     return 'Bot này là Bot Báo cáo công việc — chỉ nhận lệnh baocaongay, baocaongaybs, kehoachngay, kehoachngaybs. Vui lòng nhắn đơn xin nghỉ / tăng ca sang Bot Nghỉ phép.';
   }
   return null;
+}
+
+function truncateInlinePreview(text: string, maxLen = 120): string {
+  const singleLine = text.replace(/\s+/g, ' ').trim();
+  if (singleLine.length <= maxLen) return singleLine;
+  return `${singleLine.slice(0, maxLen - 3)}...`;
+}
+
+function formatCommandPreview(rawText: string, botNames: string[], maxLen = 120): string {
+  const stripped = stripBotMentionPrefix(rawText, botNames);
+  return truncateInlinePreview(stripped, maxLen);
+}
+
+function formatShortDateRangeVn(startIso: string, endIso: string): string {
+  const start = `${startIso.slice(8, 10)}/${startIso.slice(5, 7)}`;
+  if (startIso === endIso) return start;
+  const end = `${endIso.slice(8, 10)}/${endIso.slice(5, 7)}`;
+  return `${start}-${end}`;
 }
 
 export class ZaloEventRouter {
@@ -277,24 +296,27 @@ export class ZaloEventRouter {
     }
 
     const parsed = multi.result;
+    const cmdPreview = formatCommandPreview(message.text ?? '', botNames);
 
     const botScopeReject = getBotScopeRejectionMessage(bot?.botScope, parsed.command);
     if (botScopeReject) {
+      const msgWithCtx = cmdPreview ? `• Lệnh: "${cmdPreview}"\n${botScopeReject}` : botScopeReject;
       await this.sendReplyAndTrack(
         client,
         inboxEvent,
         message.chat.id,
-        formatZaloErrorReply(botScopeReject, false, botCtx),
+        formatZaloErrorReply(msgWithCtx, false, botCtx),
       );
       return { action: 'REPLIED_BUSINESS_ERROR' };
     }
 
     if (parsed.kind === 'INVALID_SYNTAX') {
+      const msgWithCtx = cmdPreview ? `• Lệnh: "${cmdPreview}"\n${parsed.message}` : parsed.message;
       await this.sendReplyAndTrack(
         client,
         inboxEvent,
         message.chat.id,
-        formatZaloErrorReply(parsed.message, true, botCtx),
+        formatZaloErrorReply(msgWithCtx, true, botCtx),
       );
       return { action: 'REPLIED_SYNTAX_ERROR' };
     }
@@ -467,11 +489,14 @@ export class ZaloEventRouter {
       senderTeamName: senderEmployee.teamName,
     });
     if (resolvedEmployee.status !== 'MATCHED') {
+      const msgWithCtx = cmdPreview
+        ? `• Lệnh: "${cmdPreview}"\n${resolvedEmployee.message}`
+        : resolvedEmployee.message;
       await this.sendReplyAndTrack(
         client,
         inboxEvent,
         message.chat.id,
-        formatZaloErrorReply(resolvedEmployee.message, false, botCtx),
+        formatZaloErrorReply(msgWithCtx, false, botCtx),
       );
       return { action: 'REPLIED_BUSINESS_ERROR' };
     }
@@ -483,7 +508,7 @@ export class ZaloEventRouter {
         inboxEvent,
         message.chat.id,
         formatZaloErrorReply(
-          `Nhân viên ${employee.employeeCode} đang ngừng hoạt động.`,
+          `Nhân viên ${employee.employeeCode} - ${employee.fullName} đang ngừng hoạt động.`,
           false,
           botCtx,
         ),
@@ -727,11 +752,17 @@ export class ZaloEventRouter {
       return { action: 'LEAVE_AMENDED', leaveRequestId: amendResult.updated.id };
     } catch (err) {
       if (err instanceof AppError) {
+        const oldDt = formatShortDateRangeVn(parsed.oldStartDate, parsed.oldEndDate);
+        const newDt = formatShortDateRangeVn(parsed.newStartDate, parsed.newEndDate);
         await this.sendReplyAndTrack(
           client,
           inboxEvent,
           chatId,
-          formatZaloErrorReply(err.message, false, botCtx),
+          formatZaloErrorReply(
+            `• Đơn: ${employee.employeeCode} - ${employee.fullName} | Đính chính ${LEAVE_TYPE_LABELS[parsed.leaveType]} (${oldDt} → ${newDt})\n${err.message}`,
+            false,
+            botCtx,
+          ),
         );
         return { action: 'REPLIED_BUSINESS_ERROR' };
       }
@@ -768,11 +799,16 @@ export class ZaloEventRouter {
       return { action: 'LEAVE_CANCELLED', leaveRequestId: cancelResult.cancelled.id };
     } catch (err) {
       if (err instanceof AppError) {
+        const dt = formatShortDateRangeVn(parsed.startDate, parsed.endDate);
         await this.sendReplyAndTrack(
           client,
           inboxEvent,
           chatId,
-          formatZaloErrorReply(err.message, false, botCtx),
+          formatZaloErrorReply(
+            `• Đơn: ${employee.employeeCode} - ${employee.fullName} | Hủy ${LEAVE_TYPE_LABELS[parsed.leaveType]} ${dt}\n${err.message}`,
+            false,
+            botCtx,
+          ),
         );
         return { action: 'REPLIED_BUSINESS_ERROR' };
       }
@@ -802,12 +838,13 @@ export class ZaloEventRouter {
       const lines: string[] = [];
       let firstLeaveRequestId: string | undefined;
       let createdCount = 0;
-      const sessionSuffix =
-        parsed.session === 'FULL_DAY' ? '' : ` (${LEAVE_SESSION_LABELS[parsed.session]})`;
       const reasonSuffix = parsed.reason ? ` (${parsed.reason})` : '';
 
       for (let idx = 0; idx < parsed.dateRanges.length; idx += 1) {
         const range = parsed.dateRanges[idx]!;
+        const rangeSession = range.session ?? parsed.session;
+        const sessionSuffix =
+          rangeSession === 'FULL_DAY' ? '' : ` (${LEAVE_SESSION_LABELS[rangeSession]})`;
         const dt = formatDateShort(range.startDate, range.endDate);
         if (parsed.leaveType === 'ANNUAL' && this.deps.balances) {
           const reqYear = yearOf(range.endDate);
@@ -820,7 +857,7 @@ export class ZaloEventRouter {
           if (availableForMonth !== null) {
             const pendingUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
             const effectiveAvailable = Math.max(0, availableForMonth - pendingUnits);
-            const requestedUnits = durationUnits(range.startDate, range.endDate, parsed.session);
+            const requestedUnits = durationUnits(range.startDate, range.endDate, rangeSession);
             if (effectiveAvailable < requestedUnits) {
               lines.push(
                 `❌ ${employee.employeeCode} - ${employee.fullName} (${dt}) | Không đủ phép năm (còn ${unitsToDays(effectiveAvailable)} ngày, xin ${unitsToDays(requestedUnits)} ngày)`,
@@ -835,7 +872,7 @@ export class ZaloEventRouter {
             {
               employeeCode: employee.employeeCode,
               leaveType: parsed.leaveType,
-              session: parsed.session,
+              session: rangeSession,
               startDate: range.startDate,
               endDate: range.endDate,
               reason: parsed.reason,
@@ -981,11 +1018,16 @@ export class ZaloEventRouter {
       return { action: 'LEAVE_CREATED', leaveRequestId: result.request.id };
     } catch (err) {
       if (err instanceof AppError) {
+        const dt = formatShortDateRangeVn(parsed.startDate, parsed.endDate);
         await this.sendReplyAndTrack(
           client,
           inboxEvent,
           chatId,
-          formatZaloErrorReply(err.message, false, botCtx),
+          formatZaloErrorReply(
+            `• Đơn: ${employee.employeeCode} - ${employee.fullName} | ${LEAVE_TYPE_LABELS[parsed.leaveType]} ${dt}\n${err.message}`,
+            false,
+            botCtx,
+          ),
         );
         return { action: 'REPLIED_BUSINESS_ERROR' };
       }
@@ -1053,12 +1095,16 @@ export class ZaloEventRouter {
     for (const item of items) {
       const { lineNumber, rawLine, parsed } = item;
       if (parsed.kind === 'NOT_A_COMMAND') {
-        summaryLines.push(`❌ Dòng ${lineNumber}: Không nhận diện được lệnh ("${rawLine.slice(0, 40)}")`);
+        summaryLines.push(
+          `❌ Dòng ${lineNumber} ("${truncateInlinePreview(rawLine, 60)}"): Không nhận diện được lệnh`,
+        );
         continue;
       }
       if (parsed.kind === 'INVALID_SYNTAX') {
         const firstLineErr = parsed.message.split('\n')[0] ?? 'Sai cú pháp.';
-        summaryLines.push(`❌ Dòng ${lineNumber} (${parsed.command}): ${firstLineErr}`);
+        summaryLines.push(
+          `❌ Dòng ${lineNumber} ("${truncateInlinePreview(rawLine, 60)}"): ${firstLineErr}`,
+        );
         continue;
       }
       if (parsed.kind === 'HELP' || parsed.kind === 'INTRO' || parsed.kind === 'REGISTER' || parsed.kind === 'LOOKUP') {
@@ -1107,16 +1153,18 @@ export class ZaloEventRouter {
         senderTeamName: senderEmployee.teamName,
       });
       if (resolvedTarget.status !== 'MATCHED') {
-        summaryLines.push(`❌ Dòng ${lineNumber}: ${resolvedTarget.message}`);
+        summaryLines.push(
+          `❌ Dòng ${lineNumber} ("${truncateInlinePreview(rawLine, 60)}"): ${resolvedTarget.message}`,
+        );
         continue;
       }
       const target = resolvedTarget.employee;
       if (!target.isActive) {
-        summaryLines.push(`❌ Dòng ${lineNumber}: NV ${target.employeeCode} đang ngừng hoạt động`);
+        summaryLines.push(`❌ Dòng ${lineNumber} (${target.employeeCode} - ${target.fullName}): Đang ngừng hoạt động`);
         continue;
       }
       if (bot?.restrictToDepartment && !sameDepartment(target.department, bot.department)) {
-        summaryLines.push(`❌ Dòng ${lineNumber}: NV ${target.employeeCode} không thuộc phòng ${bot.department}`);
+        summaryLines.push(`❌ Dòng ${lineNumber} (${target.employeeCode} - ${target.fullName}): Không thuộc phòng ${bot.department}`);
         continue;
       }
 
@@ -1227,6 +1275,7 @@ export class ZaloEventRouter {
 
       for (let idx = 0; idx < ranges.length; idx += 1) {
         const range = ranges[idx]!;
+        const rangeSession = range.session ?? parsed.session;
         const dt = formatDateShort(range.startDate, range.endDate);
         if (parsed.leaveType === 'ANNUAL' && this.deps.balances) {
           const reqYear = yearOf(range.endDate);
@@ -1239,7 +1288,7 @@ export class ZaloEventRouter {
           if (availableForMonth !== null) {
             const pendingUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
             const effectiveAvailable = Math.max(0, availableForMonth - pendingUnits);
-            const requestedUnits = durationUnits(range.startDate, range.endDate, parsed.session);
+            const requestedUnits = durationUnits(range.startDate, range.endDate, rangeSession);
             if (effectiveAvailable < requestedUnits) {
               subLines.push(
                 `❌ ${employee.employeeCode} - ${employee.fullName} (${dt}) | Không đủ phép năm (còn ${unitsToDays(effectiveAvailable)} ngày, xin ${unitsToDays(requestedUnits)} ngày)`,
@@ -1256,7 +1305,7 @@ export class ZaloEventRouter {
             {
               employeeCode: employee.employeeCode,
               leaveType: parsed.leaveType,
-              session: parsed.session,
+              session: rangeSession,
               startDate: range.startDate,
               endDate: range.endDate,
               reason: parsed.reason,
@@ -1277,7 +1326,7 @@ export class ZaloEventRouter {
 
           if (result.outcome === 'WEEKLY_AUTO_REJECTED') {
             subLines.push(
-              `❌ ${employee.employeeCode} - ${employee.fullName} | ${result.request.rejectionReason ?? 'Hết hạn mức nghỉ tuần'}`,
+              `❌ ${employee.employeeCode} - ${employee.fullName} | ${LEAVE_TYPE_LABELS[parsed.leaveType]} ${dt}: ${result.request.rejectionReason ?? 'Hết hạn mức nghỉ tuần'}`,
             );
             allDuplicate = false;
             continue;
@@ -1294,7 +1343,9 @@ export class ZaloEventRouter {
           );
         } catch (err) {
           if (err instanceof AppError) {
-            subLines.push(`❌ Dòng ${lineNumber} (${employee.employeeCode}, ${dt}): ${err.message}`);
+            subLines.push(
+              `❌ Dòng ${lineNumber} (${employee.employeeCode} - ${employee.fullName} | ${LEAVE_TYPE_LABELS[parsed.leaveType]} ${dt}): ${err.message}`,
+            );
             allDuplicate = false;
           } else {
             throw err;
@@ -1310,7 +1361,9 @@ export class ZaloEventRouter {
       };
     } catch (err) {
       if (err instanceof AppError) {
-        return { summaryLine: `❌ Dòng ${lineNumber} (${employee.employeeCode}): ${err.message}` };
+        return {
+          summaryLine: `❌ Dòng ${lineNumber} (${employee.employeeCode} - ${employee.fullName}): ${err.message}`,
+        };
       }
       throw err;
     }

@@ -7,6 +7,7 @@ import type {
   LeaveRequest,
   OvertimeRecord,
 } from '../domain/entities.js';
+import { isCompHoursEnforced } from '../domain/comp-hours-policy.js';
 import { formatCompHoursNumber } from '../domain/leave.js';
 import type { EmployeeRepository } from '../repositories/employee.repository.js';
 import type { OvertimeRepository } from '../repositories/overtime.repository.js';
@@ -377,6 +378,10 @@ export class OvertimeService {
     if (request.leaveType !== 'COMPENSATORY' || !request.compHours || request.compHours <= 0) {
       return;
     }
+    // Tạm hoãn quỹ giờ nghỉ bù: đơn trước mốc áp dụng không kiểm tra / không trừ giờ.
+    if (!isCompHoursEnforced(request.startDate)) {
+      return;
+    }
     if (this.overtimeRepo.hasDeductionForLeaveRequest(request.id)) {
       return;
     }
@@ -418,7 +423,10 @@ export class OvertimeService {
     const oldDeducted =
       oldReq.leaveType === 'COMPENSATORY' ? this.overtimeRepo.netDeductedForLeaveRequest(oldReq.id) : 0;
     const newNeeded =
-      newReq.leaveType === 'COMPENSATORY' && newReq.compHours && newReq.compHours > 0
+      newReq.leaveType === 'COMPENSATORY' &&
+      newReq.compHours &&
+      newReq.compHours > 0 &&
+      isCompHoursEnforced(newReq.startDate)
         ? Math.round(newReq.compHours * 100) / 100
         : 0;
     const deltaHours = Math.round((oldDeducted - newNeeded) * 100) / 100;

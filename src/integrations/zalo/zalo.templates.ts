@@ -38,7 +38,7 @@ export function buildLeaveHelpContent(headerLabel: string): string {
   return [
     `📌 HƯỚNG DẪN CÚ PHÁP NGHỈ PHÉP (${headerLabel})`,
     '💡 Nhập bằng Họ và Tên (không dấu/thiếu đệm được; trùng tên ghi rõ họ đệm).',
-    '⏰ Buổi: "0,5 sáng", "0,5 chiều" hoặc "Cả ngày" (bỏ trống cũng tính Cả ngày). Nhiều ngày liền: 25/11-28/11; ngày rời: 11/12,13/12. "Lý do" không bắt buộc dấu ":".',
+    '⏰ Buổi: "0,5 sáng/chiều" hoặc "Cả ngày" (bỏ trống = Cả ngày). Nhiều ngày: 25/11-28/11; 11/12,13/12 hoặc 11/12 0,5 chiều, 12/12 0,5 sáng. "Lý do" không cần ":".',
     '',
     '1. Định danh & Xem hướng dẫn:',
     '• dk [Họ và Tên] (hoặc dk [Mã NV] [Họ và Tên]) → vd: dk Nguyễn Thị Chinh',
@@ -105,7 +105,7 @@ export function buildDefaultHelpContent(headerLabel: string, scope: ZaloBotScope
   return [
     `📌 HƯỚNG DẪN CÚ PHÁP (${headerLabel})`,
     '💡 Nhập bằng Họ và Tên (không dấu/thiếu đệm được; trùng tên ghi rõ họ đệm hoặc (green)/(bunker)/A/B).',
-    '⏰ Buổi: "0,5 sáng", "0,5 chiều" hoặc "Cả ngày" (bỏ trống cũng tính Cả ngày). Nhiều ngày liền: 25/11-28/11; ngày rời: 11/12,13/12. "Lý do" không bắt buộc dấu ":".',
+    '⏰ Buổi: "0,5 sáng/chiều" hoặc "Cả ngày" (bỏ trống = Cả ngày). Nhiều ngày: 25/11-28/11; 11/12,13/12 hoặc 11/12 0,5 chiều, 12/12 0,5 sáng. "Lý do" không cần ":".',
     '',
     '1. Định danh & Xem hướng dẫn:',
     '• dk [Họ và Tên] (hoặc dk [Mã NV] [Họ và Tên]) → vd: dk Nguyễn Thị Chinh',
