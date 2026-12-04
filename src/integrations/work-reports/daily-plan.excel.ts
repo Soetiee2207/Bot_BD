@@ -434,6 +434,32 @@ export function applyApprovedLeaveToPlanItem(
   };
 }
 
+/**
+ * When exporting the daily plan Excel, ensure task1/task2/task3 are cascaded
+ * forward when empty (task2 <- task1, task3 <- task2), without mutating stored rules/items.
+ * For morning/full-day approved leaves, leave labels in morning cells are not copied into task3.
+ */
+export function fillEmptyPlanTasksForExcel(
+  tasks: { task1: string | null; task2: string | null; task3: string | null },
+  leave?: ApprovedLeaveForPlan,
+): { task1: string; task2: string; task3: string } {
+  const t1 = (tasks.task1 ?? '').trim();
+  let t2 = (tasks.task2 ?? '').trim();
+  let t3 = (tasks.task3 ?? '').trim();
+
+  const session = leave?.request.session;
+  const skipCascadeFromMorning = session === 'FULL_DAY' || session === 'MORNING';
+
+  if (!t2 && t1 && !skipCascadeFromMorning) {
+    t2 = t1;
+  }
+  if (!t3 && t2 && !skipCascadeFromMorning) {
+    t3 = t2;
+  }
+
+  return { task1: t1, task2: t2, task3: t3 };
+}
+
 function cssHexToArgb(hex: string): string {
   return `FF${hex.replace(/^#/, '').toUpperCase()}`;
 }
@@ -666,6 +692,7 @@ function buildDailyPlanWorkbookFromLayout(
             leave,
           )
         : savedItem ?? { task1: '', task2: '', task3: '', note: '' };
+      const filledTasks = fillEmptyPlanTasksForExcel(merged, leave);
 
       const displayName = savedItem?.employeeDisplayName ?? rowDef?.employeeDisplayName ?? '';
       const leaveLabel = leave ? formatLeaveLabelForPlan(leave) : null;
@@ -677,11 +704,11 @@ function buildDailyPlanWorkbookFromLayout(
         block.teamDisplayName,
         block.shiftTime,
         displayName,
-        merged.task1 ?? '',
+        filledTasks.task1,
         savedItem?.task1Pct ?? '',
-        merged.task2 ?? '',
+        filledTasks.task2,
         savedItem?.task2Pct ?? '',
-        merged.task3 ?? '',
+        filledTasks.task3,
         savedItem?.task3Pct ?? '',
         merged.note ?? leaveLabel ?? '',
       ];
@@ -710,9 +737,9 @@ function buildDailyPlanWorkbookFromLayout(
       });
 
       const maxTextLen = Math.max(
-        String(merged.task1 ?? '').length,
-        String(merged.task2 ?? '').length,
-        String(merged.task3 ?? '').length,
+        filledTasks.task1.length,
+        filledTasks.task2.length,
+        filledTasks.task3.length,
       );
       ws.getRow(rowIdx).height = maxTextLen > 45 ? Math.max(meta.dataRowHeight, 34) : meta.dataRowHeight;
       rowIdx += 1;
@@ -755,15 +782,16 @@ function buildDailyPlanWorkbookFromLayout(
     const leave = findLeaveForPlanRow(null, item, leaveByEmpId, leaveByName);
     if (leave) renderedLeaveEmpIds.add(leave.request.employeeId);
     const merged = leave ? applyApprovedLeaveToPlanItem(item, leave) : item;
+    const filledTasks = fillEmptyPlanTasksForExcel(merged, leave);
     const vals = [
       teamExcelName(item.teamKey),
       item.shiftTime ?? '3h00-8h00 và 14h30–17h30',
       item.employeeDisplayName,
-      merged.task1 ?? '',
+      filledTasks.task1,
       item.task1Pct ?? '',
-      merged.task2 ?? '',
+      filledTasks.task2,
       item.task2Pct ?? '',
-      merged.task3 ?? '',
+      filledTasks.task3,
       item.task3Pct ?? '',
       merged.note ?? '',
     ];

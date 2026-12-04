@@ -11,6 +11,7 @@ import { createContainer } from '../src/container.js';
 import { openDatabase } from '../src/database/connection.js';
 import { runMigrations } from '../src/database/migrations/index.js';
 import { parseZaloLeaveCommand } from '../src/integrations/zalo/zalo.parser.js';
+import { buildDailyPlanExcelCopy } from '../src/integrations/work-reports/daily-plan.excel.js';
 import type { ZaloClientPort, ZaloWebhookEvent } from '../src/integrations/zalo/zalo.types.js';
 import { fixedClock } from '../src/shared/clock.js';
 import { CSRF_HEADER_NAME, SESSION_COOKIE_NAME } from '../src/security/http-auth.js';
@@ -964,5 +965,141 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     expect(reportReplies[0]).not.toContain('xnp');
     expect(reportReplies[1]).toContain('Bot Báo cáo công việc');
     expect(reportReplies[2]).toContain('Bot Báo cáo công việc');
+  });
+
+  it('cascades empty task2 <- task1 and task3 <- task2 on Excel export without mutating leaves', async () => {
+    const makeEmp = (id: string, employeeCode: string, fullName: string) => ({
+      id,
+      employeeCode,
+      fullName,
+      department: 'BD',
+      teamName: 'Tổ Máy',
+      position: 'Công nhân',
+      canRegisterZalo: true,
+      phone: null,
+      zaloUserId: null,
+      isActive: true,
+      createdAt: DEFAULT_TEST_NOW,
+      updatedAt: DEFAULT_TEST_NOW,
+    });
+    const makeItem = (
+      id: string,
+      employeeId: string,
+      employeeDisplayName: string,
+      task1: string | null,
+      task2: string | null,
+      task3: string | null,
+    ) => ({
+      id,
+      reportId: 'r1',
+      planDate: '2026-12-05',
+      teamKey: 'TO_MAY' as const,
+      employeeId,
+      employeeDisplayName,
+      shiftTime: null,
+      task1,
+      task1Pct: null,
+      task2,
+      task2Pct: null,
+      task3,
+      task3Pct: null,
+      note: null,
+      submittedByEmployeeId: null,
+      sourceMessageId: null,
+      createdAt: DEFAULT_TEST_NOW,
+      updatedAt: DEFAULT_TEST_NOW,
+    });
+    const makeLeave = (
+      id: string,
+      employeeId: string,
+      employeeCode: string,
+      fullName: string,
+      session: 'MORNING' | 'AFTERNOON',
+    ) => ({
+      employeeCode,
+      fullName,
+      teamName: 'Tổ Máy',
+      request: {
+        id,
+        employeeId,
+        zaloGroupId: null,
+        zaloBotId: null,
+        source: 'ADMIN' as const,
+        sourceMessageId: null,
+        rawMessage: null,
+        leaveType: 'ANNUAL' as const,
+        session,
+        startDate: '2026-12-05',
+        endDate: '2026-12-05',
+        dayCount: 0.5,
+        durationUnits: 1,
+        compHours: null,
+        weekKey: '2026-W49',
+        reason: 'Việc riêng',
+        status: 'APPROVED' as const,
+        decidedBy: null,
+        decidedAt: null,
+        rejectionReason: null,
+        createdAt: DEFAULT_TEST_NOW,
+        updatedAt: DEFAULT_TEST_NOW,
+      },
+    });
+
+    const buffer = await buildDailyPlanExcelCopy({
+      templateFilePath: null,
+      planDate: '2026-12-05',
+      employees: [
+        makeEmp('e1', '2025', 'Nguyễn Thị Chinh'),
+        makeEmp('e2', '2031', 'Phùng Thị Lâm'),
+        makeEmp('e3', '2034', 'Hoàng Văn Thiết'),
+        makeEmp('e4', '2035', 'Nguyễn Thị Lê'),
+      ],
+      items: [
+        makeItem('i1', 'e1', '2025 - Nguyễn Thị Chinh', 'Kiểm tra máy, hỗ trợ CV', null, null),
+        makeItem('i2', 'e2', '2031 - Phùng Thị Lâm', 'Cắt green : 1,8,11', 'Vệ sinh thiết bị máy', null),
+        makeItem('i3', 'e3', '2034 - Hoàng Văn Thiết', 'Cắt cỏ hố 1', null, null),
+      ],
+      approvedLeaves: [
+        makeLeave('lv1', 'e3', '2034', 'Hoàng Văn Thiết', 'AFTERNOON'),
+        makeLeave('lv2', 'e4', '2035', 'Nguyễn Thị Lê', 'MORNING'),
+      ],
+    });
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buffer as unknown as ArrayBuffer);
+    const ws = wb.worksheets[0]!;
+
+    const rowsByEmp = new Map<string, { t1: string; t2: string; t3: string }>();
+    ws.eachRow((row) => {
+      const name = String(row.getCell(3).value ?? '');
+      if (name) {
+        rowsByEmp.set(name, {
+          t1: String(row.getCell(4).value ?? ''),
+          t2: String(row.getCell(6).value ?? ''),
+          t3: String(row.getCell(8).value ?? ''),
+        });
+      }
+    });
+
+    expect(rowsByEmp.get('2025 - Nguyễn Thị Chinh')).toEqual({
+      t1: 'Kiểm tra máy, hỗ trợ CV',
+      t2: 'Kiểm tra máy, hỗ trợ CV',
+      t3: 'Kiểm tra máy, hỗ trợ CV',
+    });
+    expect(rowsByEmp.get('2031 - Phùng Thị Lâm')).toEqual({
+      t1: 'Cắt green : 1,8,11',
+      t2: 'Vệ sinh thiết bị máy',
+      t3: 'Vệ sinh thiết bị máy',
+    });
+    expect(rowsByEmp.get('2034 - Hoàng Văn Thiết')).toEqual({
+      t1: 'Cắt cỏ hố 1',
+      t2: 'Cắt cỏ hố 1',
+      t3: 'Nghỉ phép (Chiều)',
+    });
+    expect(rowsByEmp.get('Nguyễn Thị Lê')).toEqual({
+      t1: 'Nghỉ phép (Sáng)',
+      t2: 'Nghỉ phép (Sáng)',
+      t3: '',
+    });
   });
 });
