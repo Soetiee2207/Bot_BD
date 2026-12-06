@@ -27,6 +27,8 @@ export class OvertimeController {
             }
           : null,
         workDate: item.workDate,
+        startTime: item.startTime,
+        endTime: item.endTime,
         hours: item.hours,
         workDescription: item.workDescription,
         source: item.source,

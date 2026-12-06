@@ -45,6 +45,30 @@ function matchesEmployeeQuery(emp: Employee, rawQuery: string): boolean {
   return q.split(/\s+/).every((token) => hay.includes(token));
 }
 
+function calculateOvertimeDuration(
+  startTime: string,
+  endTime: string,
+): { hours: number; overnight: boolean } | null {
+  const re = /^(\d{2}):(\d{2})$/;
+  const m1 = re.exec(startTime.trim());
+  const m2 = re.exec(endTime.trim());
+  if (!m1 || !m2) return null;
+  const sh = Number(m1[1]);
+  const sm = Number(m1[2]);
+  const eh = Number(m2[1]);
+  const em = Number(m2[2]);
+  if (sh < 0 || sh > 23 || sm < 0 || sm > 59 || em < 0 || em > 59) return null;
+  if (eh < 0 || eh > 24 || (eh === 24 && em > 0)) return null;
+  const startMin = sh * 60 + sm;
+  const endMin = eh * 60 + em;
+  if (startMin === endMin) return null;
+  const overnight = endMin < startMin;
+  const diffMin = overnight ? 24 * 60 - startMin + endMin : endMin - startMin;
+  const hours = Math.round((diffMin / 60) * 100) / 100;
+  if (!Number.isFinite(hours) || hours <= 0 || hours > 24) return null;
+  return { hours, overnight };
+}
+
 export function OvertimePage() {
   const [records, setRecords] = useState<OvertimeRecordItem[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -59,16 +83,31 @@ export function OvertimePage() {
   const [empFilter, setEmpFilter] = useState('');
   const [codesText, setCodesText] = useState('');
   const [workDate, setWorkDate] = useState(getTodayVietnamDate());
-  const [hours, setHours] = useState('2');
+  const [startTime, setStartTime] = useState('17:00');
+  const [endTime, setEndTime] = useState('21:00');
   const [workDesc, setWorkDesc] = useState('');
   const [saving, setSaving] = useState(false);
 
   // Edit overtime modal
   const [editingRec, setEditingRec] = useState<OvertimeRecordItem | null>(null);
   const [editDate, setEditDate] = useState('');
+  const [editStartTime, setEditStartTime] = useState('');
+  const [editEndTime, setEditEndTime] = useState('');
   const [editHours, setEditHours] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editSaving, setEditSaving] = useState(false);
+
+  const addDuration = useMemo(
+    () => calculateOvertimeDuration(startTime, endTime),
+    [startTime, endTime],
+  );
+  const editDuration = useMemo(
+    () =>
+      editStartTime && editEndTime
+        ? calculateOvertimeDuration(editStartTime, editEndTime)
+        : null,
+    [editStartTime, editEndTime],
+  );
 
   // Adjust comp hours modal
   const [adjustOpen, setAdjustOpen] = useState(false);
@@ -128,9 +167,9 @@ export function OvertimePage() {
       .map((s) => s.trim())
       .filter(Boolean);
     const employeeCodes = [...new Set([...selectedCodes, ...typedRefs])];
-    const numHours = Number(hours.replace(',', '.'));
-    if (employeeCodes.length === 0 || !workDate || !Number.isFinite(numHours) || numHours <= 0 || !workDesc.trim()) {
-      toast.error('Vui lòng chọn hoặc nhập tên/mã nhân viên, ngày, số giờ (> 0) và công việc.');
+    const computed = calculateOvertimeDuration(startTime, endTime);
+    if (employeeCodes.length === 0 || !workDate || !computed || !workDesc.trim()) {
+      toast.error('Vui lòng chọn hoặc nhập tên/mã nhân viên, ngày, khung giờ hợp lệ và công việc.');
       return;
     }
 
@@ -139,10 +178,11 @@ export function OvertimePage() {
       await overtimeService.create({
         employeeCodes,
         workDate,
-        hours: numHours,
+        startTime,
+        endTime,
         workDescription: workDesc.trim(),
       });
-      toast.success('Đã ghi nhận tăng ca và cộng giờ nghỉ bù.');
+      toast.success(`Đã ghi nhận tăng ca (${startTime}-${endTime}, +${computed.hours}h) và cộng giờ nghỉ bù.`);
       setAddOpen(false);
       setSelectedCodes([]);
       setEmpFilter('');
@@ -184,6 +224,8 @@ export function OvertimePage() {
   const openEditModal = (rec: OvertimeRecordItem) => {
     setEditingRec(rec);
     setEditDate(rec.workDate);
+    setEditStartTime(rec.startTime ?? '');
+    setEditEndTime(rec.endTime ?? '');
     setEditHours(String(rec.hours));
     setEditDesc(rec.workDescription);
   };
@@ -191,18 +233,51 @@ export function OvertimePage() {
   const handleUpdateOvertime = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingRec) return;
-    const numHours = Number(editHours.replace(',', '.'));
-    if (!editDate || !Number.isFinite(numHours) || numHours <= 0 || !editDesc.trim()) {
-      toast.error('Vui lòng nhập đầy đủ ngày, số giờ (> 0) và nội dung công việc.');
+    const hasStart = editStartTime.trim().length > 0;
+    const hasEnd = editEndTime.trim().length > 0;
+    if (hasStart !== hasEnd) {
+      toast.error('Vui lòng nhập đầy đủ cả giờ bắt đầu và giờ kết thúc.');
       return;
     }
-    setEditSaving(true);
-    try {
-      await overtimeService.update(editingRec.id, {
+
+    let payload: {
+      workDate: string;
+      startTime?: string | null;
+      endTime?: string | null;
+      hours?: number;
+      workDescription: string;
+    };
+
+    if (hasStart && hasEnd) {
+      const computed = calculateOvertimeDuration(editStartTime, editEndTime);
+      if (!editDate || !computed || !editDesc.trim()) {
+        toast.error('Vui lòng nhập đầy đủ ngày, khung giờ hợp lệ và nội dung công việc.');
+        return;
+      }
+      payload = {
         workDate: editDate,
+        startTime: editStartTime,
+        endTime: editEndTime,
+        workDescription: editDesc.trim(),
+      };
+    } else {
+      const numHours = Number(editHours.replace(',', '.'));
+      if (!editDate || !Number.isFinite(numHours) || numHours <= 0 || !editDesc.trim()) {
+        toast.error('Vui lòng nhập đầy đủ ngày, khung giờ hoặc số giờ (> 0) và nội dung công việc.');
+        return;
+      }
+      payload = {
+        workDate: editDate,
+        startTime: null,
+        endTime: null,
         hours: numHours,
         workDescription: editDesc.trim(),
-      });
+      };
+    }
+
+    setEditSaving(true);
+    try {
+      await overtimeService.update(editingRec.id, payload);
       toast.success('Đã cập nhật bản ghi tăng ca.');
       setEditingRec(null);
       await loadData();
@@ -215,7 +290,12 @@ export function OvertimePage() {
 
   const handleDeleteOvertime = async (rec: OvertimeRecordItem) => {
     const label = rec.employee ? `${rec.employee.employeeCode} - ${rec.employee.fullName}` : rec.employeeId;
-    if (!window.confirm(`Xác nhận xóa bản ghi tăng ca +${rec.hours}h ngày ${rec.workDate} của ${label}?`)) {
+    const rangeText = rec.startTime && rec.endTime ? ` (${rec.startTime}-${rec.endTime})` : '';
+    if (
+      !window.confirm(
+        `Xác nhận xóa bản ghi tăng ca +${rec.hours}h${rangeText} ngày ${rec.workDate} của ${label}?`,
+      )
+    ) {
       return;
     }
     try {
@@ -278,7 +358,7 @@ export function OvertimePage() {
             className="border-0 py-12"
             icon={<Clock className="h-5 w-5" />}
             title="Chưa có bản ghi tăng ca nào"
-            description='Nhân sự có quyền dk có thể nhắn "tc [Tên 1, Tên 2] [Ngày] [Số giờ] [Công việc]" trên Zalo hoặc thêm trực tiếp tại đây.'
+            description='Nhân sự có quyền dk có thể nhắn "tc [Tên 1, Tên 2] [Ngày] [Từ giờ-Đến giờ] [Công việc]" (vd: tc Lưu Văn Công 28/11 17:00-21:00 Sửa máy) trên Zalo hoặc thêm trực tiếp tại đây.'
           />
         ) : (
           <Table>
@@ -288,6 +368,7 @@ export function OvertimePage() {
                 <TableHead>Mã NV</TableHead>
                 <TableHead>Họ và tên</TableHead>
                 <TableHead>Tổ</TableHead>
+                <TableHead>Khung giờ</TableHead>
                 <TableHead>Số giờ</TableHead>
                 <TableHead>Nội dung công việc</TableHead>
                 <TableHead>Nguồn</TableHead>
@@ -302,6 +383,9 @@ export function OvertimePage() {
                   <TableCell>{rec.employee?.fullName ?? rec.employeeId}</TableCell>
                   <TableCell className="text-xs text-muted-foreground">
                     {rec.employee?.teamName || '—'}
+                  </TableCell>
+                  <TableCell className="text-xs font-medium whitespace-nowrap">
+                    {rec.startTime && rec.endTime ? `${rec.startTime} - ${rec.endTime}` : '—'}
                   </TableCell>
                   <TableCell>
                     <Badge variant="default">+{rec.hours}h</Badge>
@@ -398,7 +482,7 @@ export function OvertimePage() {
                 placeholder="Hoặc gõ thêm Tên / Mã NV cách nhau dấu phẩy (vd: Lưu Văn Công, Hoàng Văn Thiết)"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-3">
               <div className="space-y-1">
                 <label className="block text-xs font-medium">Ngày tăng ca *</label>
                 <Input
@@ -409,14 +493,33 @@ export function OvertimePage() {
                 />
               </div>
               <div className="space-y-1">
-                <label className="block text-xs font-medium">Số giờ tăng ca *</label>
+                <label className="block text-xs font-medium">Từ giờ *</label>
                 <Input
-                  value={hours}
-                  onChange={(e) => setHours(e.target.value)}
-                  placeholder="vd: 4 hoặc 2.5"
+                  type="time"
+                  value={startTime}
+                  onChange={(e) => setStartTime(e.target.value)}
                   required
                 />
               </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium">Đến giờ *</label>
+                <Input
+                  type="time"
+                  value={endTime}
+                  onChange={(e) => setEndTime(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            <div className="flex items-center justify-between rounded-md border bg-muted/40 px-3 py-2 text-xs">
+              <span className="text-muted-foreground">Thời gian tăng ca (tự động tính):</span>
+              {addDuration ? (
+                <span className="font-semibold text-primary">
+                  +{addDuration.hours}h{addDuration.overnight ? ' (qua đêm)' : ''}
+                </span>
+              ) : (
+                <span className="text-destructive">Giờ kết thúc phải khác giờ bắt đầu</span>
+              )}
             </div>
             <div className="space-y-1">
               <label className="block text-xs font-medium">Công việc thực hiện *</label>
@@ -553,7 +656,7 @@ export function OvertimePage() {
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={(e) => void handleUpdateOvertime(e)} className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-3">
               <div className="space-y-1">
                 <label className="block text-xs font-medium">Ngày tăng ca *</label>
                 <Input
@@ -564,14 +667,43 @@ export function OvertimePage() {
                 />
               </div>
               <div className="space-y-1">
-                <label className="block text-xs font-medium">Số giờ tăng ca *</label>
+                <label className="block text-xs font-medium">Từ giờ</label>
+                <Input
+                  type="time"
+                  value={editStartTime}
+                  onChange={(e) => setEditStartTime(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium">Đến giờ</label>
+                <Input
+                  type="time"
+                  value={editEndTime}
+                  onChange={(e) => setEditEndTime(e.target.value)}
+                />
+              </div>
+            </div>
+            {editStartTime || editEndTime ? (
+              <div className="flex items-center justify-between rounded-md border bg-muted/40 px-3 py-2 text-xs">
+                <span className="text-muted-foreground">Thời gian tăng ca (tự động tính):</span>
+                {editDuration ? (
+                  <span className="font-semibold text-primary">
+                    +{editDuration.hours}h{editDuration.overnight ? ' (qua đêm)' : ''}
+                  </span>
+                ) : (
+                  <span className="text-destructive">Cần nhập đủ Từ giờ và Đến giờ khác nhau</span>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <label className="block text-xs font-medium">Số giờ tăng ca (bản ghi cũ) *</label>
                 <Input
                   value={editHours}
                   onChange={(e) => setEditHours(e.target.value)}
                   required
                 />
               </div>
-            </div>
+            )}
             <div className="space-y-1">
               <label className="block text-xs font-medium">Công việc thực hiện *</label>
               <Input

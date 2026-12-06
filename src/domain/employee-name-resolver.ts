@@ -634,6 +634,9 @@ export function resolveEmployeeName(
   // Tier 5: FUZZY (typos / minor missing characters)
   if (cleanAscii.length >= 3) {
     const fuzzyHits: Array<{ item: IndexedEmployee; score: number }> = [];
+    const qLast = qAsciiTokens[qAsciiTokens.length - 1]!;
+    const qHasSuffix = qAsciiTokens.length >= 2 && SINGLE_LETTER_SUFFIX_RE.test(qLast);
+    const qGiven = qHasSuffix ? qAsciiTokens[qAsciiTokens.length - 2]! : qLast;
 
     for (const item of indexed) {
       let bestScore = 0;
@@ -641,6 +644,20 @@ export function resolveEmployeeName(
         const allowedDist = cleanAscii.length >= 6 ? 2 : 1;
         const minSim = cleanAscii.length >= 6 ? 0.8 : 0.78;
         for (const variant of item.variantsMulti) {
+          const vTokens = variant.split(' ');
+          const vLast = vTokens[vTokens.length - 1]!;
+          const vHasSuffix = vTokens.length >= 2 && SINGLE_LETTER_SUFFIX_RE.test(vLast);
+          if (qHasSuffix && (!vHasSuffix || vLast !== qLast)) continue;
+          const vGiven = vHasSuffix ? vTokens[vTokens.length - 2]! : vLast;
+
+          // Guard: never fuzzy-match two distinct Vietnamese given names (e.g. "Nguyễn Văn Sang" != "Nguyễn Văn Tùng")
+          const givenDist = damerauLevenshtein(qGiven, vGiven);
+          const givenMaxLen = Math.max(qGiven.length, vGiven.length);
+          const givenSim = givenMaxLen > 0 ? 1 - givenDist / givenMaxLen : 0;
+          if (!(givenDist === 0 || (givenDist <= 1 && givenSim >= 0.78))) {
+            continue;
+          }
+
           const dist = damerauLevenshtein(cleanAscii, variant);
           const maxLen = Math.max(cleanAscii.length, variant.length);
           const sim = 1 - dist / maxLen;
@@ -700,6 +717,8 @@ export function resolveEmployeeName(
 
   // Tier 6: NOT_FOUND with top 3 suggestions (similarity >= 0.55)
   const suggestionScored: Array<{ emp: Employee; score: number }> = [];
+  const qFirstAscii = qAsciiTokens[0]!;
+  const qLastAscii = qAsciiTokens[qAsciiTokens.length - 1]!;
   for (const item of indexed) {
     let best = 0;
     const targets =
@@ -712,6 +731,15 @@ export function resolveEmployeeName(
       if (maxLen === 0) continue;
       const sim = 1 - dist / maxLen;
       if (sim > best) best = sim;
+    }
+    // Prioritize same surname + exact given name (e.g. "Nguyễn Văn Sang" -> suggest "Nguyễn Minh Sang")
+    if (
+      qAsciiTokens.length >= 2 &&
+      item.asciiTokens.length >= 2 &&
+      item.asciiTokens[0] === qFirstAscii &&
+      matchesGivenNameEnd(qLastAscii, item.asciiTokens)
+    ) {
+      best = Math.max(best, 0.9);
     }
     if (best >= 0.55) {
       suggestionScored.push({ emp: item.emp, score: best });

@@ -48,7 +48,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
 
   it('parses multi-line leave/overtime batch under single @Bot mention while keeping bc/kh as single block', () => {
     const batch = parseZaloMultiLineMessage(
-      `@Bot Bảo Dưỡng\nxnt 3012 29/11\nxnp 3004 29/11 0,5 sáng Lý do: Nhà có tang\n\ntc 3012, 3004 29/11 2 Cắt cỏ sân green`,
+      `@Bot Bảo Dưỡng\nxnt 3012 29/11\nxnp 3004 29/11 0,5 sáng Lý do: Nhà có tang\n\ntc 3012, 3004 29/11 17:00-19:00 Cắt cỏ sân green`,
       parserOpts,
     );
     expect(batch.kind).toBe('BATCH');
@@ -71,6 +71,8 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
         kind: 'OVERTIME',
         command: 'tc',
         employeeRefs: ['3012', '3004'],
+        startTime: '17:00',
+        endTime: '19:00',
         hours: 2,
       });
     }

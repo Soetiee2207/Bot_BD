@@ -11,7 +11,7 @@ import { createContainer } from '../src/container.js';
 import { openDatabase } from '../src/database/connection.js';
 import { runMigrations } from '../src/database/migrations/index.js';
 import { parseZaloLeaveCommand } from '../src/integrations/zalo/zalo.parser.js';
-import { buildDailyPlanExcelCopy } from '../src/integrations/work-reports/daily-plan.excel.js';
+import { buildDailyPlanExcelCopy, extractDailyPlanLayout } from '../src/integrations/work-reports/daily-plan.excel.js';
 import type { ZaloClientPort, ZaloWebhookEvent } from '../src/integrations/zalo/zalo.types.js';
 import { fixedClock } from '../src/shared/clock.js';
 import { CSRF_HEADER_NAME, SESSION_COOKIE_NAME } from '../src/security/http-auth.js';
@@ -1101,5 +1101,431 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       t2: 'Nghỉ phép (Sáng)',
       t3: '',
     });
+  });
+
+  it('normalizes "Công việc 4" header to "Công việc 3" and applies fixed NT weekly off from work schedule', async () => {
+    // 1. Verify "Công việc 4 (14h30-17h30)" header in template is normalized to "Công việc 3 (14h30-17h30)"
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hrmb-plan-hdr-'));
+    const tplPath = path.join(tmpDir, 'plan-tpl.xlsx');
+    const tplWb = new ExcelJS.Workbook();
+    const tplWs = tplWb.addWorksheet('KH');
+    tplWs.getCell(1, 1).value = 'KẾ HOẠCH CÔNG VIỆC';
+    tplWs.getCell(2, 3).value = 'BÙI VĂN TIỀN';
+    tplWs.getRow(3).values = [
+      'TỔ',
+      'TIME',
+      'Nhân viên',
+      'Công việc 1 (4h30-7h30)',
+      '%',
+      'Công việc 2 (7h30-9h30)',
+      '%',
+      'Công việc 4 (14h30-17h30)',
+      '%',
+      'Ghi chú',
+    ];
+    tplWs.getRow(4).values = ['TỔ LÁI MÁY', '4h30-9h30', 'C. Chinh'];
+    await tplWb.xlsx.writeFile(tplPath);
+
+    const layout = await extractDailyPlanLayout(tplPath, []);
+    expect(layout.blocks[0]?.task3Header).toBe('Công việc 3 (14h30-17h30)');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+
+    // 2. Verify fixed NT weekly off from active WorkScheduleTemplate is applied to Daily Plan (and respects WEEKLY swap)
+    const db = openDatabase(':memory:');
+    runMigrations(db);
+    const config = loadConfig({ DATABASE_PATH: ':memory:' });
+    const container = createContainer(db, config, fixedClock(DEFAULT_TEST_NOW));
+    const admin = await container.services.auth.initializeAdmin({
+      username: 'admin',
+      password: 'StrongPassword123',
+      fullName: 'Admin BD',
+    });
+    const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
+
+    const emp1 = container.services.employees.create(
+      { employeeCode: '2025', fullName: 'Nguyễn Thị Chinh', department: 'BD', teamName: 'Tổ Máy' },
+      adminActor,
+    );
+    const emp2 = container.services.employees.create(
+      { employeeCode: '2031', fullName: 'Phùng Thị Lâm', department: 'BD', teamName: 'Tổ Máy' },
+      adminActor,
+    );
+
+    // 2026-12-07 is Monday (dayIdx 0), 2026-12-08 is Tuesday (dayIdx 1)
+    // emp1 has fixed NT on Monday (dayIdx 0); emp2 has fixed NT on Monday (dayIdx 0) but swaps to Tuesday (dayIdx 1)
+    container.repositories.workSchedules.insertTemplate({
+      id: 'ws-tpl-1',
+      department: 'BD',
+      name: 'Lịch BD',
+      originalFileName: 'lich.xlsx',
+      filePath: 'lich.xlsx',
+      sheetName: 'Sheet1',
+      parsedGridJson: JSON.stringify({
+        companyName: 'Test',
+        scheduleTitle: 'LỊCH',
+        headerRows: [],
+        legend: null,
+        layout: {
+          sttCol: 1,
+          nameCol: 2,
+          codeCol: 3,
+          positionCol: 4,
+          dayCols: [5, 6, 7, 8, 9, 10, 11],
+          totalNbCol: null,
+          totalNpCol: null,
+          noteCol: null,
+          headerRowIndex: 3,
+          dataStartRowIndex: 4,
+          dataEndRowIndex: 5,
+        },
+        rows: [
+          {
+            rowNumber: 4,
+            stt: '1',
+            fullName: 'Nguyễn Thị Chinh',
+            employeeCode: '2025',
+            position: 'Lái máy',
+            defaultNote: '',
+            defaultShifts: [
+              { value: 'NT', bgColor: null, textColor: null, bold: false },
+              { value: 'Ca 1', bgColor: null, textColor: null, bold: false },
+              { value: 'Ca 1', bgColor: null, textColor: null, bold: false },
+              { value: 'Ca 1', bgColor: null, textColor: null, bold: false },
+              { value: 'Ca 1', bgColor: null, textColor: null, bold: false },
+              { value: 'Ca 1', bgColor: null, textColor: null, bold: false },
+              { value: 'Ca 1', bgColor: null, textColor: null, bold: false },
+            ],
+          },
+          {
+            rowNumber: 5,
+            stt: '2',
+            fullName: 'Phùng Thị Lâm',
+            employeeCode: '2031',
+            position: 'Lái máy',
+            defaultNote: '',
+            defaultShifts: [
+              { value: 'NT', bgColor: null, textColor: null, bold: false },
+              { value: 'Ca 1', bgColor: null, textColor: null, bold: false },
+              { value: 'Ca 1', bgColor: null, textColor: null, bold: false },
+              { value: 'Ca 1', bgColor: null, textColor: null, bold: false },
+              { value: 'Ca 1', bgColor: null, textColor: null, bold: false },
+              { value: 'Ca 1', bgColor: null, textColor: null, bold: false },
+              { value: 'Ca 1', bgColor: null, textColor: null, bold: false },
+            ],
+          },
+        ],
+      }),
+      isActive: true,
+      uploadedBy: admin.id,
+      createdAt: DEFAULT_TEST_NOW,
+      updatedAt: DEFAULT_TEST_NOW,
+    });
+
+    // emp2 swaps NT to Tuesday 2026-12-08
+    container.repositories.leaveRequests.insert({
+      id: 'lv-swap-1',
+      employeeId: emp2.id,
+      zaloGroupId: null,
+      zaloBotId: null,
+      source: 'ADMIN',
+      sourceMessageId: null,
+      rawMessage: null,
+      leaveType: 'WEEKLY',
+      session: 'FULL_DAY',
+      startDate: '2026-12-08',
+      endDate: '2026-12-08',
+      dayCount: 1,
+      durationUnits: 2,
+      compHours: null,
+      weekKey: '2026-W50',
+      reason: null,
+      status: 'APPROVED',
+      decidedBy: admin.id,
+      decidedAt: DEFAULT_TEST_NOW,
+      rejectionReason: null,
+      createdAt: DEFAULT_TEST_NOW,
+      updatedAt: DEFAULT_TEST_NOW,
+    });
+
+    const monView = await container.services.workReports.getDailyView('2026-12-07');
+    expect(monView.approvedLeaves.map((l) => l.employeeCode)).toEqual(['2025']);
+    expect(monView.approvedLeaves[0]?.leaveType).toBe('WEEKLY');
+
+    const tueView = await container.services.workReports.getDailyView('2026-12-08');
+    expect(tueView.approvedLeaves.map((l) => l.employeeCode)).toEqual(['2031']);
+    expect(tueView.approvedLeaves[0]?.leaveType).toBe('WEEKLY');
+  });
+
+  it('syncs BVTV/Phun tuoi teams, disambiguates diacritics & A./C. names, handles multi-session leaves, and re-syncs swapped weekend NT', async () => {
+    const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hrmb-sync-fix-'));
+    tmpDirs.push(storageDir);
+    const db = openDatabase(':memory:');
+    runMigrations(db);
+    dbClose = () => db.close();
+
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
+      DATABASE_PATH: ':memory:',
+      ZALO_MODE: 'disabled',
+      WORK_REPORT_STORAGE_DIR: storageDir,
+      WORK_SCHEDULE_STORAGE_DIR: path.join(storageDir, 'schedules'),
+    });
+    const container = createContainer(db, config, fixedClock('2026-12-01T02:00:00.000Z'));
+    const admin = await container.services.auth.initializeAdmin({
+      username: 'admin',
+      password: 'StrongPassword123',
+      fullName: 'Admin BD',
+    });
+    const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
+
+    const hung = container.services.employees.create(
+      { employeeCode: 'BD_NEW_03', fullName: 'Kim Việt Hùng', department: 'BD', position: 'Lái máy', teamName: 'Tổ Máy' },
+      adminActor,
+    );
+    const hungFemale = container.services.employees.create(
+      { employeeCode: '2040', fullName: 'Chu Thị Hưng', department: 'BD', position: 'Lái máy', teamName: 'Tổ Máy' },
+      adminActor,
+    );
+    const nga1 = container.services.employees.create(
+      { employeeCode: '2029', fullName: 'Phạm Thị Nga', department: 'BD', position: 'Lái máy', teamName: 'Tổ Máy' },
+      adminActor,
+    );
+    const nga2 = container.services.employees.create(
+      { employeeCode: 'BD_NEW_04', fullName: 'Lương Thị Nga', department: 'BD', position: 'Lái máy', teamName: 'Tổ Máy' },
+      adminActor,
+    );
+    const lyFemale = container.services.employees.create(
+      { employeeCode: '2010', fullName: 'Nguyễn Thị Lý', department: 'BD', position: 'Phun tưới, BVTV', teamName: 'Tổ Phun tưới & BVTV' },
+      adminActor,
+    );
+    const lyMale = container.services.employees.create(
+      { employeeCode: '2012', fullName: 'Nguyễn Văn Lý', department: 'BD', position: 'Phun tưới, BVTV', teamName: 'Tổ Phun tưới & BVTV' },
+      adminActor,
+    );
+    const luyen = container.services.employees.create(
+      { employeeCode: '2013', fullName: 'Bùi Thị Luyến', department: 'BD', position: 'Phun tưới, BVTV', teamName: 'Tổ Phun tưới & BVTV' },
+      adminActor,
+    );
+
+    // Build a realistic Daily Plan template with short names
+    const tplWb = new ExcelJS.Workbook();
+    const tplWs = tplWb.addWorksheet('KH');
+    tplWs.getCell(1, 1).value = 'KẾ HOẠCH CÔNG VIỆC';
+    tplWs.getCell(2, 3).value = 'BÙI VĂN TIỀN';
+    tplWs.getRow(3).values = ['TỔ', 'TIME', 'Nhân viên', 'CV1', '%', 'CV2', '%', 'CV3', '%', 'Ghi chú'];
+    tplWs.getRow(4).values = ['TỔ LÁI MÁY', '4h30-9h30', 'C. Hưng'];
+    tplWs.getRow(5).values = ['', '', 'A. Hùng'];
+    tplWs.getRow(6).values = ['', '', 'C. Nga'];
+    tplWs.getRow(7).values = ['', '', 'C. Lương Nga'];
+    tplWs.getRow(8).values = ['TỔ', 'TIME', 'Nhân viên', 'CV1', '%', 'CV2', '%', 'CV3', '%', 'Ghi chú'];
+    tplWs.getRow(9).values = ['TỔ PHUN TƯỚI', '4h30-9h30', 'A. Lý'];
+    tplWs.getRow(10).values = ['', '', 'C. Lý'];
+    tplWs.getRow(11).values = ['TỔ', 'TIME', 'Nhân viên', 'CV1', '%', 'CV2', '%', 'CV3', '%', 'Ghi chú'];
+    tplWs.getRow(12).values = ['BẢO VỆ THỰC VẬT', '5h00-9h00', 'C. Luyến'];
+    const tplBuf = Buffer.from(await tplWb.xlsx.writeBuffer());
+
+    container.services.workReports.uploadTemplate(
+      { templateKind: 'DAILY_PLAN', name: 'KH Test', fileName: 'kh_test.xlsx', contentBase64: tplBuf.toString('base64') },
+      adminActor,
+    );
+
+    // Insert WorkSchedule template: Sat (idx 5) = NT for Hùng, Lý (F), Lý (M); Sun (idx 6) = NT for Luyến
+    container.repositories.workSchedules.insertTemplate({
+      id: 'ws-sync-tpl',
+      department: 'BD',
+      name: 'Lịch BD',
+      originalFileName: 'lich.xlsx',
+      filePath: 'lich.xlsx',
+      sheetName: 'Sheet1',
+      parsedGridJson: JSON.stringify({
+        companyName: 'Test',
+        scheduleTitle: 'LỊCH',
+        legend: { items: [], notes: [] },
+        layout: {
+          headerStartRow: 1,
+          dayHeaderRow: 2,
+          dateRow: 3,
+          dataStartRow: 4,
+          dataEndRow: 8,
+          sttCol: 1,
+          fullNameCol: 2,
+          employeeCodeCol: 3,
+          positionCol: 4,
+          dayCols: [5, 6, 7, 8, 9, 10, 11],
+          totalNbCol: null,
+          totalNpCol: null,
+          noteCol: null,
+          titleCellAddr: null,
+          monthCellAddr: null,
+        },
+        rows: [
+          {
+            rowNumber: 4,
+            stt: '1',
+            fullName: 'Kim Việt Hùng',
+            employeeCode: 'NV mới',
+            position: 'Lái máy',
+            defaultNote: '',
+            defaultShifts: ['G4.5', 'G4.5', 'G4.5', 'G4.5', 'G4.5', 'NT', 'G3'].map((value) => ({
+              value, bgColor: null, textColor: null, bold: false,
+            })),
+          },
+          {
+            rowNumber: 5,
+            stt: '2',
+            fullName: 'Nguyễn Thị Lý',
+            employeeCode: '2010',
+            position: 'Phun tưới, BVTV',
+            defaultNote: '',
+            defaultShifts: ['G4.5', 'G4.5', 'G4.5', 'G4.5', 'G4.5', 'NT', 'G3'].map((value) => ({
+              value, bgColor: null, textColor: null, bold: false,
+            })),
+          },
+          {
+            rowNumber: 6,
+            stt: '3',
+            fullName: 'Nguyễn Văn Lý',
+            employeeCode: '2012',
+            position: 'Phun tưới, BVTV',
+            defaultNote: '',
+            defaultShifts: ['G4.5', 'G4.5', 'G4.5', 'G4.5', 'G4.5', 'NT', 'G3'].map((value) => ({
+              value, bgColor: null, textColor: null, bold: false,
+            })),
+          },
+          {
+            rowNumber: 7,
+            stt: '4',
+            fullName: 'Bùi Thị Luyến',
+            employeeCode: '2013',
+            position: 'Phun tưới, BVTV',
+            defaultNote: '',
+            defaultShifts: ['G5-9', 'G5-9', 'G5-9', 'G5-9', 'G5-9', 'G3', 'NT'].map((value) => ({
+              value, bgColor: null, textColor: null, bold: false,
+            })),
+          },
+        ],
+      }),
+      isActive: true,
+      uploadedBy: admin.id,
+      createdAt: DEFAULT_TEST_NOW,
+      updatedAt: DEFAULT_TEST_NOW,
+    });
+
+    // Give Chu Thị Hưng TWO half-day leaves (MORNING UNPAID + AFTERNOON ANNUAL) on Saturday 2026-12-05
+    const lvM = container.services.leaveRequests.create(
+      { employeeCode: '2040', leaveType: 'UNPAID', session: 'MORNING', startDate: '2026-12-05', reason: 'Bận sáng' },
+      adminActor,
+    );
+    container.services.approvals.approve(lvM.request.id, adminActor);
+    const lvA = container.services.leaveRequests.create(
+      { employeeCode: '2040', leaveType: 'ANNUAL', session: 'AFTERNOON', startDate: '2026-12-05', reason: 'Bận chiều' },
+      adminActor,
+    );
+    container.services.approvals.approve(lvA.request.id, adminActor);
+
+    // Inspect Daily View for Saturday 2026-12-05 (nextDayPlan = Sunday 2026-12-06)
+    const satView = await container.services.workReports.getDailyView('2026-12-05');
+
+    // 1. Verify Daily Plan layout employee matching (zero wrong/duplicate matches)
+    const mayBlock = satView.nextDayPlan.layout.blocks.find((b) => b.teamKey === 'TO_MAY')!;
+    expect(mayBlock.rows.find((r) => r.employeeDisplayName === 'C. Hưng')?.employeeId).toBe(hungFemale.id);
+    expect(mayBlock.rows.find((r) => r.employeeDisplayName === 'A. Hùng')?.employeeId).toBe(hung.id);
+    expect(mayBlock.rows.find((r) => r.employeeDisplayName === 'C. Nga')?.employeeId).toBe(nga1.id);
+    expect(mayBlock.rows.find((r) => r.employeeDisplayName === 'C. Lương Nga')?.employeeId).toBe(nga2.id);
+
+    const ptBlock = satView.nextDayPlan.layout.blocks.find((b) => b.teamKey === 'TO_PHUN_TUOI')!;
+    expect(ptBlock.rows.find((r) => r.employeeDisplayName === 'A. Lý')?.employeeId).toBe(lyMale.id);
+    expect(ptBlock.rows.find((r) => r.employeeDisplayName === 'C. Lý')?.employeeId).toBe(lyFemale.id);
+
+    const bvtvBlock = satView.nextDayPlan.layout.blocks.find((b) => b.teamKey === 'TO_BVTV')!;
+    expect(bvtvBlock.rows.find((r) => r.employeeDisplayName === 'C. Luyến')?.employeeId).toBe(luyen.id);
+
+    // 2. Verify headcounts split BVTV (1 member) vs Phun tưới (2 members), disambiguate Lý, and count both half-day leaves for Hưng
+    const satMayHc = satView.headcounts.find((h) => h.teamKey === 'TO_MAY')!;
+    expect(satMayHc).toMatchObject({ totalEmployees: 4, morningPresent: 2, afternoonPresent: 2 });
+    expect(satMayHc.leaveNamesText).toContain('Hùng (Nghỉ tuần)');
+    expect(satMayHc.leaveNamesText).toContain('Hưng (Sáng - Nghỉ không lương, Chiều - Nghỉ phép)');
+
+    const satPtHc = satView.headcounts.find((h) => h.teamKey === 'TO_PHUN_TUOI')!;
+    expect(satPtHc).toMatchObject({ totalEmployees: 2, morningPresent: 0, afternoonPresent: 0 });
+    expect(satPtHc.leaveNamesText).toContain('Thị Lý (Nghỉ tuần)');
+    expect(satPtHc.leaveNamesText).toContain('Văn Lý (Nghỉ tuần)');
+
+    const satBvtvHc = satView.headcounts.find((h) => h.teamKey === 'TO_BVTV')!;
+    expect(satBvtvHc).toMatchObject({ totalEmployees: 1, morningPresent: 1, afternoonPresent: 1 });
+
+    // Sunday 2026-12-06: Luyến has fixed NT in BVTV!
+    const sunBvtvHc = satView.nextDateHeadcounts.find((h) => h.teamKey === 'TO_BVTV')!;
+    expect(sunBvtvHc).toMatchObject({ totalEmployees: 1, morningPresent: 0, afternoonPresent: 0 });
+    expect(sunBvtvHc.leaveNamesText).toContain('Luyến (Nghỉ tuần)');
+
+    // 3. Verify Daily Plan Excel preserves template short names ("C. Nga") even when plan item uses "2029 - Phạm Thị Nga",
+    // formats extra rows as "A. Toan", and renders multi-session leaves accurately (morning in CV1/CV2, afternoon in CV3)
+    await container.services.workReports.createPlanItem(
+      {
+        planDate: '2026-12-05',
+        teamKey: 'TO_MAY',
+        employeeCode: '2029',
+        employeeDisplayName: '2029 - Phạm Thị Nga',
+        task1: 'Cắt cỏ rough',
+      },
+      adminActor,
+    );
+    await container.services.workReports.createPlanItem(
+      {
+        planDate: '2026-12-05',
+        teamKey: 'TO_MAY',
+        employeeDisplayName: 'New1 - Nguyễn Văn Toan',
+        task1: 'Cào mép bunker',
+      },
+      adminActor,
+    );
+
+    const satPlanPath = await container.services.workReports.syncDailyPlanExcel('2026-12-05');
+    const satPlanWb = new ExcelJS.Workbook();
+    await satPlanWb.xlsx.readFile(satPlanPath);
+    const satPlanWs = satPlanWb.worksheets[0]!;
+    let hungRowTasks: string[] = [];
+    let hungFemaleRowTasks: string[] = [];
+    const renderedNames: string[] = [];
+    satPlanWs.eachRow((row) => {
+      const name = String(row.getCell(3).value ?? '');
+      if (name) renderedNames.push(name);
+      if (name === 'A. Hùng') {
+        hungRowTasks = [String(row.getCell(4).value ?? ''), String(row.getCell(6).value ?? ''), String(row.getCell(8).value ?? '')];
+      }
+      if (name === 'C. Hưng') {
+        hungFemaleRowTasks = [String(row.getCell(4).value ?? ''), String(row.getCell(6).value ?? ''), String(row.getCell(8).value ?? '')];
+      }
+    });
+    expect(renderedNames).toContain('C. Nga');
+    expect(renderedNames).not.toContain('2029 - Phạm Thị Nga');
+    expect(renderedNames).toContain('A. Toan');
+    expect(hungRowTasks).toEqual(['Nghỉ tuần', 'Nghỉ tuần', 'Nghỉ tuần']);
+    expect(hungFemaleRowTasks).toEqual([
+      'Nghỉ không lương (Sáng)',
+      'Nghỉ không lương (Sáng)',
+      'Nghỉ phép (Chiều)',
+    ]);
+
+    // 4. Verify WEEKLY swap on Wednesday 2026-12-02 auto-resyncs Saturday 2026-12-05 plan Excel!
+    container.services.leaveRequests.create(
+      { employeeCode: 'BD_NEW_03', leaveType: 'WEEKLY', session: 'FULL_DAY', startDate: '2026-12-02' },
+      adminActor,
+    );
+    await container.services.workReports.flushPendingSyncs();
+
+    const satPlanWbAfter = new ExcelJS.Workbook();
+    await satPlanWbAfter.xlsx.readFile(satPlanPath);
+    const satPlanWsAfter = satPlanWbAfter.worksheets[0]!;
+    let hungRowAfter: string[] = [];
+    satPlanWsAfter.eachRow((row) => {
+      if (String(row.getCell(3).value ?? '') === 'A. Hùng') {
+        hungRowAfter = [String(row.getCell(4).value ?? ''), String(row.getCell(6).value ?? ''), String(row.getCell(8).value ?? '')];
+      }
+    });
+    // Swapped to Wednesday -> Saturday is now a normal workday!
+    expect(hungRowAfter).toEqual(['', '', '']);
   });
 });

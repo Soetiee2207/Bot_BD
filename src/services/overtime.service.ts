@@ -9,6 +9,11 @@ import type {
 } from '../domain/entities.js';
 import { isCompHoursEnforced } from '../domain/comp-hours-policy.js';
 import { formatCompHoursNumber } from '../domain/leave.js';
+import {
+  calculateOvertimeHours,
+  formatOvertimeTimeRange,
+  normalizeOvertimeClockToken,
+} from '../domain/overtime-time.js';
 import type { EmployeeRepository } from '../repositories/employee.repository.js';
 import type { OvertimeRepository } from '../repositories/overtime.repository.js';
 import type { Clock } from '../shared/clock.js';
@@ -17,17 +22,24 @@ import { newId } from '../shared/ids.js';
 import { employeeCodeSchema, isoDateSchema, paginationSchema, parseOrThrow } from '../validators/common.js';
 import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.service.js';
 
+const overtimeClockStringSchema = z.string().trim().min(1).max(10);
+
 const overtimeBatchCreateSchema = z.object({
   employeeCodes: z.array(employeeCodeSchema).min(1, 'Cần ít nhất 1 mã nhân viên.').max(100),
   workDate: isoDateSchema,
+  startTime: overtimeClockStringSchema.nullish(),
+  endTime: overtimeClockStringSchema.nullish(),
   hours: z.coerce
     .number({ error: 'Số giờ tăng ca phải là số.' })
     .positive('Số giờ tăng ca phải lớn hơn 0.')
-    .max(24, 'Số giờ tăng ca tối đa 24 giờ mỗi ngày.'),
+    .max(24, 'Số giờ tăng ca tối đa 24 giờ mỗi ngày.')
+    .optional(),
   workDescription: z.string().trim().min(1, 'Nội dung công việc tăng ca là bắt buộc.').max(500),
   recordedByEmployeeId: z.string().trim().min(1).nullish(),
   source: z.enum(['ZALO', 'ADMIN']).default('ADMIN'),
   sourceMessageId: z.string().trim().min(1).max(200).nullish(),
+  zaloGroupId: z.string().trim().min(1).max(64).nullish(),
+  zaloBotId: z.string().trim().min(1).max(64).nullish(),
 });
 
 const overtimeListQuerySchema = paginationSchema.extend({
@@ -46,6 +58,8 @@ const compHourAdjustSchema = z.object({
 
 const overtimeUpdateSchema = z.object({
   workDate: isoDateSchema.optional(),
+  startTime: overtimeClockStringSchema.nullish(),
+  endTime: overtimeClockStringSchema.nullish(),
   hours: z.coerce
     .number({ error: 'Số giờ tăng ca phải là số.' })
     .positive('Số giờ tăng ca phải lớn hơn 0.')
@@ -62,6 +76,8 @@ export interface OvertimeRecordOutcome {
 }
 
 export class OvertimeService {
+  private syncHook: ((employeeId: string, dates: string[]) => void) | null = null;
+
   constructor(
     private readonly db: Db,
     private readonly overtimeRepo: OvertimeRepository,
@@ -69,6 +85,21 @@ export class OvertimeService {
     private readonly audit: AuditService,
     private readonly clock: Clock,
   ) {}
+
+  setSyncHook(hook: (employeeId: string, dates: string[]) => void): void {
+    this.syncHook = hook;
+  }
+
+  private notifySync(employeeId: string, dates: string[]): void {
+    if (!this.syncHook || dates.length === 0) return;
+    const unique = [...new Set(dates.filter(Boolean))];
+    if (unique.length === 0) return;
+    try {
+      this.syncHook(employeeId, unique);
+    } catch {
+      // Sync hooks are best-effort and must never fail the primary transaction
+    }
+  }
 
   getBalance(employeeId: string): EmployeeCompHoursSummary {
     return this.overtimeRepo.getBalance(employeeId);
@@ -127,9 +158,34 @@ export class OvertimeService {
     failed: Array<{ employeeCode: string; reason: string }>;
   } {
     const input = parseOrThrow(overtimeBatchCreateSchema, rawInput);
-    const hours = Math.round(input.hours * 100) / 100;
+    const hasStart = typeof input.startTime === 'string' && input.startTime.length > 0;
+    const hasEnd = typeof input.endTime === 'string' && input.endTime.length > 0;
+    if (hasStart !== hasEnd) {
+      throw new ValidationError('Cần nhập đầy đủ cả giờ bắt đầu và giờ kết thúc tăng ca (vd: 17:00 - 21:00).');
+    }
 
-    return inImmediateTransaction(this.db, () => {
+    let startTime: string | null = null;
+    let endTime: string | null = null;
+    let hours: number;
+
+    if (hasStart && hasEnd) {
+      startTime = normalizeOvertimeClockToken(input.startTime!, { allow24: false, allowBareHour: false });
+      endTime = normalizeOvertimeClockToken(input.endTime!, { allow24: true, allowBareHour: false });
+      if (!startTime || !endTime) {
+        throw new ValidationError('Định dạng giờ tăng ca không hợp lệ (dùng HH:MM, vd: 17:00 và 21:00).');
+      }
+      const computed = calculateOvertimeHours(startTime, endTime);
+      if (computed === null) {
+        throw new ValidationError('Khung giờ tăng ca không hợp lệ (giờ kết thúc phải khác giờ bắt đầu).');
+      }
+      hours = computed;
+    } else if (input.hours !== undefined) {
+      hours = Math.round(input.hours * 100) / 100;
+    } else {
+      throw new ValidationError('Cần nhập khung giờ tăng ca (từ giờ - đến giờ) hoặc số giờ tăng ca.');
+    }
+
+    const result = inImmediateTransaction(this.db, () => {
       const now = this.clock.now().toISOString();
       const seenCodes = new Set<string>();
       const succeeded: OvertimeRecordOutcome[] = [];
@@ -174,20 +230,31 @@ export class OvertimeService {
           id: newId(),
           employeeId: employee.id,
           workDate: input.workDate,
+          startTime,
+          endTime,
           hours,
           workDescription: input.workDescription,
+          status: 'APPROVED',
+          decidedBy: ctx.adminId,
+          decidedAt: now,
+          rejectionReason: null,
           recordedByEmployeeId: input.recordedByEmployeeId ?? null,
           source: input.source,
           sourceMessageId: input.sourceMessageId ?? null,
+          zaloGroupId: input.zaloGroupId ?? null,
+          zaloBotId: input.zaloBotId ?? null,
           createdAt: now,
         };
         this.overtimeRepo.insertRecord(record);
 
+        const timeRangeLabel = formatOvertimeTimeRange(startTime, endTime);
         const tx: CompHourTransaction = {
           id: newId(),
           employeeId: employee.id,
           deltaHours: hours,
-          reason: `Tăng ca ${input.workDate}: ${input.workDescription}`,
+          reason: timeRangeLabel
+            ? `Tăng ca ${input.workDate} (${timeRangeLabel}): ${input.workDescription}`
+            : `Tăng ca ${input.workDate}: ${input.workDescription}`,
           refOvertimeId: record.id,
           refLeaveRequestId: null,
           createdBy: ctx.adminId,
@@ -204,6 +271,8 @@ export class OvertimeService {
             employeeId: employee.id,
             employeeCode: employee.employeeCode,
             workDate: record.workDate,
+            startTime: record.startTime,
+            endTime: record.endTime,
             hours: record.hours,
             workDescription: record.workDescription,
             availableHoursAfter: balance.availableHours,
@@ -215,6 +284,14 @@ export class OvertimeService {
 
       return { succeeded, failed };
     });
+
+    for (const outcome of result.succeeded) {
+      if (!outcome.duplicate) {
+        this.notifySync(outcome.employee.id, [outcome.record.workDate]);
+      }
+    }
+
+    return result;
   }
 
   adjustCompHours(
@@ -277,18 +354,54 @@ export class OvertimeService {
 
   updateRecord(id: string, rawInput: unknown, ctx: ActorContext): OvertimeRecord {
     const input = parseOrThrow(overtimeUpdateSchema, rawInput);
-    return inImmediateTransaction(this.db, () => {
+    const { oldWorkDate, updated } = inImmediateTransaction(this.db, () => {
       const current = this.overtimeRepo.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
       }
       const nextWorkDate = input.workDate ?? current.workDate;
-      const nextHours =
-        input.hours !== undefined ? Math.round(input.hours * 100) / 100 : current.hours;
+      const startProvided = input.startTime !== undefined;
+      const endProvided = input.endTime !== undefined;
+
+      let nextStartTime: string | null = current.startTime;
+      let nextEndTime: string | null = current.endTime;
+      let nextHours: number;
+
+      if (startProvided || endProvided) {
+        const rawStart = startProvided ? input.startTime : current.startTime;
+        const rawEnd = endProvided ? input.endTime : current.endTime;
+        const hasStart = typeof rawStart === 'string' && rawStart.length > 0;
+        const hasEnd = typeof rawEnd === 'string' && rawEnd.length > 0;
+        if (hasStart !== hasEnd) {
+          throw new ValidationError('Cần nhập đầy đủ cả giờ bắt đầu và giờ kết thúc tăng ca.');
+        }
+        if (hasStart && hasEnd) {
+          const normStart = normalizeOvertimeClockToken(rawStart!, { allow24: false, allowBareHour: false });
+          const normEnd = normalizeOvertimeClockToken(rawEnd!, { allow24: true, allowBareHour: false });
+          if (!normStart || !normEnd) {
+            throw new ValidationError('Định dạng giờ tăng ca không hợp lệ (dùng HH:MM, vd: 17:00 và 21:00).');
+          }
+          const computed = calculateOvertimeHours(normStart, normEnd);
+          if (computed === null) {
+            throw new ValidationError('Khung giờ tăng ca không hợp lệ (giờ kết thúc phải khác giờ bắt đầu).');
+          }
+          nextStartTime = normStart;
+          nextEndTime = normEnd;
+          nextHours = computed;
+        } else {
+          nextStartTime = null;
+          nextEndTime = null;
+          nextHours = input.hours !== undefined ? Math.round(input.hours * 100) / 100 : current.hours;
+        }
+      } else {
+        nextHours = input.hours !== undefined ? Math.round(input.hours * 100) / 100 : current.hours;
+      }
+
       const nextDesc = input.workDescription ?? current.workDescription;
       const deltaHours = Math.round((nextHours - current.hours) * 100) / 100;
+      const isApproved = current.status === 'APPROVED';
 
-      if (deltaHours < 0) {
+      if (isApproved && deltaHours < 0) {
         const balance = this.overtimeRepo.getBalance(current.employeeId);
         if (balance.availableHours + deltaHours < -0.001) {
           throw new BusinessRuleError(
@@ -301,11 +414,13 @@ export class OvertimeService {
       this.overtimeRepo.updateRecord({
         id,
         workDate: nextWorkDate,
+        startTime: nextStartTime,
+        endTime: nextEndTime,
         hours: nextHours,
         workDescription: nextDesc,
       });
 
-      if (Math.abs(deltaHours) >= 0.001) {
+      if (isApproved && Math.abs(deltaHours) >= 0.001) {
         const tx: CompHourTransaction = {
           id: newId(),
           employeeId: current.employeeId,
@@ -325,52 +440,81 @@ export class OvertimeService {
         { type: 'overtime_record', id },
         {
           employeeId: current.employeeId,
-          from: { workDate: current.workDate, hours: current.hours, workDescription: current.workDescription },
-          to: { workDate: nextWorkDate, hours: nextHours, workDescription: nextDesc },
+          from: {
+            workDate: current.workDate,
+            startTime: current.startTime,
+            endTime: current.endTime,
+            hours: current.hours,
+            workDescription: current.workDescription,
+          },
+          to: {
+            workDate: nextWorkDate,
+            startTime: nextStartTime,
+            endTime: nextEndTime,
+            hours: nextHours,
+            workDescription: nextDesc,
+          },
         },
       );
 
-      return this.overtimeRepo.findById(id)!;
+      return { oldWorkDate: current.workDate, updated: this.overtimeRepo.findById(id)! };
     });
+
+    if (updated.status === 'APPROVED') {
+      this.notifySync(updated.employeeId, [oldWorkDate, updated.workDate]);
+    }
+    return updated;
   }
 
   deleteRecord(id: string, ctx: ActorContext): OvertimeRecord {
-    return inImmediateTransaction(this.db, () => {
+    const deleted = inImmediateTransaction(this.db, () => {
       const current = this.overtimeRepo.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
       }
 
-      const balance = this.overtimeRepo.getBalance(current.employeeId);
-      if (balance.availableHours - current.hours < -0.001) {
-        throw new BusinessRuleError(
-          `Không thể xóa bản ghi tăng ca ${current.hours}h vì nhân viên đã dùng quỹ nghỉ bù (chỉ còn ${formatCompHoursNumber(balance.availableHours)}h).`,
-          'INSUFFICIENT_COMP_HOURS',
-        );
-      }
+      if (current.status === 'APPROVED') {
+        const balance = this.overtimeRepo.getBalance(current.employeeId);
+        if (balance.availableHours - current.hours < -0.001) {
+          throw new BusinessRuleError(
+            `Không thể xóa bản ghi tăng ca ${current.hours}h vì nhân viên đã dùng quỹ nghỉ bù (chỉ còn ${formatCompHoursNumber(balance.availableHours)}h).`,
+            'INSUFFICIENT_COMP_HOURS',
+          );
+        }
 
-      const tx: CompHourTransaction = {
-        id: newId(),
-        employeeId: current.employeeId,
-        deltaHours: -Math.round(current.hours * 100) / 100,
-        reason: `Xóa bản ghi tăng ca ${current.workDate}: ${current.workDescription}`,
-        refOvertimeId: id,
-        refLeaveRequestId: null,
-        createdBy: ctx.adminId,
-        createdAt: this.clock.now().toISOString(),
-      };
-      this.overtimeRepo.insertTransaction(tx);
+        const tx: CompHourTransaction = {
+          id: newId(),
+          employeeId: current.employeeId,
+          deltaHours: -Math.round(current.hours * 100) / 100,
+          reason: `Xóa bản ghi tăng ca ${current.workDate}: ${current.workDescription}`,
+          refOvertimeId: id,
+          refLeaveRequestId: null,
+          createdBy: ctx.adminId,
+          createdAt: this.clock.now().toISOString(),
+        };
+        this.overtimeRepo.insertTransaction(tx);
+      }
       this.overtimeRepo.softDeleteRecord(id);
 
       this.audit.record(
         ctx,
         AUDIT_ACTIONS.OVERTIME_DELETED,
         { type: 'overtime_record', id },
-        { employeeId: current.employeeId, workDate: current.workDate, hours: current.hours },
+        {
+          employeeId: current.employeeId,
+          workDate: current.workDate,
+          hours: current.hours,
+          status: current.status,
+        },
       );
 
       return current;
     });
+
+    if (deleted.status === 'APPROVED') {
+      this.notifySync(deleted.employeeId, [deleted.workDate]);
+    }
+    return deleted;
   }
 
   /** Must be called inside the caller's `BEGIN IMMEDIATE` approval transaction. */

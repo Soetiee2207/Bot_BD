@@ -510,14 +510,50 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('tc Lưu Văn Công, Hoàng Văn Thiết 29/11 3 Sửa máy cắt', parserOpts),
+      parseZaloLeaveCommand('tc Lưu Văn Công, Hoàng Văn Thiết 29/11 17:00-20:00 Sửa máy cắt', parserOpts),
     ).toEqual({
       kind: 'OVERTIME',
       command: 'tc',
       employeeRefs: ['Lưu Văn Công', 'Hoàng Văn Thiết'],
       workDate: '2026-11-29',
+      startTime: '17:00',
+      endTime: '20:00',
       hours: 3,
       workDescription: 'Sửa máy cắt',
+    });
+
+    expect(
+      parseZaloLeaveCommand('tc Lưu Văn Công 29/11 17h30 - 20h Sửa máy cắt', parserOpts),
+    ).toEqual({
+      kind: 'OVERTIME',
+      command: 'tc',
+      employeeRefs: ['Lưu Văn Công'],
+      workDate: '2026-11-29',
+      startTime: '17:30',
+      endTime: '20:00',
+      hours: 2.5,
+      workDescription: 'Sửa máy cắt',
+    });
+
+    expect(
+      parseZaloLeaveCommand('tc Lưu Văn Công 29/11 từ 22:00 đến 02:00 Trực máy bơm đêm', parserOpts),
+    ).toEqual({
+      kind: 'OVERTIME',
+      command: 'tc',
+      employeeRefs: ['Lưu Văn Công'],
+      workDate: '2026-11-29',
+      startTime: '22:00',
+      endTime: '02:00',
+      hours: 4,
+      workDescription: 'Trực máy bơm đêm',
+    });
+
+    // Plain numeric hours without time range should be rejected with syntax hint
+    expect(
+      parseZaloLeaveCommand('tc Lưu Văn Công 29/11 4 Sửa máy cắt', parserOpts),
+    ).toMatchObject({
+      kind: 'INVALID_SYNTAX',
+      command: 'tc',
     });
 
     expect(parseZaloLeaveCommand('dc Nguyễn Thị Chinh xnp 30/11 - 01/12', parserOpts)).toEqual({

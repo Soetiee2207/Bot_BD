@@ -21,7 +21,8 @@
     "db:migrate": "tsx src/scripts/migrate.ts",
     "admin:init": "tsx src/scripts/admin-init.ts",
     "accounts:reset": "tsx src/scripts/reset-admin-accounts.ts",
-    "zalo:set-webhook": "tsx scripts/zalo-set-webhook.ts"
+    "zalo:set-webhook": "tsx scripts/zalo-set-webhook.ts",
+    "gdrive:auth": "tsx src/scripts/gdrive-auth.ts"
   },
   "repository": {
     "type": "git",

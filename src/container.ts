@@ -31,6 +31,15 @@ import { BotTemplateRepository } from './repositories/bot-template.repository.js
 import { WeeklyReportRepository } from './repositories/weekly-report.repository.js';
 import { WorkReportRepository } from './repositories/work-report.repository.js';
 import { WorkScheduleRepository } from './repositories/work-schedule.repository.js';
+import { TimesheetRepository } from './repositories/timesheet.repository.js';
+import { BackupService } from './integrations/backup/backup.service.js';
+import { DailyMaintenanceScheduler } from './integrations/backup/daily-maintenance.scheduler.js';
+import {
+  GoogleDriveClient,
+  type GoogleDriveClientPort,
+} from './integrations/google-drive/google-drive.client.js';
+import { getWorkScheduleWeekRangeForDate } from './integrations/work-schedules/work-schedule.calendar.js';
+import { todayIn } from './domain/calendar.js';
 import { WeeklyReportScheduler } from './integrations/weekly-reports/weekly-report.scheduler.js';
 import { WeeklyReportService } from './integrations/weekly-reports/weekly-report.service.js';
 import { systemClock, type Clock } from './shared/clock.js';
@@ -42,6 +51,7 @@ import { LeaveApprovalService } from './services/leave-approval.service.js';
 import { LeaveBalanceService } from './services/leave-balance.service.js';
 import { LeaveRequestService } from './services/leave-request.service.js';
 import { OvertimeService } from './services/overtime.service.js';
+import { TimesheetService } from './services/timesheet.service.js';
 import { WorkReportService } from './services/work-report.service.js';
 import { WorkScheduleService } from './services/work-schedule.service.js';
 import { ZaloBotService } from './services/zalo-bot.service.js';
@@ -66,6 +76,7 @@ export interface AppContainer {
     weeklyReports: WeeklyReportRepository;
     workReports: WorkReportRepository;
     workSchedules: WorkScheduleRepository;
+    timesheets: TimesheetRepository;
   };
   services: {
     audit: AuditService;
@@ -76,6 +87,7 @@ export interface AppContainer {
     leaveRequests: LeaveRequestService;
     approvals: LeaveApprovalService;
     overtime: OvertimeService;
+    timesheets: TimesheetService;
     workReports: WorkReportService;
     workSchedules: WorkScheduleService;
     zaloGroups: ZaloGroupService;
@@ -93,6 +105,8 @@ export interface AppContainer {
     googleSheetsRunner: GoogleSheetsSyncRunner | null;
     weeklyReports: WeeklyReportService;
     weeklyReportScheduler: WeeklyReportScheduler | null;
+    backup: BackupService;
+    dailyMaintenanceScheduler: DailyMaintenanceScheduler | null;
   };
 }
 
@@ -118,6 +132,7 @@ export function createContainer(
     zaloClient?: ZaloClientPort;
     zaloClientFactory?: (bot: ZaloBot, decryptedToken: string) => ZaloClientPort;
     googleSheetsClient?: GoogleSheetsClientPort;
+    googleDriveClient?: GoogleDriveClientPort | null;
   },
 ): AppContainer {
   const employeesRepo = new EmployeeRepository(db);
@@ -134,10 +149,71 @@ export function createContainer(
   const weeklyReportsRepo = new WeeklyReportRepository(db);
   const workReportsRepo = new WorkReportRepository(db);
   const workSchedulesRepo = new WorkScheduleRepository(db);
+  const timesheetsRepo = new TimesheetRepository(db);
 
   bootstrapDefaultBotFromEnv(db, zaloBotsRepo, zaloGroupsRepo, config, clock);
 
   const audit = new AuditService(auditLogsRepo, clock);
+
+  const workReportStorageDir = config.workReport?.storageDir ?? './data/work-reports';
+  const timesheetStorageDir = config.timesheet?.storageDir ?? './data/timesheets';
+  const backupCfg = config.backup ?? {
+    enabled: false,
+    storageDir: './data/backups',
+    dailyHour: 23,
+    dbRetentionDays: 30,
+    schedulerPollMs: 600_000,
+    workReportFileRetentionDays: 30,
+    yearlyFileGraceDays: 31,
+    googleDriveSyncDir: null,
+    googleDriveApi: {
+      enabled: false,
+      folderId: null,
+      clientId: null,
+      clientSecret: null,
+      refreshToken: null,
+      timeoutMs: 30_000,
+    },
+  };
+
+  const driveClient: GoogleDriveClientPort | null =
+    deps?.googleDriveClient !== undefined
+      ? deps.googleDriveClient
+      : backupCfg.googleDriveApi.enabled &&
+          backupCfg.googleDriveApi.folderId &&
+          backupCfg.googleDriveApi.clientId &&
+          backupCfg.googleDriveApi.clientSecret &&
+          backupCfg.googleDriveApi.refreshToken
+        ? new GoogleDriveClient({
+            clientId: backupCfg.googleDriveApi.clientId,
+            clientSecret: backupCfg.googleDriveApi.clientSecret,
+            refreshToken: backupCfg.googleDriveApi.refreshToken,
+            timeoutMs: backupCfg.googleDriveApi.timeoutMs,
+          })
+        : null;
+
+  const backupService = new BackupService(
+    db,
+    audit,
+    clock,
+    {
+      enabled: backupCfg.enabled,
+      storageDir: backupCfg.storageDir,
+      dailyHour: backupCfg.dailyHour,
+      dbRetentionDays: backupCfg.dbRetentionDays,
+      workReportFileRetentionDays: backupCfg.workReportFileRetentionDays,
+      yearlyFileGraceDays: backupCfg.yearlyFileGraceDays,
+      businessTimezone: config.businessTimezone,
+      workScheduleStorageDir: config.workSchedule.storageDir,
+      workReportStorageDir,
+      timesheetStorageDir,
+      googleDriveSyncDir: backupCfg.googleDriveSyncDir,
+      googleDriveApiEnabled: backupCfg.googleDriveApi.enabled,
+      googleDriveFolderId: backupCfg.googleDriveApi.folderId,
+    },
+    driveClient,
+  );
+
   const auth = new AuthService(db, adminsRepo, sessionsRepo, audit, clock, config.sessionTtlMs);
   const adminUsers = new AdminUserService(
     db,
@@ -162,8 +238,25 @@ export function createContainer(
       storageDir: config.workSchedule.storageDir,
       businessTimezone: config.businessTimezone,
     },
+    overtimeRepo,
+    backupService,
   );
   const overtime = new OvertimeService(db, overtimeRepo, employeesRepo, audit, clock);
+  const timesheets = new TimesheetService(
+    db,
+    timesheetsRepo,
+    employeesRepo,
+    leaveRequestsRepo,
+    overtimeRepo,
+    workSchedulesRepo,
+    audit,
+    clock,
+    {
+      storageDir: timesheetStorageDir,
+      businessTimezone: config.businessTimezone,
+    },
+    backupService,
+  );
   const leaveRequests = new LeaveRequestService(
     db,
     leaveRequestsRepo,
@@ -196,10 +289,43 @@ export function createContainer(
     audit,
     clock,
     {
-      storageDir: config.workReport?.storageDir ?? './data/work-reports',
+      storageDir: workReportStorageDir,
       businessTimezone: config.businessTimezone,
     },
+    workSchedules,
+    backupService,
   );
+
+  // 3-way synchronization hooks:
+  // 1) Overtime created/updated/deleted -> WorkSchedule + Timesheet
+  overtime.setSyncHook((employeeId, dates) => {
+    for (const d of dates) {
+      workSchedules.scheduleSyncForEmployeeDate(employeeId, d);
+    }
+    const sorted = [...dates].sort();
+    if (sorted.length > 0) {
+      timesheets.scheduleSyncForEmployeeDateRange(employeeId, sorted[0]!, sorted[sorted.length - 1]!);
+    }
+  });
+  // 2) Leave approved/updated/cancelled/deleted -> Timesheet + Daily Work Report / Plan
+  // For WEEKLY leaves, expand to the full ISO week(s) because swapping default weekend NT
+  // changes attendance/plan on the swapped weekend day(s) in the same week.
+  workSchedules.setOnLeaveChangedHook((req) => {
+    let syncStart = req.startDate;
+    let syncEnd = req.endDate;
+    if (req.leaveType === 'WEEKLY') {
+      syncStart = getWorkScheduleWeekRangeForDate(req.startDate).weekStart;
+      syncEnd = getWorkScheduleWeekRangeForDate(req.endDate).weekEnd;
+    }
+    timesheets.scheduleSyncForEmployeeDateRange(req.employeeId, syncStart, syncEnd);
+    workReportsService.scheduleSyncForDateRange(syncStart, syncEnd);
+  });
+  // 3) WorkSchedule template uploaded -> re-sync current week's existing Daily Reports / Plans
+  workSchedules.setOnTemplateUploadedHook(() => {
+    const todayIso = todayIn(config.businessTimezone, clock.now());
+    const currentWeek = getWorkScheduleWeekRangeForDate(todayIso);
+    workReportsService.scheduleSyncForDateRange(currentWeek.weekStart, currentWeek.weekEnd);
+  });
   const zaloGroups = new ZaloGroupService(db, zaloGroupsRepo, audit, clock, zaloBotsRepo);
 
   const zaloClient: ZaloClientPort =
@@ -311,6 +437,25 @@ export function createContainer(
     ? new WeeklyReportScheduler(weeklyReports, config.weeklyReport.schedulerPollMs)
     : null;
 
+  const dailyMaintenanceScheduler = backupCfg.enabled
+    ? new DailyMaintenanceScheduler(
+        backupService,
+        clock,
+        {
+          enabled: backupCfg.enabled,
+          dailyHour: backupCfg.dailyHour,
+          pollIntervalMs: backupCfg.schedulerPollMs,
+          businessTimezone: config.businessTimezone,
+        },
+        {
+          ensureCurrentExports: async () => {
+            await workSchedules.ensureCurrentWeekSynced();
+            await timesheets.ensureCurrentPeriodSynced();
+          },
+        },
+      )
+    : null;
+
   return {
     db,
     config,
@@ -330,6 +475,7 @@ export function createContainer(
       weeklyReports: weeklyReportsRepo,
       workReports: workReportsRepo,
       workSchedules: workSchedulesRepo,
+      timesheets: timesheetsRepo,
     },
     services: {
       audit,
@@ -340,6 +486,7 @@ export function createContainer(
       leaveRequests,
       approvals,
       overtime,
+      timesheets,
       workReports: workReportsService,
       workSchedules,
       zaloGroups,
@@ -357,6 +504,8 @@ export function createContainer(
       googleSheetsRunner,
       weeklyReports,
       weeklyReportScheduler,
+      backup: backupService,
+      dailyMaintenanceScheduler,
     },
   };
 }

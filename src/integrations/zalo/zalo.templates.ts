@@ -60,7 +60,7 @@ export function buildLeaveHelpContent(headerLabel: string): string {
     '3. Sửa / Hủy / Tăng ca / Tra cứu:',
     '• dc [Tên] [Loại] [Ngày cũ (Buổi)] - [Ngày mới (Buổi)] → vd: dc Nguyễn Thị Chinh xnp 20/11 - 21/11 0,5 sáng',
     '• huy [Tên] [Loại] [Ngày] [Buổi] → vd: huy Nguyễn Thị Chinh xnp 20/11',
-    '• tc [Tên 1, Tên 2] [Ngày] [Giờ] [Công việc] → vd: tc Lưu Văn Công 28/11 4 Sửa máy',
+    '• tc [Tên 1, Tên 2] [Ngày] [Từ-Đến] [Công việc] → vd: tc Lưu Văn Công 28/11 17:00-21:00 Sửa máy',
     '• tracuu [Tên] (bỏ trống = tự tra cứu quỹ phép, nghỉ tuần, nghỉ bù)',
   ].join('\n');
 }
@@ -122,7 +122,7 @@ export function buildDefaultHelpContent(headerLabel: string, scope: ZaloBotScope
     '3. Sửa / Hủy / Tăng ca / Tra cứu:',
     '• dc [Tên] [Loại] [Ngày cũ (Buổi)] - [Ngày mới (Buổi)] → vd: dc Nguyễn Thị Chinh xnp 20/11 - 21/11 0,5 sáng',
     '• huy [Tên] [Loại] [Ngày] [Buổi] → vd: huy Nguyễn Thị Chinh xnp 20/11',
-    '• tc [Tên 1, Tên 2] [Ngày] [Giờ] [Công việc] → vd: tc Lưu Văn Công 28/11 4 Sửa máy',
+    '• tc [Tên 1, Tên 2] [Ngày] [Từ-Đến] [Công việc] → vd: tc Lưu Văn Công 28/11 17:00-21:00 Sửa máy',
     '• tracuu [Tên] (bỏ trống = tự tra cứu quỹ phép, nghỉ tuần, nghỉ bù)',
     '',
     '4. Nhóm Làm Việc (baocaongay / baocaongaybs / kehoachngay / kehoachngaybs):',

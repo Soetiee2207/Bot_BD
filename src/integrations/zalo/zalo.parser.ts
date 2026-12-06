@@ -1,5 +1,6 @@
 import { compareIsoDates, isValidIsoDate, todayIn, yearOf } from '../../domain/calendar.js';
 import type { LeaveSession, LeaveType } from '../../domain/leave.js';
+import { parseLeadingOvertimeTimeRange } from '../../domain/overtime-time.js';
 import {
   WORK_REPORT_USAGE_HINTS,
   parseZaloDailyPlanBlock,
@@ -114,6 +115,8 @@ export interface ParsedZaloOvertimeCommand {
   command: 'tc';
   employeeRefs: string[];
   workDate: string; // YYYY-MM-DD
+  startTime: string; // HH:MM
+  endTime: string; // HH:MM
   hours: number;
   workDescription: string;
 }
@@ -270,7 +273,7 @@ const USAGE_HINTS: Record<ZaloCommandCode, string> = {
     'Mẫu đúng: dc [Họ và Tên] [Loại nghỉ: xnt/xnp/xnol/xnb/xnl/xnbl/xnbt/xnbh/xnts/xnct] [Ngày cũ (Buổi)] - [Ngày mới (Buổi)]\nVí dụ: dc Nguyễn Thị Chinh xnp 20/11 0,5 sáng - 21/11 0,5 chiều (không nhập buổi = Cả ngày)',
   huy: 'Mẫu đúng: huy [Họ và Tên] [Loại nghỉ: xnt/xnp/xnol/xnb/xnl/xnbl/xnbt/xnbh/xnts/xnct] [Ngày/Tháng]\nVí dụ: huy Nguyễn Thị Chinh xnp 20/11 (hoặc huy Nguyễn Thị Chinh xnp 20/11 0,5 sáng)',
   tracuu: 'Mẫu đúng: tracuu [Họ và Tên] (hoặc bỏ trống để tự tra cứu)\nVí dụ: tracuu Nguyễn Nhật Minh',
-  tc: 'Mẫu đúng: tc [Tên 1, Tên 2] [Ngày/Tháng] [Số giờ] [Công việc]\nVí dụ: tc Lưu Văn Công, Hoàng Văn Thiết 28/11 4 Sửa máy cắt green',
+  tc: 'Mẫu đúng: tc [Tên 1, Tên 2] [Ngày/Tháng] [Từ giờ-Đến giờ] [Công việc]\nVí dụ: tc Lưu Văn Công, Hoàng Văn Thiết 28/11 17:00-21:00 Sửa máy cắt green (hỗ trợ 17h-21h, 17h30-21h30, từ 17:00 đến 21:00)',
   ...WORK_REPORT_USAGE_HINTS,
 };
 
@@ -783,25 +786,16 @@ function parseZaloOvertimeCommand(
     };
   }
 
-  const hoursAndDesc = /^(\S+)\s+([\s\S]+)$/.exec(afterDate);
-  if (!hoursAndDesc) {
+  const parsedRange = parseLeadingOvertimeTimeRange(afterDate);
+  if (!parsedRange) {
     return {
       kind: 'INVALID_SYNTAX',
       command: 'tc',
-      message: `Thiếu số giờ tăng ca hoặc mô tả công việc.\n${USAGE_HINTS['tc']}`,
+      message: `Thiếu hoặc sai định dạng khung giờ tăng ca (cần ghi Từ giờ-Đến giờ, vd: 17:00-21:00 hoặc 17h-21h).\n${USAGE_HINTS['tc']}`,
     };
   }
 
-  const hours = parseHoursToken(hoursAndDesc[1]!);
-  if (hours === null) {
-    return {
-      kind: 'INVALID_SYNTAX',
-      command: 'tc',
-      message: `Số giờ tăng ca "${hoursAndDesc[1]}" không hợp lệ (0 < giờ <= 24).\n${USAGE_HINTS['tc']}`,
-    };
-  }
-
-  const workDescription = hoursAndDesc[2]!.trim().replace(/\s+/g, ' ');
+  const workDescription = parsedRange.rest.trim().replace(/\s+/g, ' ');
   if (!workDescription) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -815,7 +809,9 @@ function parseZaloOvertimeCommand(
     command: 'tc',
     employeeRefs: refsResult,
     workDate: parsedDate.iso,
-    hours,
+    startTime: parsedRange.startTime,
+    endTime: parsedRange.endTime,
+    hours: parsedRange.hours,
     workDescription,
   };
 }

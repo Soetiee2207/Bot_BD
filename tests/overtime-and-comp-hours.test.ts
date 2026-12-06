@@ -132,21 +132,28 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
 
-    // 1. Team leader sends batch `tc` for 2003 and 3012 (+4h each)
+    // 1. Team leader sends batch `tc` for 2003 and 3012 (17:00-21:00 -> auto +4h each)
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-tc-1',
       zaloChatId: 'grp-bd-1',
       zaloUserId: 'z-2003',
-      payload: makeGroupMsg('msg-tc-1', 'z-2003', 'grp-bd-1', 'tc 2003, 3012 18/11 4 Sửa hệ thống tưới'),
+      payload: makeGroupMsg('msg-tc-1', 'z-2003', 'grp-bd-1', 'tc 2003, 3012 18/11 17:00-21:00 Sửa hệ thống tưới'),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
     await zaloWorker.drainAvailable();
 
     expect(sentMessages[0]!.text).toContain('TĂNG CA');
+    expect(sentMessages[0]!.text).toContain('17:00-21:00');
     expect(sentMessages[0]!.text).toContain('+4h');
+
+    const savedOt = container.services.overtime.listRecords({ employeeId: empWorker.id, page: 1, limit: 10 }).items[0]!;
+    expect(savedOt.startTime).toBe('17:00');
+    expect(savedOt.endTime).toBe('21:00');
+    expect(savedOt.hours).toBe(4);
+
     expect(container.services.overtime.getBalance(empLeader.id)).toMatchObject({
       availableHours: 4,
       pendingHours: 0,
@@ -273,7 +280,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     const csrf = loginRes.json().data.csrfToken as string;
     const headers = { cookie: `${SESSION_COOKIE_NAME}=${cookieVal}`, [CSRF_HEADER_NAME]: csrf };
 
-    // Record overtime via POST /api/overtime
+    // Record overtime via POST /api/overtime using startTime & endTime (auto-calculates 3.5h)
     const otCreate = await app.inject({
       method: 'POST',
       url: '/api/overtime',
@@ -281,11 +288,15 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
       payload: {
         employeeCodes: ['3012'],
         workDate: '2026-11-18',
-        hours: 3.5,
+        startTime: '17:30',
+        endTime: '21:00',
         workDescription: 'Trực máy bơm tối',
       },
     });
     expect(otCreate.statusCode).toBe(201);
+    expect(otCreate.json().data.succeeded[0].record.startTime).toBe('17:30');
+    expect(otCreate.json().data.succeeded[0].record.endTime).toBe('21:00');
+    expect(otCreate.json().data.succeeded[0].record.hours).toBe(3.5);
     expect(otCreate.json().data.succeeded[0].balance.availableHours).toBe(3.5);
 
     // Adjust comp hours via POST /api/employees/:id/comp-hours/adjust
@@ -314,15 +325,19 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     });
     expect(listOt.statusCode).toBe(200);
     expect(listOt.json().meta.total).toBe(1);
+    expect(listOt.json().data[0].startTime).toBe('17:30');
+    expect(listOt.json().data[0].endTime).toBe('21:00');
 
     const recId = listOt.json().data[0].id as string;
     const updateOt = await app.inject({
       method: 'PATCH',
       url: `/api/overtime/${recId}`,
       headers,
-      payload: { hours: 5, workDescription: 'Trực máy bơm tối (sửa)' },
+      payload: { startTime: '17:00', endTime: '22:00', workDescription: 'Trực máy bơm tối (sửa)' },
     });
     expect(updateOt.statusCode).toBe(200);
+    expect(updateOt.json().data.startTime).toBe('17:00');
+    expect(updateOt.json().data.endTime).toBe('22:00');
     expect(updateOt.json().data.hours).toBe(5);
     expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(6.5);
 
@@ -359,7 +374,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
         'msg-tc-names',
         'z-2003',
         'grp-bd-1',
-        'tc nguyen nhat minh, Ten Khong Ton Tai 18/11 3 Sửa hệ thống bơm',
+        'tc nguyen nhat minh, Ten Khong Ton Tai 18/11 17h-20h Sửa hệ thống bơm',
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -368,6 +383,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
 
     const tcReply = sentMessages[0]!.text;
     expect(tcReply).toContain('3012 - Nguyễn Nhật Minh');
+    expect(tcReply).toContain('17:00-20:00');
     expect(tcReply).toContain('+3h');
     expect(tcReply).toContain('Không nhận dạng được nhân viên "Ten Khong Ton Tai"');
     expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(3);

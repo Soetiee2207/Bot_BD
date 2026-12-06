@@ -67,6 +67,19 @@ async function start(): Promise<void> {
       'Weekly Excel report scheduler started (Friday 16:00 Asia/Ho_Chi_Minh)',
     );
   }
+  if (config.backup?.enabled && container.integrations.dailyMaintenanceScheduler) {
+    container.integrations.dailyMaintenanceScheduler.start();
+    logger.info(
+      {
+        storageDir: config.backup.storageDir,
+        dailyHour: config.backup.dailyHour,
+        workReportRetentionDays: config.backup.workReportFileRetentionDays,
+        googleDriveSyncDir: config.backup.googleDriveSyncDir,
+        googleDriveApiEnabled: config.backup.googleDriveApi.enabled,
+      },
+      'Daily backup & retention maintenance scheduler started',
+    );
+  }
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -74,11 +87,18 @@ async function start(): Promise<void> {
     shuttingDown = true;
     logger.info({ signal }, 'Shutting down gracefully...');
     try {
+      container.integrations.dailyMaintenanceScheduler?.stop();
       container.integrations.weeklyReportScheduler?.stop();
       container.integrations.googleSheetsRunner?.stop();
       await container.integrations.zaloRelayPuller?.stop();
       await container.integrations.zaloBotManager.stopAll();
       await container.integrations.zaloWorker.stop();
+      await Promise.allSettled([
+        container.services.workSchedules.flushPendingSyncs(),
+        container.services.timesheets.flushPendingSyncs(),
+        container.services.workReports.flushPendingSyncs(),
+        container.integrations.backup.flushPendingMirrors(),
+      ]);
       await app.close();
       db.close();
       process.exit(0);

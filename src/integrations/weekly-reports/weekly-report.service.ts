@@ -12,6 +12,7 @@ import { AUDIT_ACTIONS, SYSTEM_ACTOR, type ActorContext, type AuditService } fro
 import type { Clock } from '../../shared/clock.js';
 import { AppError, ConflictError, NotFoundError } from '../../shared/errors.js';
 import { newId } from '../../shared/ids.js';
+import { isPathInsideDir, resolveExistingStoragePath } from '../../shared/storage-paths.js';
 import {
   getPreviousIsoWeekRange,
   isWeeklyReportDue,
@@ -96,12 +97,12 @@ export class WeeklyReportService {
       throw new ConflictError('Báo cáo chưa hoàn tất tạo file.', 'WEEKLY_REPORT_NOT_READY');
     }
 
-    const resolvedPath = path.resolve(report.storagePath);
+    const resolvedPath = resolveExistingStoragePath(report.storagePath, [this.resolvedStorageDir]);
+    if (!resolvedPath) {
+      throw new NotFoundError('File báo cáo không tồn tại trên máy chủ.', 'WEEKLY_REPORT_FILE_MISSING');
+    }
     if (!this.isInsideStorageDir(resolvedPath)) {
       throw new AppError('INVALID_REPORT_PATH', 'Đường dẫn file báo cáo không hợp lệ.', 500);
-    }
-    if (!fs.existsSync(resolvedPath)) {
-      throw new NotFoundError('File báo cáo không tồn tại trên máy chủ.', 'WEEKLY_REPORT_FILE_MISSING');
     }
 
     return {
@@ -120,11 +121,14 @@ export class WeeklyReportService {
     }
 
     const existing = this.reports.findByWeekKey(weekRange.weekKey);
+    const existingResolved = existing
+      ? resolveExistingStoragePath(existing.storagePath, [this.resolvedStorageDir])
+      : null;
     if (
       existing &&
       existing.status === 'COMPLETED' &&
-      this.isInsideStorageDir(path.resolve(existing.storagePath)) &&
-      fs.existsSync(existing.storagePath)
+      existingResolved &&
+      this.isInsideStorageDir(existingResolved)
     ) {
       return existing;
     }
@@ -254,8 +258,8 @@ export class WeeklyReportService {
 
     let purged = 0;
     for (const item of expired) {
-      const resolvedPath = path.resolve(item.storagePath);
-      if (this.isInsideStorageDir(resolvedPath) && fs.existsSync(resolvedPath)) {
+      const resolvedPath = resolveExistingStoragePath(item.storagePath, [this.resolvedStorageDir]);
+      if (resolvedPath && this.isInsideStorageDir(resolvedPath)) {
         try {
           fs.unlinkSync(resolvedPath);
         } catch {
@@ -272,17 +276,12 @@ export class WeeklyReportService {
     const existing = this.reports.findByWeekKey(weekKey);
     if (!existing) return true;
     if (existing.status !== 'COMPLETED') return true;
-    return !(
-      this.isInsideStorageDir(path.resolve(existing.storagePath)) &&
-      fs.existsSync(existing.storagePath)
-    );
+    const resolved = resolveExistingStoragePath(existing.storagePath, [this.resolvedStorageDir]);
+    return !(resolved && this.isInsideStorageDir(resolved));
   }
 
   private isInsideStorageDir(resolvedFilePath: string): boolean {
-    const prefix = this.resolvedStorageDir.endsWith(path.sep)
-      ? this.resolvedStorageDir
-      : `${this.resolvedStorageDir}${path.sep}`;
-    return resolvedFilePath.startsWith(prefix);
+    return isPathInsideDir(resolvedFilePath, this.resolvedStorageDir);
   }
 
   private fetchAllEmployees(): Employee[] {

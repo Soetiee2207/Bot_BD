@@ -228,4 +228,19 @@ describe('EmployeeNameResolver', () => {
       expect(completelyUnknown.suggestions).toEqual([]);
     }
   });
+
+  it('never fuzzy-matches a different Vietnamese given name (e.g. "Nguyễn Văn Sang" must not match "Nguyễn Văn Tùng" or "Nguyễn Văn Giang")', () => {
+    const pool: Employee[] = [
+      makeEmployee('2051', 'Nguyễn Minh Sang', 'Tổ Máy'),
+      makeEmployee('2047', 'Nguyễn Văn Tùng', 'Tổ Máy'),
+      makeEmployee('2004', 'Nguyễn Văn Giang', 'Tổ Cảnh quan'),
+    ];
+
+    const res = resolveEmployeeName('Nguyễn Văn sang', pool, { senderTeamName: 'Tổ Máy' });
+    expect(res.status).toBe('NOT_FOUND');
+    if (res.status === 'NOT_FOUND') {
+      expect(res.suggestions[0]?.employeeCode).toBe('2051');
+      expect(res.suggestions[0]?.fullName).toBe('Nguyễn Minh Sang');
+    }
+  });
 });

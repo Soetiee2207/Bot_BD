@@ -57,6 +57,23 @@ const envSchema = z.object({
 
   WORK_SCHEDULE_STORAGE_DIR: z.string().trim().min(1).default('./data/schedules'),
   WORK_REPORT_STORAGE_DIR: z.string().trim().min(1).default('./data/work-reports'),
+  TIMESHEET_STORAGE_DIR: z.string().trim().min(1).default('./data/timesheets'),
+
+  BACKUP_ENABLED: booleanFromString.default(true),
+  BACKUP_STORAGE_DIR: z.string().trim().min(1).default('./data/backups'),
+  BACKUP_DAILY_HOUR: z.coerce.number().int().min(0).max(23).default(23),
+  BACKUP_DB_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
+  BACKUP_SCHEDULER_POLL_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
+  WORK_REPORT_FILE_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
+  YEARLY_FILE_GRACE_DAYS: z.coerce.number().int().min(0).max(365).default(31),
+
+  GOOGLE_DRIVE_SYNC_DIR: z.string().trim().optional(),
+  GOOGLE_DRIVE_API_ENABLED: booleanFromString.default(false),
+  GOOGLE_DRIVE_FOLDER_ID: z.string().trim().optional(),
+  GOOGLE_DRIVE_CLIENT_ID: z.string().trim().optional(),
+  GOOGLE_DRIVE_CLIENT_SECRET: z.string().trim().optional(),
+  GOOGLE_DRIVE_REFRESH_TOKEN: z.string().trim().optional(),
+  GOOGLE_DRIVE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(30000),
 });
 
 export type ZaloMode = 'disabled' | 'polling' | 'webhook';
@@ -111,6 +128,27 @@ export interface AppConfig {
   };
   workReport?: {
     storageDir: string;
+  };
+  timesheet?: {
+    storageDir: string;
+  };
+  backup?: {
+    enabled: boolean;
+    storageDir: string;
+    dailyHour: number;
+    dbRetentionDays: number;
+    schedulerPollMs: number;
+    workReportFileRetentionDays: number;
+    yearlyFileGraceDays: number;
+    googleDriveSyncDir: string | null;
+    googleDriveApi: {
+      enabled: boolean;
+      folderId: string | null;
+      clientId: string | null;
+      clientSecret: string | null;
+      refreshToken: string | null;
+      timeoutMs: number;
+    };
   };
 }
 
@@ -262,6 +300,42 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     },
     workReport: {
       storageDir: env.WORK_REPORT_STORAGE_DIR,
+    },
+    timesheet: {
+      storageDir: env.TIMESHEET_STORAGE_DIR,
+    },
+    backup: {
+      enabled: env.BACKUP_ENABLED,
+      storageDir: env.BACKUP_STORAGE_DIR,
+      dailyHour: env.BACKUP_DAILY_HOUR,
+      dbRetentionDays: env.BACKUP_DB_RETENTION_DAYS,
+      schedulerPollMs: env.BACKUP_SCHEDULER_POLL_MS,
+      workReportFileRetentionDays: env.WORK_REPORT_FILE_RETENTION_DAYS,
+      yearlyFileGraceDays: env.YEARLY_FILE_GRACE_DAYS,
+      googleDriveSyncDir:
+        env.GOOGLE_DRIVE_SYNC_DIR && env.GOOGLE_DRIVE_SYNC_DIR.length > 0
+          ? env.GOOGLE_DRIVE_SYNC_DIR
+          : null,
+      googleDriveApi: {
+        enabled: env.GOOGLE_DRIVE_API_ENABLED,
+        folderId:
+          env.GOOGLE_DRIVE_FOLDER_ID && env.GOOGLE_DRIVE_FOLDER_ID.length > 0
+            ? env.GOOGLE_DRIVE_FOLDER_ID
+            : null,
+        clientId:
+          env.GOOGLE_DRIVE_CLIENT_ID && env.GOOGLE_DRIVE_CLIENT_ID.length > 0
+            ? env.GOOGLE_DRIVE_CLIENT_ID
+            : null,
+        clientSecret:
+          env.GOOGLE_DRIVE_CLIENT_SECRET && env.GOOGLE_DRIVE_CLIENT_SECRET.length > 0
+            ? env.GOOGLE_DRIVE_CLIENT_SECRET
+            : null,
+        refreshToken:
+          env.GOOGLE_DRIVE_REFRESH_TOKEN && env.GOOGLE_DRIVE_REFRESH_TOKEN.length > 0
+            ? env.GOOGLE_DRIVE_REFRESH_TOKEN
+            : null,
+        timeoutMs: env.GOOGLE_DRIVE_TIMEOUT_MS,
+      },
     },
   };
 }

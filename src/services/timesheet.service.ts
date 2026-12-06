@@ -1,0 +1,810 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { todayIn } from '../domain/calendar.js';
+import type { TimesheetTemplate } from '../domain/entities.js';
+import {
+  LEAVE_SESSION_LABELS,
+  LEAVE_TYPE_LABELS,
+  formatLeaveExcelSymbol,
+  formatTimesheetCellSymbol,
+  type LeaveSession,
+  type LeaveType,
+} from '../domain/leave.js';
+import type { BackupService } from '../integrations/backup/backup.service.js';
+import {
+  listTimesheetPeriodKeysForRange,
+  resolveTimesheetPeriod,
+  type TimesheetPeriodRange,
+} from '../integrations/timesheets/timesheet.calendar.js';
+import {
+  buildTimesheetExcelCopy,
+  isNewEmployeePlaceholder,
+  normalizeEmployeeCodeKey,
+  normalizeEmployeeNameKey,
+  parseTimesheetTemplate,
+  type ParsedTimesheetTemplate,
+  type TimesheetExcelRowInput,
+} from '../integrations/timesheets/timesheet.excel.js';
+import {
+  listWeekKeysInRange,
+  parseIsoWeekKeyToRange,
+} from '../integrations/work-schedules/work-schedule.calendar.js';
+import {
+  buildLeaveOverridesMap,
+  type ApprovedLeaveWithEmployee,
+  type ParsedWorkScheduleTemplate,
+} from '../integrations/work-schedules/work-schedule.excel.js';
+import type { EmployeeRepository } from '../repositories/employee.repository.js';
+import type { LeaveRequestRepository } from '../repositories/leave-request.repository.js';
+import type { OvertimeRepository } from '../repositories/overtime.repository.js';
+import type { TimesheetRepository } from '../repositories/timesheet.repository.js';
+import type { WorkScheduleRepository } from '../repositories/work-schedule.repository.js';
+import type { Clock } from '../shared/clock.js';
+import { NotFoundError, ValidationError } from '../shared/errors.js';
+import { newId } from '../shared/ids.js';
+import { createLogger } from '../shared/logger.js';
+import { resolveExistingStoragePath } from '../shared/storage-paths.js';
+import { stripVietnameseDiacritics } from '../shared/text.js';
+import { AUDIT_ACTIONS, SYSTEM_ACTOR, type ActorContext, type AuditService } from './audit.service.js';
+
+const timesheetLogger = createLogger(process.env.LOG_LEVEL ?? 'info');
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+function sanitizePathSegment(value: string): string {
+  const cleaned = stripVietnameseDiacritics(value)
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || 'DEPT';
+}
+
+function isDefaultWeeklyOffCell(raw: string): boolean {
+  const norm = stripVietnameseDiacritics(raw).replace(/\s+/g, ' ').trim().toUpperCase();
+  return norm === 'NT' || norm === 'OFF' || norm === 'NGHI TUAN';
+}
+
+export interface TimesheetTemplateSummary {
+  id: string;
+  department: string;
+  name: string;
+  originalFileName: string;
+  sheetName: string;
+  employeeCount: number;
+  uploadedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TimesheetDayCellView {
+  date: string;
+  value: string;
+  isPastOrToday: boolean;
+  isManualOverride: boolean;
+  overrideNote: string | null;
+  overtimeHours: number;
+  overtimeEntries: Array<{
+    id: string;
+    startTime: string | null;
+    endTime: string | null;
+    hours: number;
+    workDescription: string;
+  }>;
+  leaves: Array<{
+    id: string;
+    leaveType: LeaveType;
+    leaveTypeLabel: string;
+    session: LeaveSession;
+    sessionLabel: string;
+    compHours: number | null;
+    symbol: string;
+    reason: string | null;
+  }>;
+}
+
+export interface TimesheetRowSummary {
+  workDays: number;
+  npDays: number;
+  ntDays: number;
+  otherLeaveDays: number;
+  overtimeHours: number;
+  compLeaveHours: number;
+}
+
+export interface TimesheetRowView {
+  rowNumber: number | null;
+  stt: number;
+  employeeId: string | null;
+  fullName: string;
+  position: string;
+  teamName: string | null;
+  employeeCode: string;
+  cells: TimesheetDayCellView[];
+  summary: TimesheetRowSummary;
+}
+
+export interface TimesheetPeriodViewResponse {
+  hasTemplate: boolean;
+  department: string;
+  today: string;
+  period: TimesheetPeriodRange;
+  template: TimesheetTemplateSummary | null;
+  rows: TimesheetRowView[];
+  lastSyncedAt: string | null;
+}
+
+export class TimesheetService {
+  private readonly pendingSyncs = new Set<Promise<void>>();
+
+  constructor(
+    private readonly db: Db,
+    private readonly timesheets: TimesheetRepository,
+    private readonly employees: EmployeeRepository,
+    private readonly leaveRequests: LeaveRequestRepository,
+    private readonly overtimeRepo: OvertimeRepository,
+    private readonly workSchedules: WorkScheduleRepository,
+    private readonly audit: AuditService,
+    private readonly clock: Clock,
+    private readonly options: {
+      storageDir: string;
+      businessTimezone: string;
+    },
+    private readonly backupService?: BackupService,
+  ) {}
+
+  resolvePeriod(params?: { periodKey?: string; year?: number; month?: number }): TimesheetPeriodRange {
+    const today = todayIn(this.options.businessTimezone, this.clock.now());
+    return resolveTimesheetPeriod({
+      periodKey: params?.periodKey,
+      year: params?.year,
+      month: params?.month,
+      referenceDate: today,
+    });
+  }
+
+  private summarizeTemplate(tpl: TimesheetTemplate): TimesheetTemplateSummary {
+    const parsed = JSON.parse(tpl.parsedLayoutJson) as ParsedTimesheetTemplate;
+    return {
+      id: tpl.id,
+      department: tpl.department,
+      name: tpl.name,
+      originalFileName: tpl.originalFileName,
+      sheetName: tpl.sheetName,
+      employeeCount: parsed.rows.length,
+      uploadedBy: tpl.uploadedBy,
+      createdAt: tpl.createdAt,
+      updatedAt: tpl.updatedAt,
+    };
+  }
+
+  private resolveTemplateFilePath(tpl: TimesheetTemplate): string | null {
+    const templatesRoot = path.resolve(this.options.storageDir, 'templates');
+    return resolveExistingStoragePath(tpl.filePath, [
+      path.join(templatesRoot, sanitizePathSegment(tpl.department)),
+      path.join(templatesRoot, tpl.department),
+    ]);
+  }
+
+  async uploadTemplate(
+    params: {
+      department: string;
+      name?: string;
+      fileName: string;
+      contentBase64: string;
+    },
+    ctx: ActorContext,
+  ): Promise<TimesheetTemplateSummary> {
+    const department = params.department.trim();
+    if (!department) {
+      throw new ValidationError('Phòng ban là bắt buộc khi tải mẫu bảng chấm công.');
+    }
+    const base64Clean = params.contentBase64.includes(',')
+      ? params.contentBase64.split(',').pop()!.trim()
+      : params.contentBase64.trim();
+    const fileBuffer = Buffer.from(base64Clean, 'base64');
+    if (fileBuffer.length === 0) {
+      throw new ValidationError('Nội dung file Excel rỗng.');
+    }
+    if (fileBuffer.length > MAX_UPLOAD_BYTES) {
+      throw new ValidationError('Kích thước file Excel vượt quá giới hạn 10MB.');
+    }
+
+    const parsed = await parseTimesheetTemplate(fileBuffer);
+    const id = newId();
+    const safeDept = sanitizePathSegment(department);
+    const templatesDir = path.resolve(this.options.storageDir, 'templates', safeDept);
+    fs.mkdirSync(templatesDir, { recursive: true });
+    const filePath = path.join(templatesDir, `${id}.xlsx`);
+    fs.writeFileSync(filePath, fileBuffer);
+
+    const now = this.clock.now().toISOString();
+    const displayName =
+      params.name?.trim() ||
+      path.basename(params.fileName, path.extname(params.fileName)) ||
+      `Bảng chấm công ${department}`;
+
+    const tpl: TimesheetTemplate = {
+      id,
+      department,
+      name: displayName,
+      originalFileName: path.basename(params.fileName),
+      sheetName: parsed.sheetName,
+      filePath,
+      parsedLayoutJson: JSON.stringify(parsed),
+      isActive: true,
+      uploadedBy: ctx.adminId,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    try {
+      inImmediateTransaction(this.db, () => {
+        this.timesheets.deactivateByDepartment(department, now);
+        this.timesheets.insertTemplate(tpl);
+        this.audit.record(
+          ctx,
+          AUDIT_ACTIONS.TIMESHEET_TEMPLATE_UPLOADED,
+          { type: 'timesheet_template', id },
+          { department, fileName: tpl.originalFileName, employeeCount: parsed.rows.length },
+        );
+      });
+    } catch (err) {
+      fs.rmSync(filePath, { force: true });
+      throw err;
+    }
+
+    this.backupService?.scheduleMirrorExportedFile('TEMPLATE', filePath, {
+      subFolders: ['timesheets', safeDept],
+    });
+
+    return this.summarizeTemplate(tpl);
+  }
+
+  /**
+   * Computes default weekly-off flags and weekly-swap workday flags from the active
+   * WorkSchedule template so Timesheet stays 100% consistent with WorkSchedule's `xnt` swap rules.
+   */
+  private buildWorkScheduleWeeklyFlags(
+    department: string,
+    period: TimesheetPeriodRange,
+    approvedLeaves: ApprovedLeaveWithEmployee[],
+  ): {
+    defaultWeeklyOffKeys: Set<string>; // `${empMatchKey}:${isoDate}`
+    swappedWorkdayKeys: Set<string>; // `${empMatchKey}:${isoDate}`
+  } {
+    const defaultWeeklyOffKeys = new Set<string>();
+    const swappedWorkdayKeys = new Set<string>();
+    const wsTpl = this.workSchedules.findActiveTemplateByDepartment(department);
+    if (!wsTpl) return { defaultWeeklyOffKeys, swappedWorkdayKeys };
+
+    const parsedWs = JSON.parse(wsTpl.parsedGridJson) as ParsedWorkScheduleTemplate;
+    const weekKeys = listWeekKeysInRange(period.startDate, period.endDate);
+
+    for (const wk of weekKeys) {
+      const weekRange = parseIsoWeekKeyToRange(wk);
+      const { weeklySwapsByRowDay } = buildLeaveOverridesMap(parsedWs, weekRange, approvedLeaves);
+
+      for (const wsRow of parsedWs.rows) {
+        const keys: string[] = [];
+        if (!isNewEmployeePlaceholder(wsRow.employeeCode)) {
+          keys.push(`code:${normalizeEmployeeCodeKey(wsRow.employeeCode)}`);
+        }
+        keys.push(`name:${normalizeEmployeeNameKey(wsRow.fullName)}`);
+
+        for (let dayIdx = 0; dayIdx < 7; dayIdx += 1) {
+          const isoDate = weekRange.dates[dayIdx]!;
+          if (isoDate < period.startDate || isoDate > period.endDate) continue;
+          const baseShift = wsRow.defaultShifts[dayIdx];
+          if (baseShift && isDefaultWeeklyOffCell(baseShift.value)) {
+            for (const k of keys) defaultWeeklyOffKeys.add(`${k}:${isoDate}`);
+          }
+          if (weeklySwapsByRowDay.has(`${wsRow.rowNumber}:${dayIdx}`)) {
+            for (const k of keys) swappedWorkdayKeys.add(`${k}:${isoDate}`);
+          }
+        }
+      }
+    }
+
+    return { defaultWeeklyOffKeys, swappedWorkdayKeys };
+  }
+
+  private computePeriodRows(params: {
+    department: string;
+    period: TimesheetPeriodRange;
+    parsedTemplate: ParsedTimesheetTemplate | null;
+    fillFutureWorkdays?: boolean;
+  }): TimesheetRowView[] {
+    const { department, period, parsedTemplate, fillFutureWorkdays = false } = params;
+    const today = todayIn(this.options.businessTimezone, this.clock.now());
+
+    const activeEmployees = this.employees.search({
+      department,
+      isActive: true,
+      limit: 5000,
+      offset: 0,
+    }).items;
+
+    const allDeptEmployees = this.employees.search({
+      department,
+      limit: 5000,
+      offset: 0,
+    }).items;
+
+    const empById = new Map(allDeptEmployees.map((e) => [e.id, e]));
+    const empByCode = new Map(
+      allDeptEmployees.map((e) => [normalizeEmployeeCodeKey(e.employeeCode), e]),
+    );
+    const empByName = new Map(
+      allDeptEmployees.map((e) => [normalizeEmployeeNameKey(e.fullName), e]),
+    );
+
+    // Fetch APPROVED leaves overlapping [startDate, endDate]
+    const rawApprovedLeaves = this.leaveRequests.list({
+      status: 'APPROVED',
+      department,
+      from: period.startDate,
+      to: period.endDate,
+      limit: 5000,
+      offset: 0,
+    }).items;
+
+    const approvedLeavesWithEmp: ApprovedLeaveWithEmployee[] = [];
+    const leavesByEmpDate = new Map<string, ApprovedLeaveWithEmployee[]>();
+
+    for (const req of rawApprovedLeaves) {
+      const emp = empById.get(req.employeeId);
+      if (!emp) continue;
+      const item: ApprovedLeaveWithEmployee = {
+        request: req,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+      };
+      approvedLeavesWithEmp.push(item);
+
+      for (const d of period.days) {
+        if (d.date >= req.startDate && d.date <= req.endDate) {
+          const key = `${emp.id}:${d.date}`;
+          const list = leavesByEmpDate.get(key) ?? [];
+          list.push(item);
+          leavesByEmpDate.set(key, list);
+        }
+      }
+    }
+
+    // Fetch APPROVED Overtime records in [startDate, endDate]
+    const otList = this.overtimeRepo.listRecords({
+      status: 'APPROVED',
+      from: period.startDate,
+      to: period.endDate,
+      limit: 5000,
+      offset: 0,
+    }).items;
+    const otByEmpDate = new Map<
+      string,
+      Array<{
+        id: string;
+        startTime: string | null;
+        endTime: string | null;
+        hours: number;
+        workDescription: string;
+      }>
+    >();
+    for (const rec of otList) {
+      const key = `${rec.employeeId}:${rec.workDate}`;
+      const list = otByEmpDate.get(key) ?? [];
+      list.push({
+        id: rec.id,
+        startTime: rec.startTime,
+        endTime: rec.endTime,
+        hours: rec.hours,
+        workDescription: rec.workDescription,
+      });
+      otByEmpDate.set(key, list);
+    }
+
+    // Fetch Manual Cell Overrides
+    const overrides = this.timesheets.listOverridesForRange(
+      department,
+      period.startDate,
+      period.endDate,
+    );
+    const overrideByEmpDate = new Map(
+      overrides.map((o) => [`${o.employeeId}:${o.workDate}`, o]),
+    );
+
+    // Pull default NT + weeklySwap flags from WorkSchedule
+    const { defaultWeeklyOffKeys, swappedWorkdayKeys } = this.buildWorkScheduleWeeklyFlags(
+      department,
+      period,
+      approvedLeavesWithEmp,
+    );
+
+    // Assemble ordered row list: template rows first (preserving exact Excel order), then any extra active employees
+    interface RowSeed {
+      rowNumber: number | null;
+      fullName: string;
+      position: string;
+      teamName: string | null;
+      employeeCode: string;
+      employeeId: string | null;
+    }
+
+    const rowSeeds: RowSeed[] = [];
+    const seenEmpIds = new Set<string>();
+
+    if (parsedTemplate && parsedTemplate.rows.length > 0) {
+      for (const tRow of parsedTemplate.rows) {
+        const matchedEmp =
+          (!isNewEmployeePlaceholder(tRow.employeeCode)
+            ? empByCode.get(normalizeEmployeeCodeKey(tRow.employeeCode))
+            : undefined) ?? empByName.get(normalizeEmployeeNameKey(tRow.fullName));
+        if (matchedEmp) seenEmpIds.add(matchedEmp.id);
+        rowSeeds.push({
+          rowNumber: tRow.rowNumber,
+          fullName: tRow.fullName,
+          position: tRow.position || matchedEmp?.position || '',
+          teamName: matchedEmp?.teamName ?? null,
+          employeeCode: tRow.employeeCode || matchedEmp?.employeeCode || '',
+          employeeId: matchedEmp?.id ?? null,
+        });
+      }
+    }
+
+    for (const emp of activeEmployees) {
+      if (seenEmpIds.has(emp.id)) continue;
+      seenEmpIds.add(emp.id);
+      rowSeeds.push({
+        rowNumber: null,
+        fullName: emp.fullName,
+        position: emp.position ?? '',
+        teamName: emp.teamName ?? null,
+        employeeCode: emp.employeeCode,
+        employeeId: emp.id,
+      });
+    }
+
+    return rowSeeds.map((seed, rIdx) => {
+      const matchKeys: string[] = [];
+      if (!isNewEmployeePlaceholder(seed.employeeCode)) {
+        matchKeys.push(`code:${normalizeEmployeeCodeKey(seed.employeeCode)}`);
+      }
+      matchKeys.push(`name:${normalizeEmployeeNameKey(seed.fullName)}`);
+
+      let workDays = 0;
+      let npDays = 0;
+      let ntDays = 0;
+      let otherLeaveDays = 0;
+      let overtimeHours = 0;
+      let compLeaveHours = 0;
+
+      const cells: TimesheetDayCellView[] = period.days.map((d) => {
+        const isPastOrToday = d.date <= today;
+        const empDateKey = seed.employeeId ? `${seed.employeeId}:${d.date}` : '';
+        const dayLeaves = empDateKey ? (leavesByEmpDate.get(empDateKey) ?? []) : [];
+        const dayOt = empDateKey ? (otByEmpDate.get(empDateKey) ?? []) : [];
+        const manualOv = empDateKey ? (overrideByEmpDate.get(empDateKey) ?? null) : null;
+
+        const defaultIsWeeklyOff = matchKeys.some((k) =>
+          defaultWeeklyOffKeys.has(`${k}:${d.date}`),
+        );
+        const isSwappedWorkday = matchKeys.some((k) => swappedWorkdayKeys.has(`${k}:${d.date}`));
+
+        const otSum = Math.round(dayOt.reduce((acc, r) => acc + r.hours, 0) * 100) / 100;
+        const value = formatTimesheetCellSymbol({
+          isPastOrToday,
+          fillFutureWorkdays,
+          defaultIsWeeklyOff,
+          isSwappedWorkday,
+          approvedLeaves: dayLeaves.map((l) => ({
+            leaveType: l.request.leaveType,
+            session: l.request.session,
+            compHours: l.request.compHours,
+          })),
+          overtimeHours: otSum,
+          manualOverride: manualOv?.overrideValue ?? null,
+        });
+
+        // Accumulate quick web summary stats
+        overtimeHours += otSum;
+        for (const lv of dayLeaves) {
+          if (lv.request.leaveType === 'COMPENSATORY') {
+            compLeaveHours +=
+              lv.request.compHours && lv.request.compHours > 0
+                ? lv.request.compHours
+                : lv.request.session === 'FULL_DAY'
+                  ? 8
+                  : 4;
+          } else if (lv.request.leaveType === 'ANNUAL') {
+            npDays += lv.request.session === 'FULL_DAY' ? 1 : 0.5;
+          } else if (lv.request.leaveType === 'WEEKLY') {
+            ntDays += lv.request.session === 'FULL_DAY' ? 1 : 0.5;
+          } else {
+            otherLeaveDays += lv.request.session === 'FULL_DAY' ? 1 : 0.5;
+          }
+        }
+        if (value === '+' || /^\+\d/.test(value)) {
+          workDays += 1;
+        } else if (value === 'NT' && dayLeaves.length === 0) {
+          ntDays += 1;
+        } else if (/^1\/2/.test(value) && !value.includes('/1/2')) {
+          workDays += 0.5;
+        } else if (/^-\d/.test(value)) {
+          // Partial comp leave on a workday still counts remaining fraction or full presence adjusted by hours
+          const hrs = Number(value.slice(1));
+          if (Number.isFinite(hrs) && hrs < 8) {
+            workDays += Math.max(0, Math.round((1 - hrs / 8) * 100) / 100);
+          }
+        }
+
+        return {
+          date: d.date,
+          value,
+          isPastOrToday,
+          isManualOverride: Boolean(manualOv),
+          overrideNote: manualOv?.note ?? null,
+          overtimeHours: otSum,
+          overtimeEntries: dayOt,
+          leaves: dayLeaves.map((l) => ({
+            id: l.request.id,
+            leaveType: l.request.leaveType,
+            leaveTypeLabel: LEAVE_TYPE_LABELS[l.request.leaveType],
+            session: l.request.session,
+            sessionLabel: LEAVE_SESSION_LABELS[l.request.session],
+            compHours: l.request.compHours,
+            symbol:
+              l.request.leaveType === 'COMPENSATORY'
+                ? `-${l.request.compHours ?? (l.request.session === 'FULL_DAY' ? 8 : 4)}`
+                : formatLeaveExcelSymbol(l.request.leaveType, l.request.session, l.request.compHours),
+            reason: l.request.reason,
+          })),
+        };
+      });
+
+      return {
+        rowNumber: seed.rowNumber,
+        stt: rIdx + 1,
+        employeeId: seed.employeeId,
+        fullName: seed.fullName,
+        position: seed.position,
+        teamName: seed.teamName,
+        employeeCode: seed.employeeCode,
+        cells,
+        summary: {
+          workDays: Math.round(workDays * 100) / 100,
+          npDays: Math.round(npDays * 100) / 100,
+          ntDays: Math.round(ntDays * 100) / 100,
+          otherLeaveDays: Math.round(otherLeaveDays * 100) / 100,
+          overtimeHours: Math.round(overtimeHours * 100) / 100,
+          compLeaveHours: Math.round(compLeaveHours * 100) / 100,
+        },
+      };
+    });
+  }
+
+  async getPeriodView(params: {
+    department: string;
+    periodKey?: string;
+    year?: number;
+    month?: number;
+    fillFutureWorkdays?: boolean;
+  }): Promise<TimesheetPeriodViewResponse> {
+    await this.flushPendingSyncs();
+    const period = this.resolvePeriod({
+      periodKey: params.periodKey,
+      year: params.year,
+      month: params.month,
+    });
+    const today = todayIn(this.options.businessTimezone, this.clock.now());
+    const tpl = this.timesheets.findActiveTemplateByDepartment(params.department);
+    const parsed = tpl ? (JSON.parse(tpl.parsedLayoutJson) as ParsedTimesheetTemplate) : null;
+    const rows = this.computePeriodRows({
+      department: tpl?.department ?? params.department,
+      period,
+      parsedTemplate: parsed,
+      fillFutureWorkdays: params.fillFutureWorkdays,
+    });
+    const periodRec = this.timesheets.findPeriod(tpl?.department ?? params.department, period.periodKey);
+
+    return {
+      hasTemplate: Boolean(tpl),
+      department: tpl?.department ?? params.department,
+      today,
+      period,
+      template: tpl ? this.summarizeTemplate(tpl) : null,
+      rows,
+      lastSyncedAt: periodRec?.lastSyncedAt ?? null,
+    };
+  }
+
+  async syncPeriodCopy(
+    department: string,
+    periodKey: string,
+    ctx: ActorContext = SYSTEM_ACTOR,
+    opts?: { fillFutureWorkdays?: boolean },
+  ): Promise<{ filePath: string; fileName: string; lastSyncedAt: string; buffer: Buffer }> {
+    const period = this.resolvePeriod({ periodKey });
+    const tpl = this.timesheets.findActiveTemplateByDepartment(department);
+    const parsed = tpl ? (JSON.parse(tpl.parsedLayoutJson) as ParsedTimesheetTemplate) : null;
+    const templateFilePath = tpl ? this.resolveTemplateFilePath(tpl) : null;
+    const effectiveDept = tpl?.department ?? department;
+
+    const rows = this.computePeriodRows({
+      department: effectiveDept,
+      period,
+      parsedTemplate: parsed,
+      fillFutureWorkdays: opts?.fillFutureWorkdays ?? false,
+    });
+
+    const excelRows: TimesheetExcelRowInput[] = rows.map((r) => ({
+      rowNumber: r.rowNumber,
+      stt: r.stt,
+      fullName: r.fullName,
+      position: r.position,
+      employeeCode: r.employeeCode,
+      dayValues: r.cells.map((c) => c.value),
+    }));
+
+    const buffer = await buildTimesheetExcelCopy({
+      templateFilePath,
+      parsedTemplate: parsed,
+      period,
+      rows: excelRows,
+    });
+
+    const safeDept = sanitizePathSegment(effectiveDept);
+    const yearDir = path.resolve(this.options.storageDir, 'copies', String(period.year));
+    fs.mkdirSync(yearDir, { recursive: true });
+    const fileName = `Bang_Cham_Cong_${safeDept}_${period.periodKey}.xlsx`;
+    const copyFileName = `BCC_${safeDept}_${period.periodKey}.xlsx`;
+    const copyFilePath = path.join(yearDir, copyFileName);
+    const tmpPath = path.join(yearDir, `.tmp-${newId()}.xlsx`);
+    fs.writeFileSync(tmpPath, buffer);
+    fs.renameSync(tmpPath, copyFilePath);
+
+    const now = this.clock.now().toISOString();
+    if (tpl) {
+      inImmediateTransaction(this.db, () => {
+        this.timesheets.upsertPeriod({
+          id: newId(),
+          templateId: tpl.id,
+          department: effectiveDept,
+          periodKey: period.periodKey,
+          year: period.year,
+          month: period.month,
+          startDate: period.startDate,
+          endDate: period.endDate,
+          copyFilePath,
+          lastSyncedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        });
+        this.audit.record(
+          ctx,
+          AUDIT_ACTIONS.TIMESHEET_PERIOD_SYNCED,
+          { type: 'timesheet_period', id: `${safeDept}:${period.periodKey}` },
+          { department: effectiveDept, periodKey: period.periodKey },
+        );
+      });
+    }
+
+    this.backupService?.scheduleMirrorExportedFile('TIMESHEET', copyFilePath, {
+      subFolders: [String(period.year)],
+    });
+
+    return { filePath: copyFilePath, fileName, lastSyncedAt: now, buffer };
+  }
+
+  async exportPeriodExcel(params: {
+    department: string;
+    periodKey?: string;
+    year?: number;
+    month?: number;
+    fillFutureWorkdays?: boolean;
+  }): Promise<{ buffer: Buffer; fileName: string }> {
+    await this.flushPendingSyncs();
+    const period = this.resolvePeriod({
+      periodKey: params.periodKey,
+      year: params.year,
+      month: params.month,
+    });
+    const res = await this.syncPeriodCopy(params.department, period.periodKey, SYSTEM_ACTOR, {
+      fillFutureWorkdays: params.fillFutureWorkdays,
+    });
+    return { buffer: res.buffer, fileName: res.fileName };
+  }
+
+  setCellOverride(
+    params: {
+      department: string;
+      employeeId: string;
+      workDate: string;
+      overrideValue: string;
+      note?: string | null;
+    },
+    ctx: ActorContext,
+  ): void {
+    const emp = this.employees.findById(params.employeeId);
+    if (!emp) {
+      throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
+    }
+    const cleanVal = params.overrideValue.trim();
+    if (!cleanVal || cleanVal.length > 20) {
+      throw new ValidationError('Ký hiệu chấm công không hợp lệ (tối đa 20 ký tự).');
+    }
+
+    const now = this.clock.now().toISOString();
+    inImmediateTransaction(this.db, () => {
+      this.timesheets.upsertCellOverride({
+        id: newId(),
+        department: params.department.trim(),
+        employeeId: emp.id,
+        workDate: params.workDate,
+        overrideValue: cleanVal,
+        note: params.note?.trim() || null,
+        updatedBy: ctx.adminId,
+        createdAt: now,
+        updatedAt: now,
+      });
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.TIMESHEET_CELL_OVERRIDDEN,
+        { type: 'timesheet_cell', id: `${emp.employeeCode}:${params.workDate}` },
+        { employeeCode: emp.employeeCode, workDate: params.workDate, overrideValue: cleanVal },
+      );
+    });
+
+    this.scheduleDateRangeSync(params.department.trim(), params.workDate, params.workDate);
+  }
+
+  clearCellOverride(
+    params: { department: string; employeeId: string; workDate: string },
+    ctx: ActorContext,
+  ): void {
+    inImmediateTransaction(this.db, () => {
+      this.timesheets.deleteCellOverride(params.department.trim(), params.employeeId, params.workDate);
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.TIMESHEET_CELL_RESET,
+        { type: 'timesheet_cell', id: `${params.employeeId}:${params.workDate}` },
+        { workDate: params.workDate },
+      );
+    });
+    this.scheduleDateRangeSync(params.department.trim(), params.workDate, params.workDate);
+  }
+
+  async syncDateRange(department: string, fromDate: string, toDate: string): Promise<void> {
+    const periodKeys = listTimesheetPeriodKeysForRange(fromDate, toDate);
+    for (const pk of periodKeys) {
+      await this.syncPeriodCopy(department, pk, SYSTEM_ACTOR);
+    }
+  }
+
+  scheduleDateRangeSync(department: string, fromDate: string, toDate: string): void {
+    const p = this.syncDateRange(department, fromDate, toDate)
+      .catch((err) => {
+        timesheetLogger.warn(
+          { err, department, fromDate, toDate },
+          'Failed to auto-sync timesheet period copy',
+        );
+      })
+      .finally(() => {
+        this.pendingSyncs.delete(p);
+      });
+    this.pendingSyncs.add(p);
+  }
+
+  scheduleSyncForEmployeeDateRange(employeeId: string, fromDate: string, toDate: string): void {
+    const emp = this.employees.findById(employeeId);
+    if (!emp || !emp.department) return;
+    this.scheduleDateRangeSync(emp.department, fromDate, toDate);
+  }
+
+  async ensureCurrentPeriodSynced(department = 'BD'): Promise<void> {
+    const period = this.resolvePeriod();
+    await this.syncPeriodCopy(department, period.periodKey, SYSTEM_ACTOR);
+  }
+
+  async flushPendingSyncs(): Promise<void> {
+    if (this.pendingSyncs.size === 0) return;
+    await Promise.allSettled([...this.pendingSyncs]);
+  }
+}

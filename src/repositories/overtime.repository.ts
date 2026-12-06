@@ -4,17 +4,26 @@ import type {
   CompHourTransaction,
   EmployeeCompHoursSummary,
   OvertimeRecord,
+  OvertimeStatus,
 } from '../domain/entities.js';
 
 interface OvertimeRow {
   id: string;
   employee_id: string;
   work_date: string;
+  start_time: string | null;
+  end_time: string | null;
   hours: number;
   work_description: string;
+  status: OvertimeStatus;
+  decided_by: string | null;
+  decided_at: string | null;
+  rejection_reason: string | null;
   recorded_by_employee_id: string | null;
   source: 'ZALO' | 'ADMIN';
   source_message_id: string | null;
+  zalo_group_id: string | null;
+  zalo_bot_id: string | null;
   created_at: string;
 }
 
@@ -40,11 +49,19 @@ function mapOvertime(r: OvertimeRow): OvertimeRecord {
     id: r.id,
     employeeId: r.employee_id,
     workDate: r.work_date,
+    startTime: r.start_time ?? null,
+    endTime: r.end_time ?? null,
     hours: r.hours,
     workDescription: r.work_description,
+    status: r.status ?? 'APPROVED',
+    decidedBy: r.decided_by ?? null,
+    decidedAt: r.decided_at ?? null,
+    rejectionReason: r.rejection_reason ?? null,
     recordedByEmployeeId: r.recorded_by_employee_id,
     source: r.source,
     sourceMessageId: r.source_message_id,
+    zaloGroupId: r.zalo_group_id ?? null,
+    zaloBotId: r.zalo_bot_id ?? null,
     createdAt: r.created_at,
   };
 }
@@ -110,14 +127,46 @@ export class OvertimeRepository {
     return row ? mapOvertime(row) : null;
   }
 
-  updateRecord(params: { id: string; workDate: string; hours: number; workDescription: string }): void {
+  updateRecord(params: {
+    id: string;
+    workDate: string;
+    startTime: string | null;
+    endTime: string | null;
+    hours: number;
+    workDescription: string;
+  }): void {
     this.db
       .prepare(
         `UPDATE overtime_records
-         SET work_date = @workDate, hours = @hours, work_description = @workDescription
+         SET work_date = @workDate,
+             start_time = @startTime,
+             end_time = @endTime,
+             hours = @hours,
+             work_description = @workDescription
          WHERE id = @id AND is_deleted = 0`,
       )
       .run(params);
+  }
+
+  transitionStatus(params: {
+    id: string;
+    expectedStatus: OvertimeStatus;
+    newStatus: OvertimeStatus;
+    decidedBy: string | null;
+    decidedAt: string;
+    rejectionReason: string | null;
+  }): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE overtime_records
+         SET status = @newStatus,
+             decided_by = @decidedBy,
+             decided_at = @decidedAt,
+             rejection_reason = @rejectionReason
+         WHERE id = @id AND status = @expectedStatus AND is_deleted = 0`,
+      )
+      .run(params);
+    return res.changes === 1;
   }
 
   softDeleteRecord(id: string): void {
@@ -128,11 +177,13 @@ export class OvertimeRepository {
     this.db
       .prepare(
         `INSERT INTO overtime_records (
-           id, employee_id, work_date, hours, work_description,
-           recorded_by_employee_id, source, source_message_id, created_at
+           id, employee_id, work_date, start_time, end_time, hours, work_description,
+           status, decided_by, decided_at, rejection_reason,
+           recorded_by_employee_id, source, source_message_id, zalo_group_id, zalo_bot_id, created_at
          ) VALUES (
-           @id, @employeeId, @workDate, @hours, @workDescription,
-           @recordedByEmployeeId, @source, @sourceMessageId, @createdAt
+           @id, @employeeId, @workDate, @startTime, @endTime, @hours, @workDescription,
+           @status, @decidedBy, @decidedAt, @rejectionReason,
+           @recordedByEmployeeId, @source, @sourceMessageId, @zaloGroupId, @zaloBotId, @createdAt
          )`,
       )
       .run(rec);
@@ -211,6 +262,7 @@ export class OvertimeRepository {
 
   listRecords(filter: {
     employeeId?: string;
+    status?: OvertimeStatus;
     from?: string;
     to?: string;
     limit: number;
@@ -222,6 +274,10 @@ export class OvertimeRepository {
     if (filter.employeeId) {
       where.push('employee_id = @employeeId');
       params.employeeId = filter.employeeId;
+    }
+    if (filter.status) {
+      where.push('status = @status');
+      params.status = filter.status;
     }
     if (filter.from) {
       where.push('work_date >= @from');

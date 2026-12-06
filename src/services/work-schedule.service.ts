@@ -6,14 +6,18 @@ import type { LeaveRequest, WorkScheduleTemplate } from '../domain/entities.js';
 import type { LeaveSession, LeaveType } from '../domain/leave.js';
 import {
   buildLeaveOverridesMap,
+  buildOvertimeByRowDayMap,
   buildWeeklyScheduleCopy,
   isNewEmployeePlaceholder,
   normalizeEmployeeCodeKey,
   normalizeEmployeeNameKey,
   parseWorkScheduleTemplate,
   type ApprovedLeaveWithEmployee,
+  type ApprovedOvertimeWithEmployee,
   type ParsedWorkScheduleTemplate,
 } from '../integrations/work-schedules/work-schedule.excel.js';
+import type { BackupService } from '../integrations/backup/backup.service.js';
+import type { OvertimeRepository } from '../repositories/overtime.repository.js';
 import {
   getWorkScheduleWeekRangeForDate,
   listWeekKeysInRange,
@@ -27,6 +31,7 @@ import type { Clock } from '../shared/clock.js';
 import { NotFoundError, ValidationError } from '../shared/errors.js';
 import { newId } from '../shared/ids.js';
 import { createLogger } from '../shared/logger.js';
+import { resolveExistingStoragePath } from '../shared/storage-paths.js';
 import { stripVietnameseDiacritics } from '../shared/text.js';
 import { AUDIT_ACTIONS, SYSTEM_ACTOR, type ActorContext, type AuditService } from './audit.service.js';
 
@@ -63,6 +68,14 @@ export interface WorkScheduleDayCellView {
   isOverridden: boolean;
   isWeeklySwapped?: boolean;
   swappedBgColor?: string | null;
+  overtimeHours: number;
+  overtimeEntries: Array<{
+    id: string;
+    startTime: string | null;
+    endTime: string | null;
+    hours: number;
+    workDescription: string;
+  }>;
   leaves: Array<{
     id: string;
     leaveType: LeaveType;
@@ -121,6 +134,8 @@ function extractDistinctPositions(rows: ParsedWorkScheduleTemplate['rows']): str
 
 export class WorkScheduleService {
   private readonly pendingSyncs = new Set<Promise<void>>();
+  private onLeaveChangedHook: ((req: LeaveRequest) => void) | null = null;
+  private onTemplateUploadedHook: ((department: string) => void) | null = null;
 
   constructor(
     private readonly db: Db,
@@ -133,7 +148,17 @@ export class WorkScheduleService {
       storageDir: string;
       businessTimezone: string;
     },
+    private readonly overtimeRepo?: OvertimeRepository,
+    private readonly backupService?: BackupService,
   ) {}
+
+  setOnLeaveChangedHook(hook: (req: LeaveRequest) => void): void {
+    this.onLeaveChangedHook = hook;
+  }
+
+  setOnTemplateUploadedHook(hook: (department: string) => void): void {
+    this.onTemplateUploadedHook = hook;
+  }
 
   resolveWeekRange(params?: { weekKey?: string; date?: string }): WorkScheduleWeekRange {
     if (params?.weekKey) {
@@ -273,7 +298,59 @@ export class WorkScheduleService {
       throw err;
     }
 
+    this.backupService?.scheduleMirrorExportedFile('TEMPLATE', filePath, {
+      subFolders: ['schedules', safeDept],
+    });
+
+    try {
+      this.onTemplateUploadedHook?.(department);
+    } catch (err) {
+      workScheduleLogger.warn({ err, department }, 'onTemplateUploadedHook failed');
+    }
+
     return this.summarizeTemplate(template);
+  }
+
+  private getOvertimeForDepartmentWeek(
+    department: string,
+    weekRange: WorkScheduleWeekRange,
+  ): ApprovedOvertimeWithEmployee[] {
+    if (!this.overtimeRepo) return [];
+    const records = this.overtimeRepo.listRecords({
+      status: 'APPROVED',
+      from: weekRange.weekStart,
+      to: weekRange.weekEnd,
+      limit: 5000,
+      offset: 0,
+    }).items;
+    if (records.length === 0) return [];
+
+    const deptKey = department.trim().toLowerCase();
+    const empCache = new Map<string, { employeeCode: string; fullName: string; department: string | null } | null>();
+    const results: ApprovedOvertimeWithEmployee[] = [];
+    for (const rec of records) {
+      let info = empCache.get(rec.employeeId);
+      if (info === undefined) {
+        const emp = this.employees.findById(rec.employeeId);
+        info = emp
+          ? { employeeCode: emp.employeeCode, fullName: emp.fullName, department: emp.department }
+          : null;
+        empCache.set(rec.employeeId, info);
+      }
+      if (!info) continue;
+      if (info.department && info.department.trim().toLowerCase() !== deptKey) continue;
+      results.push({
+        id: rec.id,
+        employeeCode: info.employeeCode,
+        fullName: info.fullName,
+        workDate: rec.workDate,
+        startTime: rec.startTime,
+        endTime: rec.endTime,
+        hours: rec.hours,
+        workDescription: rec.workDescription,
+      });
+    }
+    return results;
   }
 
   private getApprovedLeavesForDepartmentWeek(
@@ -335,11 +412,13 @@ export class WorkScheduleService {
 
     const parsed = JSON.parse(tpl.parsedGridJson) as ParsedWorkScheduleTemplate;
     const approvedLeaves = this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
+    const overtimeRecords = this.getOvertimeForDepartmentWeek(tpl.department, weekRange);
     const { overridesByRowDay, totalsByRow, weeklySwapsByRowDay } = buildLeaveOverridesMap(
       parsed,
       weekRange,
       approvedLeaves,
     );
+    const overtimeByRowDay = buildOvertimeByRowDayMap(parsed, weekRange, overtimeRecords);
 
     const rows: WorkScheduleRowView[] = parsed.rows.map((r) => {
       const totals = totalsByRow.get(r.rowNumber) ?? { totalNb: 0, totalNp: 0 };
@@ -353,6 +432,7 @@ export class WorkScheduleService {
         const cellKey = `${r.rowNumber}:${dayIdx}`;
         const override = overridesByRowDay.get(cellKey);
         const weeklySwap = weeklySwapsByRowDay.get(cellKey);
+        const ot = overtimeByRowDay.get(cellKey);
         return {
           date,
           defaultValue: base.value,
@@ -371,6 +451,8 @@ export class WorkScheduleService {
                 swappedBgColor: weeklySwap.shift.bgColor,
               }
             : {}),
+          overtimeHours: ot?.totalHours ?? 0,
+          overtimeEntries: ot?.entries ?? [],
           leaves: override ? override.leaves : [],
         };
       });
@@ -431,7 +513,8 @@ export class WorkScheduleService {
         'WORK_SCHEDULE_TEMPLATE_NOT_FOUND',
       );
     }
-    if (!fs.existsSync(tpl.filePath)) {
+    const templateFilePath = this.resolveTemplateFilePath(tpl);
+    if (!templateFilePath) {
       throw new NotFoundError(
         'Không tìm thấy file Excel mẫu gốc trên máy chủ.',
         'WORK_SCHEDULE_TEMPLATE_FILE_MISSING',
@@ -441,16 +524,19 @@ export class WorkScheduleService {
     const weekRange = this.resolveWeekRange({ weekKey });
     const parsed = JSON.parse(tpl.parsedGridJson) as ParsedWorkScheduleTemplate;
     const approvedLeaves = this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
+    const overtimeRecords = this.getOvertimeForDepartmentWeek(tpl.department, weekRange);
 
     const buffer = await buildWeeklyScheduleCopy({
-      templateFilePath: tpl.filePath,
+      templateFilePath,
       parsedTemplate: parsed,
       weekRange,
       approvedLeaves,
+      overtimeRecords,
     });
 
     const safeDept = sanitizePathSegment(tpl.department);
-    const copiesDir = path.resolve(this.options.storageDir, 'copies');
+    const yearFolder = weekRange.weekKey.slice(0, 4);
+    const copiesDir = path.resolve(this.options.storageDir, 'copies', yearFolder);
     fs.mkdirSync(copiesDir, { recursive: true });
     const fileName = `Lich_Lam_Viec_${safeDept}_${weekRange.weekKey}.xlsx`;
     const copyFilePath = path.join(copiesDir, `${safeDept}_${weekRange.weekKey}.xlsx`);
@@ -481,11 +567,29 @@ export class WorkScheduleService {
           department: tpl.department,
           weekKey: weekRange.weekKey,
           approvedLeaveCount: approvedLeaves.length,
+          overtimeCount: overtimeRecords.length,
         },
       );
     });
 
+    this.backupService?.scheduleMirrorExportedFile('WORK_SCHEDULE', copyFilePath, {
+      subFolders: [yearFolder],
+    });
+
     return { filePath: copyFilePath, fileName, lastSyncedAt: now };
+  }
+
+  /**
+   * Resolve the template file on disk. The stored absolute path may come from a
+   * different runtime (e.g. uploaded under WSL as `/mnt/d/...` but the server now
+   * runs on Windows, or vice versa), so fall back to the storage directory layout.
+   */
+  private resolveTemplateFilePath(tpl: WorkScheduleTemplate): string | null {
+    const templatesRoot = path.resolve(this.options.storageDir, 'templates');
+    return resolveExistingStoragePath(tpl.filePath, [
+      path.join(templatesRoot, sanitizePathSegment(tpl.department)),
+      path.join(templatesRoot, tpl.department),
+    ]);
   }
 
   async exportWeekExcel(params: {
@@ -521,11 +625,126 @@ export class WorkScheduleService {
         this.pendingSyncs.delete(p);
       });
     this.pendingSyncs.add(p);
+
+    try {
+      this.onLeaveChangedHook?.(leaveRequest);
+    } catch (err) {
+      workScheduleLogger.warn({ err, leaveRequestId: leaveRequest.id }, 'onLeaveChangedHook failed');
+    }
+  }
+
+  scheduleSyncForEmployeeDate(employeeId: string, workDate: string): void {
+    const emp = this.employees.findById(employeeId);
+    if (!emp?.department) return;
+    const tpl = this.workSchedules.findActiveTemplateByDepartment(emp.department);
+    if (!tpl) return;
+    const weekRange = getWorkScheduleWeekRangeForDate(workDate);
+    const p = this.syncWeekCopy(tpl.department, weekRange.weekKey, SYSTEM_ACTOR)
+      .then(() => undefined)
+      .catch((err) => {
+        workScheduleLogger.warn(
+          { err, employeeId, workDate, weekKey: weekRange.weekKey },
+          'Failed to auto-sync work schedule for overtime change',
+        );
+      })
+      .finally(() => {
+        this.pendingSyncs.delete(p);
+      });
+    this.pendingSyncs.add(p);
+  }
+
+  async ensureCurrentWeekSynced(department?: string): Promise<void> {
+    const templates = this.workSchedules.listActiveTemplates(department);
+    const todayIso = todayIn(this.options.businessTimezone, this.clock.now());
+    const currentWeek = getWorkScheduleWeekRangeForDate(todayIso);
+    for (const tpl of templates) {
+      try {
+        await this.syncWeekCopy(tpl.department, currentWeek.weekKey, SYSTEM_ACTOR);
+      } catch (err) {
+        workScheduleLogger.warn(
+          { err, department: tpl.department, weekKey: currentWeek.weekKey },
+          'Failed to ensure current week schedule copy',
+        );
+      }
+    }
   }
 
   async flushPendingSyncs(): Promise<void> {
     while (this.pendingSyncs.size > 0) {
       await Promise.allSettled([...this.pendingSyncs]);
     }
+  }
+
+  /**
+   * Return active employees whose fixed schedule cell for `dateIso` is `NT` (nghỉ tuần)
+   * and has not been overridden by a leave request or swapped to another day in the week.
+   */
+  getWeeklyOffEmployeesForDate(dateIso: string): Array<{
+    employeeId: string;
+    employeeCode: string;
+    fullName: string;
+    teamName: string | null;
+  }> {
+    const templates = this.workSchedules.listActiveTemplates();
+    if (templates.length === 0) return [];
+
+    const weekRange = this.resolveWeekRange({ date: dateIso });
+    const dayIdx = weekRange.dates.indexOf(dateIso);
+    if (dayIdx === -1) return [];
+
+    const allEmployees = this.employees.search({ isActive: true, limit: 5000, offset: 0 }).items;
+    const empByCode = new Map(
+      allEmployees.map((e) => [normalizeEmployeeCodeKey(e.employeeCode), e]),
+    );
+    const empByName = new Map(
+      allEmployees.map((e) => [normalizeEmployeeNameKey(e.fullName), e]),
+    );
+
+    const result: Array<{
+      employeeId: string;
+      employeeCode: string;
+      fullName: string;
+      teamName: string | null;
+    }> = [];
+    const seenEmpIds = new Set<string>();
+
+    for (const tpl of templates) {
+      const parsed = JSON.parse(tpl.parsedGridJson) as ParsedWorkScheduleTemplate;
+      const approvedLeaves = this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
+      const { overridesByRowDay, weeklySwapsByRowDay } = buildLeaveOverridesMap(
+        parsed,
+        weekRange,
+        approvedLeaves,
+      );
+
+      for (const r of parsed.rows) {
+        const base = r.defaultShifts[dayIdx];
+        const normShift = base
+          ? stripVietnameseDiacritics(base.value).replace(/\s+/g, ' ').trim().toUpperCase()
+          : '';
+        if (normShift !== 'NT' && normShift !== 'OFF' && normShift !== 'NGHI TUAN') continue;
+
+        const cellKey = `${r.rowNumber}:${dayIdx}`;
+        if (overridesByRowDay.has(cellKey) || weeklySwapsByRowDay.has(cellKey)) {
+          continue;
+        }
+
+        const emp =
+          (!isNewEmployeePlaceholder(r.employeeCode)
+            ? empByCode.get(normalizeEmployeeCodeKey(r.employeeCode))
+            : undefined) ?? empByName.get(normalizeEmployeeNameKey(r.fullName));
+        if (!emp || seenEmpIds.has(emp.id)) continue;
+
+        seenEmpIds.add(emp.id);
+        result.push({
+          employeeId: emp.id,
+          employeeCode: emp.employeeCode,
+          fullName: emp.fullName,
+          teamName: emp.teamName,
+        });
+      }
+    }
+
+    return result;
   }
 }

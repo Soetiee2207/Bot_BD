@@ -8,6 +8,8 @@ export interface OvertimeRecordItem {
     teamName: string | null;
   } | null;
   workDate: string;
+  startTime: string | null;
+  endTime: string | null;
   hours: number;
   workDescription: string;
   source: 'ZALO' | 'ADMIN';

@@ -41,6 +41,14 @@ export interface WorkScheduleDayCell {
   isOverridden: boolean;
   isWeeklySwapped?: boolean;
   swappedBgColor?: string | null;
+  overtimeHours?: number;
+  overtimeEntries?: Array<{
+    id: string;
+    startTime?: string | null;
+    endTime?: string | null;
+    hours: number;
+    workDescription: string;
+  }>;
   leaves: WorkScheduleDayCellLeave[];
 }
 

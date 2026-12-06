@@ -18,5 +18,10 @@ export function registerReportsRoutes(app: FastifyInstance, container: AppContai
     scope.get('/api/reports/weekly', controller.listWeeklyReports);
     scope.get('/api/reports/weekly/:id', controller.getWeeklyReportDetail);
     scope.get('/api/reports/weekly/:id/download', controller.downloadWeeklyReport);
+
+    scope.get('/api/reports/backups/status', controller.backupStatus);
+    scope.post('/api/reports/backups/run', controller.runBackupNow);
+    scope.post('/api/reports/backups/cleanup', controller.runRetentionNow);
+    scope.get('/api/reports/backups/:fileName/download', controller.downloadBackup);
   });
 }

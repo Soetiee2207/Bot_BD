@@ -144,6 +144,29 @@ function normalizePlanName(s: string | null | undefined): string {
     .toLowerCase();
 }
 
+function formatShortPlanName(rawName: string | null | undefined): string {
+  const trimmed = (rawName ?? '').trim();
+  if (!trimmed) return '';
+  if (/^(a|c|anh|chị|chi)\.?\s+/i.test(trimmed) || /^đầu\s+việc\b/i.test(trimmed)) {
+    return trimmed;
+  }
+  const withoutCode = trimmed.replace(/^[A-Za-z0-9_]+\s*-\s*/, '').trim();
+  if (!withoutCode) return trimmed;
+  if (/^(a|c|anh|chị|chi)\.?\s+/i.test(withoutCode)) {
+    return withoutCode;
+  }
+  const parts = withoutCode.split(/\s+/).filter(Boolean);
+  if (parts.length <= 1) return withoutCode;
+  const last = parts[parts.length - 1]!;
+  const givenName =
+    parts.length >= 2 && /^[A-Za-z0-9]$/.test(last)
+      ? `${parts[parts.length - 2]} ${last}`
+      : last;
+  const norm = normalizePlanName(withoutCode);
+  const prefix = norm.includes(' thi ') ? 'C.' : 'A.';
+  return `${prefix} ${givenName}`;
+}
+
 function formatLeaveBadgeText(lv: DailyWorkApprovedLeave): string {
   const base =
     lv.leaveType === 'COMPENSATORY' && lv.compHours
@@ -154,24 +177,24 @@ function formatLeaveBadgeText(lv: DailyWorkApprovedLeave): string {
   return base;
 }
 
-function findLeaveForRow(
+function findLeavesForRow(
   rowDef: DailyPlanTemplateRowDef | null,
   savedItem: DailyWorkPlanItem | null,
   approvedLeaves: DailyWorkApprovedLeave[],
-): DailyWorkApprovedLeave | undefined {
+): DailyWorkApprovedLeave[] {
   const empId = savedItem?.employeeId ?? rowDef?.employeeId;
   if (empId) {
-    const byId = approvedLeaves.find((l) => l.employeeId === empId);
-    if (byId) return byId;
+    const byId = approvedLeaves.filter((l) => l.employeeId === empId);
+    if (byId.length > 0) return byId;
   }
   const code = rowDef?.employeeCode;
   if (code) {
-    const byCode = approvedLeaves.find((l) => l.employeeCode === code);
-    if (byCode) return byCode;
+    const byCode = approvedLeaves.filter((l) => l.employeeCode === code);
+    if (byCode.length > 0) return byCode;
   }
   const targetNorm = normalizePlanName(savedItem?.employeeDisplayName ?? rowDef?.employeeDisplayName);
-  if (!targetNorm) return undefined;
-  return approvedLeaves.find((l) => {
+  if (!targetNorm) return [];
+  return approvedLeaves.filter((l) => {
     const fullNorm = normalizePlanName(l.fullName);
     return targetNorm === fullNorm || targetNorm.endsWith(fullNorm) || fullNorm.includes(targetNorm);
   });
@@ -388,21 +411,25 @@ export function DailyPlanSpreadsheet({
   const preMatchedLeaveEmpIds = new Set<string>();
   for (const entry of blockRowsMap) {
     for (const r of entry.rows) {
-      const lv = findLeaveForRow(r.rowDef, r.savedItem, approvedLeaves);
-      if (lv) preMatchedLeaveEmpIds.add(lv.employeeId);
+      const lvs = findLeavesForRow(r.rowDef, r.savedItem, approvedLeaves);
+      for (const lv of lvs) preMatchedLeaveEmpIds.add(lv.employeeId);
     }
   }
   for (const lv of approvedLeaves) {
     if (preMatchedLeaveEmpIds.has(lv.employeeId)) continue;
     const tNorm = normalizePlanName(lv.teamName);
     if (!tNorm) continue;
+    const hasBvtv = tNorm.includes('bvtv') || tNorm.includes('bao ve thuc vat');
+    const hasTuoi = tNorm.includes('phun') || tNorm.includes('tuoi');
     const lvTeamKey: WorkReportTeamKey = tNorm.includes('canh quan')
       ? 'TO_CANH_QUAN'
-      : tNorm.includes('bvtv') && !tNorm.includes('phun') && !tNorm.includes('tuoi')
+      : hasBvtv && (!hasTuoi || tNorm.includes('bao ve thuc vat') || tNorm.includes('nhom'))
         ? 'TO_BVTV'
-        : tNorm.includes('phun') || tNorm.includes('tuoi') || tNorm.includes('bvtv')
+        : hasTuoi
           ? 'TO_PHUN_TUOI'
-          : 'TO_MAY';
+          : hasBvtv
+            ? 'TO_BVTV'
+            : 'TO_MAY';
     const targetBlockEntry =
       blockRowsMap.find(
         (b) => b.block.teamKey === lvTeamKey && b.block.teamDisplayName !== 'BẢO VỆ THỰC VẬT',
@@ -414,12 +441,16 @@ export function DailyPlanSpreadsheet({
         rowDef: {
           employeeId: lv.employeeId,
           employeeCode: lv.employeeCode,
-          employeeDisplayName: lv.fullName,
+          employeeDisplayName: formatShortPlanName(lv.fullName),
         },
         savedItem: null,
       });
     }
   }
+
+  const uniqueHeaderLeaves = Array.from(
+    new Map(approvedLeaves.map((l) => [l.employeeId, l])).values(),
+  );
 
   let excelRow = 1;
   const colHeaders = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
@@ -491,11 +522,11 @@ export function DailyPlanSpreadsheet({
                 <span className="text-slate-500">|</span>{' '}
                 <span className="ml-1">
                   Nghỉ đã duyệt ({formatDdMmYyyy(planDate)}):{' '}
-                  {approvedLeaves.length === 0 ? (
+                  {uniqueHeaderLeaves.length === 0 ? (
                     <span className="font-medium text-emerald-700">Đủ quân số</span>
                   ) : (
                     <span className="font-semibold text-amber-800">
-                      {approvedLeaves.map((l) => `${l.employeeCode} (${l.fullName})`).join(', ')}
+                      {uniqueHeaderLeaves.map((l) => `${l.employeeCode} (${l.fullName})`).join(', ')}
                     </span>
                   )}
                 </span>
@@ -559,14 +590,30 @@ export function DailyPlanSpreadsheet({
                     </tr>
                   ) : (
                     rows.map(({ key, rowDef, savedItem }, rowIdx) => {
-                      const lv = findLeaveForRow(rowDef, savedItem, approvedLeaves);
-                      if (lv) renderedLeaveEmpIds.add(lv.employeeId);
-                      const leaveText = lv ? formatLeaveBadgeText(lv) : null;
-                      const isFullLeave = lv?.session === 'FULL_DAY';
-                      const isMorningLeave = lv?.session === 'MORNING';
-                      const isAfternoonLeave = lv?.session === 'AFTERNOON';
-                      const displayName =
-                        savedItem?.employeeDisplayName ?? rowDef?.employeeDisplayName ?? '';
+                      const rowLeaves = findLeavesForRow(rowDef, savedItem, approvedLeaves);
+                      for (const lv of rowLeaves) renderedLeaveEmpIds.add(lv.employeeId);
+                      const fullLeaves = rowLeaves.filter((l) => l.session === 'FULL_DAY');
+                      const morningLeaves = rowLeaves.filter((l) => l.session === 'MORNING');
+                      const afternoonLeaves = rowLeaves.filter((l) => l.session === 'AFTERNOON');
+                      const leaveText =
+                        rowLeaves.length > 0
+                          ? [...new Set(rowLeaves.map((l) => formatLeaveBadgeText(l)))].join(' / ')
+                          : null;
+                      const morningLeaveText =
+                        fullLeaves.length > 0
+                          ? [...new Set(fullLeaves.map((l) => formatLeaveBadgeText(l)))].join(' / ')
+                          : morningLeaves.length > 0
+                            ? [...new Set(morningLeaves.map((l) => formatLeaveBadgeText(l)))].join(' / ')
+                            : null;
+                      const afternoonLeaveText =
+                        fullLeaves.length > 0
+                          ? [...new Set(fullLeaves.map((l) => formatLeaveBadgeText(l)))].join(' / ')
+                          : afternoonLeaves.length > 0
+                            ? [...new Set(afternoonLeaves.map((l) => formatLeaveBadgeText(l)))].join(' / ')
+                            : null;
+                      const displayName = rowDef?.employeeDisplayName
+                        ? rowDef.employeeDisplayName
+                        : formatShortPlanName(savedItem?.employeeDisplayName ?? '');
 
                       return (
                         <tr
@@ -602,9 +649,9 @@ export function DailyPlanSpreadsheet({
                           )}
 
                           <td className="border-r border-slate-300 p-0 font-medium">
-                            {savedItem ? (
+                            {savedItem && !rowDef ? (
                               <ExcelCell
-                                value={savedItem.employeeDisplayName}
+                                value={displayName}
                                 onSave={(val) =>
                                   val
                                     ? onQuickUpdatePlan(savedItem, { employeeDisplayName: val })
@@ -624,8 +671,8 @@ export function DailyPlanSpreadsheet({
                           </td>
 
                           <td className="border-r border-slate-300 p-0">
-                            {isFullLeave || isMorningLeave ? (
-                              <div className="px-1.5 py-1 font-semibold text-amber-800">{leaveText}</div>
+                            {morningLeaveText ? (
+                              <div className="px-1.5 py-1 font-semibold text-amber-800">{morningLeaveText}</div>
                             ) : (
                               <ExcelCell
                                 value={savedItem?.task1 ?? ''}
@@ -643,8 +690,8 @@ export function DailyPlanSpreadsheet({
                           </td>
 
                           <td className="border-r border-slate-300 p-0">
-                            {isFullLeave || isMorningLeave ? (
-                              <div className="px-1.5 py-1 font-semibold text-amber-800">{leaveText}</div>
+                            {morningLeaveText ? (
+                              <div className="px-1.5 py-1 font-semibold text-amber-800">{morningLeaveText}</div>
                             ) : (
                               <ExcelCell
                                 value={savedItem?.task2 ?? ''}
@@ -662,8 +709,8 @@ export function DailyPlanSpreadsheet({
                           </td>
 
                           <td className="border-r border-slate-300 p-0">
-                            {isFullLeave || isAfternoonLeave ? (
-                              <div className="px-1.5 py-1 font-semibold text-amber-800">{leaveText}</div>
+                            {afternoonLeaveText ? (
+                              <div className="px-1.5 py-1 font-semibold text-amber-800">{afternoonLeaveText}</div>
                             ) : (
                               <ExcelCell
                                 value={savedItem?.task3 ?? ''}
@@ -730,46 +777,66 @@ export function DailyPlanSpreadsheet({
               );
             })}
 
-            {approvedLeaves
-              .filter((lv) => !renderedLeaveEmpIds.has(lv.employeeId))
-              .map((lv) => {
-                const label = formatLeaveBadgeText(lv);
-                return (
-                  <tr
-                    key={`leave-${lv.employeeId}`}
-                    className="border-b border-slate-300 bg-amber-50/80 text-amber-900"
-                  >
-                    <td className="border-r border-slate-300 bg-slate-100 py-1 text-center text-[10px] text-slate-500">
-                      {excelRow++}
-                    </td>
-                    <td className="border-r border-slate-300 px-2 py-1.5 text-[11px] font-semibold">
-                      {lv.teamName || 'Phòng Bảo Dưỡng'}
-                    </td>
-                    <td className="border-r border-slate-300 px-2 py-1.5 text-[11px] text-amber-800/80">
-                      Tự động đồng bộ
-                    </td>
-                    <td className="border-r border-slate-300 px-2 py-1.5 font-medium">
-                      {lv.employeeCode} - {lv.fullName}
-                    </td>
-                    <td className="border-r border-slate-300 px-2 py-1.5 font-semibold">
-                      {lv.session !== 'AFTERNOON' ? label : '—'}
-                    </td>
-                    <td className="border-r border-slate-300 px-1 py-1.5 text-center">—</td>
-                    <td className="border-r border-slate-300 px-2 py-1.5 font-semibold">
-                      {lv.session !== 'AFTERNOON' ? label : '—'}
-                    </td>
-                    <td className="border-r border-slate-300 px-1 py-1.5 text-center">—</td>
-                    <td className="border-r border-slate-300 px-2 py-1.5 font-semibold">
-                      {lv.session !== 'MORNING' ? label : '—'}
-                    </td>
-                    <td className="border-r border-slate-300 px-1 py-1.5 text-center">—</td>
-                    <td className="border-r border-slate-300 px-2 py-1.5">{label}</td>
-                    <td className="px-1 py-1.5 text-center">
-                      <Lock className="mx-auto h-3 w-3 text-amber-700/60" />
-                    </td>
-                  </tr>
-                );
-              })}
+            {Array.from(
+              approvedLeaves
+                .filter((lv) => !renderedLeaveEmpIds.has(lv.employeeId))
+                .reduce((acc, lv) => {
+                  const list = acc.get(lv.employeeId) ?? [];
+                  list.push(lv);
+                  acc.set(lv.employeeId, list);
+                  return acc;
+                }, new Map<string, DailyWorkApprovedLeave[]>())
+                .entries(),
+            ).map(([empId, empLeaves]) => {
+              const primary = empLeaves[0]!;
+              const fullLabels = empLeaves
+                .filter((l) => l.session === 'FULL_DAY')
+                .map((l) => formatLeaveBadgeText(l));
+              const morningText =
+                fullLabels.length > 0
+                  ? [...new Set(fullLabels)].join(' / ')
+                  : [...new Set(empLeaves.filter((l) => l.session === 'MORNING').map((l) => formatLeaveBadgeText(l)))].join(' / ') || '—';
+              const afternoonText =
+                fullLabels.length > 0
+                  ? [...new Set(fullLabels)].join(' / ')
+                  : [...new Set(empLeaves.filter((l) => l.session === 'AFTERNOON').map((l) => formatLeaveBadgeText(l)))].join(' / ') || '—';
+              const combinedLabel = [...new Set(empLeaves.map((l) => formatLeaveBadgeText(l)))].join(' / ');
+              return (
+                <tr
+                  key={`leave-${empId}`}
+                  className="border-b border-slate-300 bg-amber-50/80 text-amber-900"
+                >
+                  <td className="border-r border-slate-300 bg-slate-100 py-1 text-center text-[10px] text-slate-500">
+                    {excelRow++}
+                  </td>
+                  <td className="border-r border-slate-300 px-2 py-1.5 text-[11px] font-semibold">
+                    {primary.teamName || 'Phòng Bảo Dưỡng'}
+                  </td>
+                  <td className="border-r border-slate-300 px-2 py-1.5 text-[11px] text-amber-800/80">
+                    Tự động đồng bộ
+                  </td>
+                  <td className="border-r border-slate-300 px-2 py-1.5 font-medium">
+                    {formatShortPlanName(primary.fullName)}
+                  </td>
+                  <td className="border-r border-slate-300 px-2 py-1.5 font-semibold">
+                    {morningText}
+                  </td>
+                  <td className="border-r border-slate-300 px-1 py-1.5 text-center">—</td>
+                  <td className="border-r border-slate-300 px-2 py-1.5 font-semibold">
+                    {morningText}
+                  </td>
+                  <td className="border-r border-slate-300 px-1 py-1.5 text-center">—</td>
+                  <td className="border-r border-slate-300 px-2 py-1.5 font-semibold">
+                    {afternoonText}
+                  </td>
+                  <td className="border-r border-slate-300 px-1 py-1.5 text-center">—</td>
+                  <td className="border-r border-slate-300 px-2 py-1.5">{combinedLabel}</td>
+                  <td className="px-1 py-1.5 text-center">
+                    <Lock className="mx-auto h-3 w-3 text-amber-700/60" />
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

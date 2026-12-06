@@ -41,4 +41,31 @@ export class ReportsController {
       .header('Content-Length', String(buffer.length))
       .send(buffer);
   };
+
+  backupStatus = async (_request: FastifyRequest, reply: FastifyReply) => {
+    const status = this.container.integrations.backup.getStatus();
+    return reply.code(200).send({ data: status });
+  };
+
+  runBackupNow = async (request: FastifyRequest, reply: FastifyReply) => {
+    const info = await this.container.integrations.backup.runBackupNow(request.actor!);
+    return reply.code(200).send({ data: info });
+  };
+
+  runRetentionNow = async (_request: FastifyRequest, reply: FastifyReply) => {
+    const res = await this.container.integrations.backup.runRetentionCleanup();
+    return reply.code(200).send({ data: res });
+  };
+
+  downloadBackup = async (request: FastifyRequest, reply: FastifyReply) => {
+    const params = request.params as { fileName?: string };
+    const file = this.container.integrations.backup.getDownloadableBackup(params.fileName ?? '');
+    const buffer = fs.readFileSync(file.filePath);
+    return reply
+      .code(200)
+      .header('Content-Type', 'application/x-sqlite3')
+      .header('Content-Disposition', `attachment; filename="${file.fileName}"`)
+      .header('Content-Length', String(buffer.length))
+      .send(buffer);
+  };
 }

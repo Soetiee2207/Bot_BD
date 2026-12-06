@@ -16,8 +16,10 @@ import {
   type WorkReportTemplateKind,
 } from '../domain/entities.js';
 import { LEAVE_TYPE_LABELS, formatCompHoursNumber } from '../domain/leave.js';
+import type { BackupService } from '../integrations/backup/backup.service.js';
 import { isValidXlsxBuffer } from '../integrations/work-schedules/work-schedule.excel.js';
 import { buildDailyReportExcelCopy, type TeamHeadcountSummary } from '../integrations/work-reports/daily-report.excel.js';
+import { resolveExistingStoragePath } from '../shared/storage-paths.js';
 import { normalizeSearchKey } from '../shared/text.js';
 import {
   buildDailyPlanExcelCopy,
@@ -32,6 +34,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../shared/errors.
 import { newId } from '../shared/ids.js';
 import { isoDateSchema, parseOrThrow } from '../validators/common.js';
 import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.service.js';
+import type { WorkScheduleService } from './work-schedule.service.js';
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 
@@ -101,6 +104,28 @@ function shortGivenName(fullName: string): string {
   return last;
 }
 
+function disambiguatedShortName(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length <= 1) return fullName.trim();
+  if (parts.length >= 3 && /^[A-Za-z0-9]$/.test(parts[parts.length - 1]!)) {
+    return parts.slice(-3).join(' ');
+  }
+  return parts.slice(-2).join(' ');
+}
+
+function resolveEmployeeReportTeamKey(
+  emp: Pick<Employee, 'id' | 'teamName' | 'position'>,
+  planTeamByEmpId?: Map<string, WorkReportTeamKey>,
+): WorkReportTeamKey | null {
+  const fromPlan = planTeamByEmpId?.get(emp.id);
+  if (fromPlan) return fromPlan;
+  const posNorm = normalizeSearchKey(emp.position ?? '');
+  if (posNorm === 'bvtv' || (posNorm.includes('bvtv') && !posNorm.includes('phun') && !posNorm.includes('tuoi'))) {
+    return 'TO_BVTV';
+  }
+  return inferTeamKeyFromText(emp.teamName) ?? inferTeamKeyFromText(emp.position);
+}
+
 export function inferTeamKeyFromText(rawTeamName: string | null | undefined): WorkReportTeamKey | null {
   if (!rawTeamName) return null;
   const norm = normalizeSearchKey(rawTeamName);
@@ -120,6 +145,8 @@ export function inferTeamKeyFromText(rawTeamName: string | null | undefined): Wo
 }
 
 export class WorkReportService {
+  private readonly pendingSyncs = new Set<Promise<void>>();
+
   constructor(
     private readonly db: Db,
     private readonly repo: WorkReportRepository,
@@ -131,6 +158,8 @@ export class WorkReportService {
       storageDir: string;
       businessTimezone: string;
     },
+    private readonly workSchedules?: WorkScheduleService,
+    private readonly backupService?: BackupService,
   ) {}
 
   private ensureReportRow(reportDate: string): DailyWorkReport {
@@ -164,7 +193,7 @@ export class WorkReportService {
       this.employees.search({ limit: 5000, offset: 0 }).items.map((e) => [e.id, e]),
     );
 
-    return allApproved.map((request) => {
+    const results: ApprovedLeaveForPlan[] = allApproved.map((request) => {
       const emp = empMap.get(request.employeeId);
       return {
         request,
@@ -173,41 +202,139 @@ export class WorkReportService {
         teamName: emp?.teamName ?? null,
       };
     });
+
+    if (this.workSchedules) {
+      const seenEmpIds = new Set(results.map((r) => r.request.employeeId));
+      const weeklyOffs = this.workSchedules.getWeeklyOffEmployeesForDate(dateIso);
+      const nowIso = this.clock.now().toISOString();
+      for (const wo of weeklyOffs) {
+        if (seenEmpIds.has(wo.employeeId)) continue;
+        seenEmpIds.add(wo.employeeId);
+        results.push({
+          employeeCode: wo.employeeCode,
+          fullName: wo.fullName,
+          teamName: wo.teamName,
+          request: {
+            id: `schedule-nt-${dateIso}-${wo.employeeId}`,
+            employeeId: wo.employeeId,
+            zaloGroupId: null,
+            zaloBotId: null,
+            source: 'ADMIN',
+            sourceMessageId: null,
+            rawMessage: null,
+            leaveType: 'WEEKLY',
+            session: 'FULL_DAY',
+            startDate: dateIso,
+            endDate: dateIso,
+            dayCount: 1,
+            durationUnits: 2,
+            compHours: null,
+            weekKey: null,
+            reason: 'Nghỉ tuần theo lịch',
+            status: 'APPROVED',
+            decidedBy: null,
+            decidedAt: null,
+            rejectionReason: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+        });
+      }
+    }
+
+    return results;
   }
 
-  computeTeamHeadcounts(dateIso: string): TeamHeadcountSummary[] {
+  private async getPlanTeamMap(employees?: Employee[]): Promise<Map<string, WorkReportTeamKey>> {
+    const activePlanTpl = this.repo.findActiveTemplate('DAILY_PLAN');
+    const tplPath = this.resolveTemplateFilePath(activePlanTpl?.filePath);
+    if (!tplPath) return new Map();
+    const allEmps = employees ?? this.employees.search({ limit: 5000, offset: 0 }).items;
+    const layout = await extractDailyPlanLayout(tplPath, allEmps);
+    return this.buildPlanTeamMapFromLayout(layout);
+  }
+
+  private buildPlanTeamMapFromLayout(layout: Awaited<ReturnType<typeof extractDailyPlanLayout>>): Map<string, WorkReportTeamKey> {
+    const map = new Map<string, WorkReportTeamKey>();
+    for (const block of layout.blocks) {
+      for (const row of block.rows) {
+        if (row.employeeId && !map.has(row.employeeId)) {
+          map.set(row.employeeId, block.teamKey);
+        }
+      }
+    }
+    return map;
+  }
+
+  computeTeamHeadcounts(
+    dateIso: string,
+    planTeamByEmpId?: Map<string, WorkReportTeamKey>,
+  ): TeamHeadcountSummary[] {
     const activeEmployees = this.employees.search({ isActive: true, limit: 5000, offset: 0 }).items;
     const approvedLeaves = this.getApprovedLeavesForDate(dateIso);
-    const leavesByEmp = new Map(approvedLeaves.map((l) => [l.request.employeeId, l]));
+    const leavesByEmp = new Map<string, ApprovedLeaveForPlan[]>();
+    for (const l of approvedLeaves) {
+      const list = leavesByEmp.get(l.request.employeeId) ?? [];
+      list.push(l);
+      leavesByEmp.set(l.request.employeeId, list);
+    }
 
     return WORK_REPORT_TEAM_KEYS.map((teamKey) => {
-      const members = activeEmployees.filter((e) => {
-        const inferred = inferTeamKeyFromText(e.teamName) ?? inferTeamKeyFromText(e.position);
-        return inferred === teamKey;
-      });
+      const members = activeEmployees.filter(
+        (e) => resolveEmployeeReportTeamKey(e, planTeamByEmpId) === teamKey,
+      );
       let morningAbsent = 0;
       let afternoonAbsent = 0;
-      const leaveNames: string[] = [];
 
+      const absentMembers: Array<{ member: Employee; leaves: ApprovedLeaveForPlan[] }> = [];
       for (const m of members) {
-        const leave = leavesByEmp.get(m.id);
-        if (!leave) continue;
-        const shortName = shortGivenName(m.fullName);
-        const typeLabel =
-          leave.request.leaveType === 'COMPENSATORY' && leave.request.compHours
-            ? `Nghỉ bù (NB-${formatCompHoursNumber(leave.request.compHours)})`
-            : LEAVE_TYPE_LABELS[leave.request.leaveType] ?? leave.request.leaveType;
-        if (leave.request.session === 'FULL_DAY') {
-          morningAbsent += 1;
-          afternoonAbsent += 1;
-          leaveNames.push(`${shortName} (${typeLabel})`);
-        } else if (leave.request.session === 'MORNING') {
-          morningAbsent += 1;
-          leaveNames.push(`${shortName} (Sáng - ${typeLabel})`);
-        } else {
-          afternoonAbsent += 1;
-          leaveNames.push(`${shortName} (Chiều - ${typeLabel})`);
+        const empLeaves = leavesByEmp.get(m.id);
+        if (!empLeaves || empLeaves.length === 0) continue;
+        let isMorningOff = false;
+        let isAfternoonOff = false;
+        for (const lv of empLeaves) {
+          if (lv.request.session === 'FULL_DAY') {
+            isMorningOff = true;
+            isAfternoonOff = true;
+          } else if (lv.request.session === 'MORNING') {
+            isMorningOff = true;
+          } else {
+            isAfternoonOff = true;
+          }
         }
+        if (isMorningOff) morningAbsent += 1;
+        if (isAfternoonOff) afternoonAbsent += 1;
+        absentMembers.push({ member: m, leaves: empLeaves });
+      }
+
+      const shortNameCounts = new Map<string, number>();
+      for (const { member } of absentMembers) {
+        const sn = shortGivenName(member.fullName).toLowerCase();
+        shortNameCounts.set(sn, (shortNameCounts.get(sn) ?? 0) + 1);
+      }
+
+      const leaveNames: string[] = [];
+      for (const { member, leaves } of absentMembers) {
+        const baseShort = shortGivenName(member.fullName);
+        const displayShort =
+          (shortNameCounts.get(baseShort.toLowerCase()) ?? 0) > 1
+            ? disambiguatedShortName(member.fullName)
+            : baseShort;
+
+        const sessionOrder = { FULL_DAY: 0, MORNING: 1, AFTERNOON: 2 } as const;
+        const orderedLeaves = [...leaves].sort(
+          (a, b) => sessionOrder[a.request.session] - sessionOrder[b.request.session],
+        );
+        const parts = orderedLeaves.map((leave) => {
+          const typeLabel =
+            leave.request.leaveType === 'COMPENSATORY' && leave.request.compHours
+              ? `Nghỉ bù (NB-${formatCompHoursNumber(leave.request.compHours)})`
+              : LEAVE_TYPE_LABELS[leave.request.leaveType] ?? leave.request.leaveType;
+          if (leave.request.session === 'FULL_DAY') return typeLabel;
+          if (leave.request.session === 'MORNING') return `Sáng - ${typeLabel}`;
+          return `Chiều - ${typeLabel}`;
+        });
+        leaveNames.push(`${displayShort} (${[...new Set(parts)].join(', ')})`);
       }
 
       return {
@@ -276,6 +403,9 @@ export class WorkReportService {
           { templateKind: tpl.templateKind, name: tpl.name },
         );
       });
+      this.backupService?.scheduleMirrorExportedFile('TEMPLATE', filePath, {
+        subFolders: ['work-reports'],
+      });
       return tpl;
     } catch (err) {
       if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
@@ -284,11 +414,9 @@ export class WorkReportService {
   }
 
   private resolveTemplateFilePath(storedPath: string | null | undefined): string | null {
-    if (!storedPath) return null;
-    if (fs.existsSync(storedPath)) return storedPath;
-    // Handle cross-OS stored paths (e.g. /mnt/d/... saved in WSL when running on Windows)
-    const fallback = path.resolve(this.options.storageDir, 'templates', path.basename(storedPath));
-    return fs.existsSync(fallback) ? fallback : null;
+    return resolveExistingStoragePath(storedPath, [
+      path.resolve(this.options.storageDir, 'templates'),
+    ]);
   }
 
   deleteTemplate(id: string): void {
@@ -313,8 +441,9 @@ export class WorkReportService {
     const report = inImmediateTransaction(this.db, () => this.ensureReportRow(reportDate));
     const entries = this.repo.listEntries(report.id);
     const nextDate = addDaysIso(reportDate, 1);
-    const headcounts = this.computeTeamHeadcounts(reportDate);
-    const nextHeadcounts = this.computeTeamHeadcounts(nextDate);
+    const planTeamMap = await this.getPlanTeamMap();
+    const headcounts = this.computeTeamHeadcounts(reportDate, planTeamMap);
+    const nextHeadcounts = this.computeTeamHeadcounts(nextDate, planTeamMap);
     const activeTpl = this.repo.findActiveTemplate('DAILY_REPORT');
 
     const buffer = await buildDailyReportExcelCopy({
@@ -337,6 +466,8 @@ export class WorkReportService {
       reportCopyPath: copyPath,
       updatedAt: this.clock.now().toISOString(),
     });
+
+    this.backupService?.scheduleMirrorExportedFile('DAILY_REPORT', copyPath);
 
     return copyPath;
   }
@@ -368,7 +499,44 @@ export class WorkReportService {
       updatedAt: this.clock.now().toISOString(),
     });
 
+    this.backupService?.scheduleMirrorExportedFile('DAILY_PLAN', copyPath);
+
     return copyPath;
+  }
+
+  scheduleSyncForDateRange(startDate: string, endDate: string): void {
+    const datesToCheck = new Set<string>();
+    let cur = startDate <= endDate ? startDate : endDate;
+    const end = startDate <= endDate ? endDate : startDate;
+    let guard = 0;
+    while (cur <= end && guard < 31) {
+      datesToCheck.add(cur);
+      datesToCheck.add(addDaysIso(cur, -1));
+      cur = addDaysIso(cur, 1);
+      guard += 1;
+    }
+
+    const p = (async () => {
+      for (const dateIso of datesToCheck) {
+        const existing = this.repo.findReportByDate(dateIso);
+        if (!existing) continue;
+        if (existing.reportCopyPath) {
+          await this.syncDailyReportExcel(dateIso).catch(() => undefined);
+        }
+        if (existing.planCopyPath) {
+          await this.syncDailyPlanExcel(dateIso).catch(() => undefined);
+        }
+      }
+    })().finally(() => {
+      this.pendingSyncs.delete(p);
+    });
+    this.pendingSyncs.add(p);
+  }
+
+  async flushPendingSyncs(): Promise<void> {
+    while (this.pendingSyncs.size > 0) {
+      await Promise.allSettled([...this.pendingSyncs]);
+    }
   }
 
   async submitReportFromZalo(
@@ -782,9 +950,13 @@ export class WorkReportService {
     });
     await this.syncDailyReportExcel(prevDate);
 
+    const planTeamMap = await this.getPlanTeamMap(activeEmployees);
     const approvedLeaveSummary = this.getApprovedLeavesForDate(params.planDate)
       .filter((l) => {
-        const lTeam = inferTeamKeyFromText(l.teamName);
+        const emp = empById.get(l.request.employeeId);
+        const lTeam = emp
+          ? resolveEmployeeReportTeamKey(emp, planTeamMap)
+          : inferTeamKeyFromText(l.teamName);
         return !lTeam || lTeam === params.defaultTeamKey;
       })
       .map((l) => `${l.employeeCode} - ${l.fullName}`);
@@ -819,8 +991,17 @@ export class WorkReportService {
     const report = this.repo.findReportByDate(reportDate);
     const entries = report ? this.repo.listEntries(report.id) : [];
     const planItems = report ? this.repo.listPlanItems(report.id) : [];
-    const headcounts = this.computeTeamHeadcounts(reportDate);
-    const nextDateHeadcounts = this.computeTeamHeadcounts(nextDate);
+
+    const allEmployees = this.employees.search({ limit: 5000, offset: 0 }).items;
+    const activePlanTpl = this.repo.findActiveTemplate('DAILY_PLAN');
+    const planLayout = await extractDailyPlanLayout(
+      this.resolveTemplateFilePath(activePlanTpl?.filePath),
+      allEmployees,
+    );
+    const planTeamMap = this.buildPlanTeamMapFromLayout(planLayout);
+
+    const headcounts = this.computeTeamHeadcounts(reportDate, planTeamMap);
+    const nextDateHeadcounts = this.computeTeamHeadcounts(nextDate, planTeamMap);
     const approvedLeaves = this.getApprovedLeavesForDate(reportDate).map((l) =>
       this.mapApprovedLeaveForView(l),
     );
@@ -829,13 +1010,6 @@ export class WorkReportService {
     const nextPlanItems = nextReport ? this.repo.listPlanItems(nextReport.id) : [];
     const nextApprovedLeaves = this.getApprovedLeavesForDate(nextDate).map((l) =>
       this.mapApprovedLeaveForView(l),
-    );
-
-    const allEmployees = this.employees.search({ limit: 5000, offset: 0 }).items;
-    const activePlanTpl = this.repo.findActiveTemplate('DAILY_PLAN');
-    const planLayout = await extractDailyPlanLayout(
-      this.resolveTemplateFilePath(activePlanTpl?.filePath),
-      allEmployees,
     );
 
     return {

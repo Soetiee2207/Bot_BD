@@ -223,15 +223,25 @@ export interface WorkScheduleWeek {
   updatedAt: string;
 }
 
+export type OvertimeStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
 export interface OvertimeRecord {
   id: string;
   employeeId: string;
   workDate: string;
+  startTime: string | null;
+  endTime: string | null;
   hours: number;
   workDescription: string;
+  status: OvertimeStatus;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  rejectionReason: string | null;
   recordedByEmployeeId: string | null;
   source: 'ZALO' | 'ADMIN';
   sourceMessageId: string | null;
+  zaloGroupId: string | null;
+  zaloBotId: string | null;
   createdAt: string;
 }
 
@@ -333,6 +343,47 @@ export interface DailyWorkPlanItem {
   note: string | null;
   submittedByEmployeeId: string | null;
   sourceMessageId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TimesheetTemplate {
+  id: string;
+  department: string;
+  name: string;
+  originalFileName: string;
+  sheetName: string;
+  filePath: string;
+  parsedLayoutJson: string;
+  isActive: boolean;
+  uploadedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TimesheetPeriodRecord {
+  id: string;
+  templateId: string;
+  department: string;
+  periodKey: string; // YYYY-MM (representing 21/(M-1) -> 21/M)
+  year: number;
+  month: number;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  copyFilePath: string;
+  lastSyncedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TimesheetCellOverride {
+  id: string;
+  department: string;
+  employeeId: string;
+  workDate: string; // YYYY-MM-DD
+  overrideValue: string;
+  note: string | null;
+  updatedBy: string | null;
   createdAt: string;
   updatedAt: string;
 }

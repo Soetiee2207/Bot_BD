@@ -401,6 +401,8 @@ export class ZaloEventRouter {
         inboxEvent,
         chatId: message.chat.id,
         messageId: message.message_id,
+        group,
+        bot,
         client,
         botCtx,
       });
@@ -1115,7 +1117,7 @@ export class ZaloEventRouter {
       const lineSourceId = `${messageId}#L${lineNumber}`;
 
       if (parsed.kind === 'OVERTIME') {
-        const otRes = this.executeOvertimeLines(parsed, senderEmployee, lineSourceId);
+        const otRes = this.executeOvertimeLines(parsed, senderEmployee, lineSourceId, group, bot);
         summaryLines.push(...otRes.lines);
         if (otRes.succeededCount > 0) createdCount++;
         continue;
@@ -1373,6 +1375,8 @@ export class ZaloEventRouter {
     parsed: Extract<ZaloParseResult, { kind: 'OVERTIME' }>,
     senderEmployee: Employee,
     sourceMessageId: string,
+    group?: ZaloGroup | null,
+    bot?: ZaloBot | null,
   ): { lines: string[]; succeededCount: number } {
     if (!this.deps.overtime) {
       return { lines: ['❌ Hệ thống chưa kích hoạt tính năng tăng ca.'], succeededCount: 0 };
@@ -1406,21 +1410,30 @@ export class ZaloEventRouter {
         {
           employeeCodes: matchedCodes,
           workDate: parsed.workDate,
+          startTime: parsed.startTime,
+          endTime: parsed.endTime,
           hours: parsed.hours,
           workDescription: parsed.workDescription,
           recordedByEmployeeId: senderEmployee.id,
           source: 'ZALO',
           sourceMessageId,
+          zaloGroupId: group?.id ?? null,
+          zaloBotId: bot?.id ?? null,
         },
         { actorType: 'BOT', adminId: null, ipAddress: null },
       );
 
       const dateDdMm = `${parsed.workDate.slice(8, 10)}/${parsed.workDate.slice(5, 7)}`;
+      const timeRangeLabel = `${parsed.startTime}-${parsed.endTime}`;
       const successLines: string[] = [];
       for (const s of batch.succeeded) {
         succeededCount += 1;
+        const recRange =
+          s.record.startTime && s.record.endTime
+            ? `${s.record.startTime}-${s.record.endTime}`
+            : timeRangeLabel;
         successLines.push(
-          `✅ ${s.employee.employeeCode} - ${s.employee.fullName} | Tăng ca ${dateDdMm}: +${formatCompHoursNumber(s.record.hours)}h (Quỹ: ${formatCompHoursNumber(s.balance.availableHours)}h)`,
+          `✅ ${s.employee.employeeCode} - ${s.employee.fullName} | Tăng ca ${dateDdMm} (${recRange}): +${formatCompHoursNumber(s.record.hours)}h (Quỹ: ${formatCompHoursNumber(s.balance.availableHours)}h)`,
         );
       }
       for (const f of batch.failed) {
@@ -1531,10 +1544,12 @@ export class ZaloEventRouter {
     inboxEvent: ZaloInboxEvent;
     chatId: string;
     messageId: string;
+    group: ZaloGroup;
+    bot: ZaloBot | null;
     client: ZaloClientPort;
     botCtx?: BotFormatterContext;
   }): Promise<ZaloRouteOutcome> {
-    const { parsed, senderEmployee, inboxEvent, chatId, messageId, client, botCtx } = params;
+    const { parsed, senderEmployee, inboxEvent, chatId, messageId, group, bot, client, botCtx } = params;
     if (!this.deps.overtime) {
       await this.sendReplyAndTrack(
         client,
@@ -1545,13 +1560,16 @@ export class ZaloEventRouter {
       return { action: 'REPLIED_BUSINESS_ERROR' };
     }
 
-    const res = this.executeOvertimeLines(parsed, senderEmployee, messageId);
+    const res = this.executeOvertimeLines(parsed, senderEmployee, messageId, group, bot);
     const dateDdMm = `${parsed.workDate.slice(8, 10)}/${parsed.workDate.slice(5, 7)}`;
     await this.sendReplyAndTrack(
       client,
       inboxEvent,
       chatId,
-      formatZaloBatchReply(res.lines, `⏱️ TĂNG CA NGÀY ${dateDdMm} (${parsed.workDescription})`),
+      formatZaloBatchReply(
+        res.lines,
+        `⏱️ TĂNG CA NGÀY ${dateDdMm} (${parsed.startTime}-${parsed.endTime}) — ${parsed.workDescription}`,
+      ),
     );
     return res.succeededCount > 0
       ? { action: 'OVERTIME_RECORDED' }

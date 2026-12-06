@@ -22,6 +22,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
+import { BackupSection } from '@/components/reports/backup-section';
 import { WeeklyReportsSection } from '@/components/reports/weekly-reports-section';
 import {
   LEAVE_STATUS_OPTIONS,
@@ -189,6 +190,9 @@ export function ReportsPage() {
 
   return (
     <div className="space-y-6">
+      {/* Sao lưu dữ liệu & Đồng bộ Google Drive */}
+      <BackupSection />
+
       {/* Báo cáo lịch nghỉ hàng tuần (Excel) */}
       <WeeklyReportsSection />
 

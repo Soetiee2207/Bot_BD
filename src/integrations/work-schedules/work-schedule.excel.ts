@@ -1,8 +1,11 @@
+import fs from 'node:fs';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 import type { LeaveRequest } from '../../domain/entities.js';
 import {
   LEAVE_SESSION_LABELS,
   LEAVE_TYPE_LABELS,
+  formatCompHoursNumber,
   formatLeaveExcelSymbol,
   type LeaveSession,
   type LeaveType,
@@ -69,11 +72,34 @@ export interface ApprovedLeaveWithEmployee {
   fullName: string;
 }
 
+export interface ApprovedOvertimeWithEmployee {
+  id: string;
+  employeeCode: string;
+  fullName: string;
+  workDate: string;
+  startTime: string | null;
+  endTime: string | null;
+  hours: number;
+  workDescription: string;
+}
+
+export interface OvertimeCellSummary {
+  totalHours: number;
+  entries: Array<{
+    id: string;
+    startTime: string | null;
+    endTime: string | null;
+    hours: number;
+    workDescription: string;
+  }>;
+}
+
 export interface BuildWeeklyCopyParams {
   templateFilePath: string;
   parsedTemplate: ParsedWorkScheduleTemplate;
   weekRange: WorkScheduleWeekRange;
   approvedLeaves: ApprovedLeaveWithEmployee[];
+  overtimeRecords?: ApprovedOvertimeWithEmployee[];
 }
 
 const OFFICE_THEME_COLORS: Record<number, string> = {
@@ -613,6 +639,53 @@ export function buildLeaveOverridesMap(
   return { overridesByRowDay, totalsByRow, weeklySwapsByRowDay };
 }
 
+export function buildOvertimeByRowDayMap(
+  parsedTemplate: ParsedWorkScheduleTemplate,
+  weekRange: WorkScheduleWeekRange,
+  overtimeRecords: ApprovedOvertimeWithEmployee[],
+): Map<string, OvertimeCellSummary> {
+  const result = new Map<string, OvertimeCellSummary>();
+  if (overtimeRecords.length === 0) return result;
+
+  const rowByCode = new Map<string, ParsedWorkScheduleRow>();
+  const rowByName = new Map<string, ParsedWorkScheduleRow>();
+  for (const row of parsedTemplate.rows) {
+    if (!isNewEmployeePlaceholder(row.employeeCode)) {
+      rowByCode.set(normalizeEmployeeCodeKey(row.employeeCode), row);
+    }
+    const nameKey = normalizeEmployeeNameKey(row.fullName);
+    if (nameKey && !rowByName.has(nameKey)) {
+      rowByName.set(nameKey, row);
+    }
+  }
+
+  const dayIdxByDate = new Map<string, number>();
+  weekRange.dates.forEach((iso, idx) => dayIdxByDate.set(iso, idx));
+
+  for (const rec of overtimeRecords) {
+    const dayIdx = dayIdxByDate.get(rec.workDate);
+    if (dayIdx === undefined) continue;
+    const matchedRow =
+      rowByCode.get(normalizeEmployeeCodeKey(rec.employeeCode)) ??
+      rowByName.get(normalizeEmployeeNameKey(rec.fullName));
+    if (!matchedRow) continue;
+
+    const key = `${matchedRow.rowNumber}:${dayIdx}`;
+    const existing = result.get(key) ?? { totalHours: 0, entries: [] };
+    existing.totalHours = Math.round((existing.totalHours + rec.hours) * 100) / 100;
+    existing.entries.push({
+      id: rec.id,
+      startTime: rec.startTime,
+      endTime: rec.endTime,
+      hours: rec.hours,
+      workDescription: rec.workDescription,
+    });
+    result.set(key, existing);
+  }
+
+  return result;
+}
+
 function formatShortDdMm(isoDate: string): string {
   return `${isoDate.slice(8, 10)}/${isoDate.slice(5, 7)}`;
 }
@@ -632,8 +705,47 @@ function buildUpdatedTitleText(originalTitle: string, weekRange: WorkScheduleWee
   return originalTitle ? `${lines[0]}\n${newWeekLine}` : newWeekLine;
 }
 
+async function repairExportedXlsxBuffer(
+  exportedBuffer: Buffer,
+  templateFilePath: string,
+): Promise<Buffer> {
+  try {
+    const [outZip, tplZip] = await Promise.all([
+      JSZip.loadAsync(exportedBuffer),
+      JSZip.loadAsync(fs.readFileSync(templateFilePath)),
+    ]);
+
+    // 1. Restore original drawing XML files untouched (ExcelJS writes invalid
+    //    `editAs="oneCell"` on `<xdr:oneCellAnchor>` and zeroes `<a:xfrm>`, causing
+    //    Microsoft Excel to report corruption and drop the company logo).
+    for (const name of Object.keys(tplZip.files)) {
+      if (/^xl\/drawings\/drawing\d+\.xml$/i.test(name) && outZip.files[name]) {
+        const originalDrawingXml = await tplZip.files[name]!.async('string');
+        outZip.file(name, originalDrawingXml);
+      }
+    }
+
+    // 2. Sanitize any invalid 32-bit overflow DPI attributes in worksheet pageSetup
+    for (const name of Object.keys(outZip.files)) {
+      if (/^xl\/worksheets\/sheet\d+\.xml$/i.test(name)) {
+        const xml = await outZip.files[name]!.async('string');
+        const cleaned = xml
+          .replace(/horizontalDpi="4294967295"/g, 'horizontalDpi="300"')
+          .replace(/verticalDpi="4294967295"/g, 'verticalDpi="300"');
+        if (cleaned !== xml) {
+          outZip.file(name, cleaned);
+        }
+      }
+    }
+
+    return await outZip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  } catch {
+    return exportedBuffer;
+  }
+}
+
 export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Promise<Buffer> {
-  const { templateFilePath, parsedTemplate, weekRange, approvedLeaves } = params;
+  const { templateFilePath, parsedTemplate, weekRange, approvedLeaves, overtimeRecords = [] } = params;
 
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.readFile(templateFilePath);
@@ -641,6 +753,23 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
   const ws = workbook.getWorksheet(parsedTemplate.sheetName) ?? workbook.worksheets[0];
   if (!ws) {
     throw new ValidationError('Không tìm thấy worksheet trong file mẫu cố định.');
+  }
+
+  // Clear bloated/stale conditional formatting rules from master template so explicit fills always render cleanly
+  try {
+    (ws as unknown as { removeConditionalFormatting?: () => void }).removeConditionalFormatting?.();
+  } catch {
+    // ignore if unsupported
+  }
+
+  // Sanitize invalid DPI values on pageSetup
+  if (ws.pageSetup) {
+    if (typeof ws.pageSetup.horizontalDpi === 'number' && ws.pageSetup.horizontalDpi > 65535) {
+      ws.pageSetup.horizontalDpi = 300;
+    }
+    if (typeof ws.pageSetup.verticalDpi === 'number' && ws.pageSetup.verticalDpi > 65535) {
+      ws.pageSetup.verticalDpi = 300;
+    }
   }
 
   // Update sheet name cleanly (<= 31 chars, no invalid chars)
@@ -651,6 +780,21 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
 
   const { layout } = parsedTemplate;
 
+  // Replace only shared formulas in STT column with plain integers so Microsoft Excel never flags
+  // broken sharedFormula ranges after row edits, while preserving standalone formulas like B10 (`ROW()-9`).
+  if (layout.sttCol) {
+    parsedTemplate.rows.forEach((row, idx) => {
+      const sttCell = ws.getCell(row.rowNumber, layout.sttCol!);
+      const val = sttCell.value as
+        | { formula?: string; sharedFormula?: string; shareType?: string }
+        | null
+        | undefined;
+      if (val && typeof val === 'object' && ('sharedFormula' in val || val.shareType === 'shared')) {
+        sttCell.value = idx + 1;
+      }
+    });
+  }
+
   // Update schedule title week line
   if (layout.titleCellAddr) {
     const titleCell = ws.getCell(layout.titleCellAddr);
@@ -658,11 +802,12 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
     titleCell.value = buildUpdatedTitleText(currentText, weekRange);
   }
 
-  // Update month header cell
+  // Update month header cell (use Thursday of the ISO week so cross-month weeks show the majority month)
   if (layout.monthCellAddr) {
     const monthCell = ws.getCell(layout.monthCellAddr);
-    const month = weekRange.weekStart.slice(5, 7);
-    const year = weekRange.weekStart.slice(0, 4);
+    const anchorDate = weekRange.dates[3] ?? weekRange.weekStart;
+    const month = anchorDate.slice(5, 7);
+    const year = anchorDate.slice(0, 4);
     monthCell.value = `Lịch tháng ${month}/${year}`;
   }
 
@@ -716,6 +861,26 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
     };
   }
 
+  // Append overtime hours (+Xh) to cells with overtime records on that date
+  const overtimeByRowDay = buildOvertimeByRowDayMap(parsedTemplate, weekRange, overtimeRecords);
+  for (const [key, ot] of overtimeByRowDay) {
+    if (ot.totalHours <= 0) continue;
+    const [rowStr, dayIdxStr] = key.split(':');
+    const rowNum = Number(rowStr);
+    const dayIdx = Number(dayIdxStr);
+    const colNum = layout.dayCols[dayIdx]!;
+    const cell = ws.getCell(rowNum, colNum);
+    const currentText = extractCellText(cell);
+    const otTag = `+${formatCompHoursNumber(ot.totalHours)}h`;
+    cell.value = currentText ? `${currentText} (${otTag})` : otTag;
+    cell.alignment = {
+      ...(cell.alignment ?? {}),
+      horizontal: cell.alignment?.horizontal ?? 'center',
+      vertical: cell.alignment?.vertical ?? 'middle',
+      wrapText: true,
+    };
+  }
+
   // Update NB and NP weekly totals columns
   for (const row of parsedTemplate.rows) {
     const totals = totalsByRow.get(row.rowNumber);
@@ -730,5 +895,5 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
   }
 
   const output = await workbook.xlsx.writeBuffer();
-  return Buffer.from(output);
+  return repairExportedXlsxBuffer(Buffer.from(output), templateFilePath);
 }

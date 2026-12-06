@@ -688,6 +688,9 @@ export function WorkSchedulesPage() {
                               ? cell.swappedBgColor ?? '#FFFFFF'
                               : cell.defaultBgColor ?? '#FFFFFF';
 
+                          const showOvertime =
+                            viewMode === 'actual' && (cell.overtimeHours ?? 0) > 0;
+
                           const cellNode = (
                             <td
                               key={cell.date}
@@ -701,6 +704,11 @@ export function WorkSchedulesPage() {
                               )}
                             >
                               <span>{displayVal}</span>
+                              {showOvertime && (
+                                <span className="ml-1 inline-block rounded bg-teal-600 px-1 py-0.5 text-[10px] font-bold leading-none text-white">
+                                  +{cell.overtimeHours}h
+                                </span>
+                              )}
                               {(showOverride || showWeeklySwapped) && (
                                 <span
                                   className={cn(
@@ -715,7 +723,8 @@ export function WorkSchedulesPage() {
 
                           if (
                             (!showOverride || cell.leaves.length === 0) &&
-                            !showWeeklySwapped
+                            !showWeeklySwapped &&
+                            !showOvertime
                           ) {
                             return cellNode;
                           }
@@ -751,6 +760,17 @@ export function WorkSchedulesPage() {
                                     </div>
                                   ))
                                 )}
+                                {showOvertime &&
+                                  (cell.overtimeEntries ?? []).map((ot) => (
+                                    <div key={ot.id} className="border-t border-border/50 pt-1">
+                                      Tăng ca:{' '}
+                                      <span className="font-semibold text-teal-600">
+                                        +{ot.hours}h
+                                      </span>
+                                      {ot.startTime && ot.endTime ? ` (${ot.startTime}-${ot.endTime})` : ''}{' '}
+                                      – {ot.workDescription}
+                                    </div>
+                                  ))}
                               </TooltipContent>
                             </Tooltip>
                           );

@@ -19,7 +19,9 @@ export const overtimeService = {
   async create(payload: {
     employeeCodes: string[];
     workDate: string;
-    hours: number;
+    startTime: string;
+    endTime: string;
+    hours?: number;
     workDescription: string;
   }) {
     const res = await apiClient.post('/overtime', payload);
@@ -30,6 +32,8 @@ export const overtimeService = {
     id: string,
     payload: {
       workDate?: string;
+      startTime?: string | null;
+      endTime?: string | null;
       hours?: number;
       workDescription?: string;
     },

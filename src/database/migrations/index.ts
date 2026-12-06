@@ -19,6 +19,9 @@ import { MIGRATION_016_SQL } from './016_soft_delete_support.js';
 import { MIGRATION_017_SQL } from './017_employee_zalo_bot_links.js';
 import { MIGRATION_018_SQL } from './018_zalo_bot_scope.js';
 import { MIGRATION_019_SQL } from './019_split_bvtv_team_key.js';
+import { MIGRATION_020_SQL } from './020_timesheets.js';
+import { MIGRATION_021_SQL } from './021_overtime_time_range.js';
+import { MIGRATION_022_SQL } from './022_overtime_approval.js';
 
 export interface Migration {
   version: number;
@@ -48,6 +51,9 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 17, name: 'employee_zalo_bot_links', sql: MIGRATION_017_SQL },
   { version: 18, name: 'zalo_bot_scope', sql: MIGRATION_018_SQL },
   { version: 19, name: 'split_bvtv_team_key', sql: MIGRATION_019_SQL, disableForeignKeys: true },
+  { version: 20, name: 'timesheets', sql: MIGRATION_020_SQL },
+  { version: 21, name: 'overtime_time_range', sql: MIGRATION_021_SQL },
+  { version: 22, name: 'overtime_approval', sql: MIGRATION_022_SQL },
 ];
 
 export interface MigrationResult {

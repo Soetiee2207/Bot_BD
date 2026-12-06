@@ -186,6 +186,9 @@ export function DailyReportSpreadsheet({
                   </strong>{' '}
                   Sáng {nextHc?.morningPresent ?? 0}/{nextHc?.totalEmployees ?? 0}, chiều{' '}
                   {nextHc?.afternoonPresent ?? 0}/{nextHc?.totalEmployees ?? 0}
+                  {nextHc?.leaveNamesText ? (
+                    <span className="ml-2 text-amber-700">(Nghỉ: {nextHc.leaveNamesText})</span>
+                  ) : null}
                 </td>
               </tr>
             ))}

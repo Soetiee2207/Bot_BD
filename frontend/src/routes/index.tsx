@@ -14,6 +14,7 @@ import { NotFoundPage } from '../pages/NotFoundPage';
 import { OverviewPage } from '../pages/OverviewPage';
 import { ReportsPage } from '../pages/ReportsPage';
 import { OvertimePage } from '../pages/OvertimePage';
+import { TimesheetsPage } from '../pages/TimesheetsPage';
 import { WorkReportsPage } from '../pages/WorkReportsPage';
 import { WorkSchedulesPage } from '../pages/WorkSchedulesPage';
 import { ZaloBotsPage } from '../pages/ZaloBotsPage';
@@ -54,6 +55,10 @@ export const router = createBrowserRouter([
           {
             path: 'work-schedules',
             element: <WorkSchedulesPage />,
+          },
+          {
+            path: 'timesheets',
+            element: <TimesheetsPage />,
           },
           {
             path: 'work-reports',
