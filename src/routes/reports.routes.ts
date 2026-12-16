@@ -10,6 +10,14 @@ export function registerReportsRoutes(app: FastifyInstance, container: AppContai
 
   app.register(async (scope) => {
     scope.addHook('preHandler', requireAdmin);
+    scope.get('/api/reports/drive-link', controller.driveLink);
+    scope.get('/api/reports/public-link', controller.publicLinkStatus);
+    scope.post('/api/reports/public-link/start', controller.startPublicLink);
+    scope.post('/api/reports/public-link/stop', controller.stopPublicLink);
+  });
+
+  app.register(async (scope) => {
+    scope.addHook('preHandler', requireAdmin);
     scope.addHook('preHandler', requireSuperAdmin);
 
     scope.get('/api/reports/google-sheets/status', controller.googleSheetsStatus);

@@ -121,6 +121,30 @@ export interface DailyPlanLayout {
   blocks: DailyPlanLayoutBlock[];
 }
 
+export interface WorkReportDeadlineSettings {
+  enabled: boolean;
+  deadlineTime: string; // HH:mm
+}
+
+export interface TeamSubmissionStatus {
+  teamKey: WorkReportTeamKey;
+  teamLabel: string;
+  hasReport: boolean;
+  reportSubmittedAt: string | null;
+  reportLateSeconds: number;
+  hasPlan: boolean;
+  planSubmittedAt: string | null;
+  planLateSeconds: number;
+  isComplete: boolean;
+}
+
+export interface WorkReportDeadlineAlertInfo {
+  alertDate: string;
+  deadlineTime: string;
+  sentGroupCount: number;
+  sentAt: string;
+}
+
 export interface DailyWorkViewResponse {
   date: string;
   nextDate: string;
@@ -138,4 +162,7 @@ export interface DailyWorkViewResponse {
     layout?: DailyPlanLayout;
   };
   templates: WorkReportTemplate[];
+  deadlineSettings?: WorkReportDeadlineSettings;
+  teamStatuses?: TeamSubmissionStatus[];
+  deadlineAlert?: WorkReportDeadlineAlertInfo | null;
 }

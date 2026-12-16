@@ -22,6 +22,8 @@ import { MIGRATION_019_SQL } from './019_split_bvtv_team_key.js';
 import { MIGRATION_020_SQL } from './020_timesheets.js';
 import { MIGRATION_021_SQL } from './021_overtime_time_range.js';
 import { MIGRATION_022_SQL } from './022_overtime_approval.js';
+import { MIGRATION_023_SQL } from './023_work_report_deadline_settings.js';
+import { MIGRATION_024_SQL } from './024_drop_comp_hour_deduct_unique_index.js';
 
 export interface Migration {
   version: number;
@@ -54,6 +56,8 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 20, name: 'timesheets', sql: MIGRATION_020_SQL },
   { version: 21, name: 'overtime_time_range', sql: MIGRATION_021_SQL },
   { version: 22, name: 'overtime_approval', sql: MIGRATION_022_SQL },
+  { version: 23, name: 'work_report_deadline_settings', sql: MIGRATION_023_SQL },
+  { version: 24, name: 'drop_comp_hour_deduct_unique_index', sql: MIGRATION_024_SQL },
 ];
 
 export interface MigrationResult {

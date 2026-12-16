@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  Download,
   Eye,
   Loader2,
   Pencil,
@@ -84,9 +85,11 @@ export function LeaveRequestsPage() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchApproving, setBatchApproving] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const fetchSeqRef = useRef(0);
 
   const [detailOpen, setDetailOpen] = useState(false);
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
@@ -127,6 +130,7 @@ export function LeaveRequestsPage() {
   }, [isSuperAdmin, departmentFilter]);
 
   const fetchRequests = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setErrorMessage(null);
     try {
@@ -145,8 +149,18 @@ export function LeaveRequestsPage() {
       if (toDate) params.to = toDate;
 
       const res = await leaveRequestService.list(params);
-      setRequests(res.data);
-      setTotal(res.meta.total);
+      if (seq !== fetchSeqRef.current) return;
+
+      const nextData = Array.isArray(res.data) ? res.data : [];
+      const nextTotal = res.meta?.total ?? 0;
+
+      if (nextData.length === 0 && page > 1 && nextTotal > 0) {
+        setPage(Math.max(1, Math.ceil(nextTotal / PAGE_LIMIT)));
+        return;
+      }
+
+      setRequests(nextData);
+      setTotal(nextTotal);
       setSelectedIds([]);
       if (
         activeTab === 'pending' &&
@@ -157,13 +171,16 @@ export function LeaveRequestsPage() {
         !fromDate &&
         !toDate
       ) {
-        setPendingTotal(res.meta.total);
+        setPendingTotal(nextTotal);
       }
     } catch (error) {
+      if (seq !== fetchSeqRef.current) return;
       const normalized = normalizeApiError(error);
       setErrorMessage(normalized.message);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [
     activeTab,
@@ -280,6 +297,30 @@ export function LeaveRequestsPage() {
     }
   };
 
+  const handleExportApprovedExcel = async () => {
+    if (exporting) return;
+    if (fromDate && toDate && fromDate > toDate) {
+      toast.error('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
+      return;
+    }
+    setExporting(true);
+    try {
+      await leaveRequestService.downloadApprovedExcel({
+        leaveType: typeFilter !== 'all' ? typeFilter : undefined,
+        department: isSuperAdmin && departmentFilter !== 'all' ? departmentFilter : undefined,
+        position: positionFilter !== 'all' ? positionFilter : undefined,
+        employeeId: employeeFilter !== 'all' ? employeeFilter : undefined,
+        from: fromDate || undefined,
+        to: toDate || undefined,
+      });
+      toast.success('Đã xuất file Excel đơn xin nghỉ đã duyệt.');
+    } catch (error) {
+      toast.error(normalizeApiError(error).message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
   const startItem = total === 0 ? 0 : (page - 1) * PAGE_LIMIT + 1;
   const endItem = Math.min(total, page * PAGE_LIMIT);
@@ -324,6 +365,21 @@ export function LeaveRequestsPage() {
                 Duyệt hàng loạt ({selectedIds.length})
               </Button>
             </div>
+          )}
+          {activeTab === 'approved' && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={exporting || loading}
+              onClick={() => void handleExportApprovedExcel()}
+            >
+              {exporting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              {exporting ? 'Đang xuất...' : 'Xuất Excel đã duyệt'}
+            </Button>
           )}
           <Button size="sm" onClick={handleOpenCreate}>
             <Plus className="h-4 w-4" />
@@ -628,37 +684,38 @@ export function LeaveRequestsPage() {
                 ))}
               </TableBody>
             </Table>
-
-            {/* Pagination Footer */}
-            <div className="flex items-center justify-between border-t px-4 py-3 text-xs text-muted-foreground">
-              <span>
-                Hiển thị {startItem}–{endItem} trên {total} yêu cầu
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                  Trước
-                </Button>
-                <span className="px-1">
-                  Trang {page} / {totalPages}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                >
-                  Sau
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
           </>
+        )}
+
+        {!loading && !errorMessage && total > 0 && (
+          <div className="flex items-center justify-between border-t px-4 py-3 text-xs text-muted-foreground">
+            <span>
+              Hiển thị {startItem}–{endItem} trên {total} yêu cầu
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Trước
+              </Button>
+              <span className="px-1">
+                Trang {page} / {totalPages}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Sau
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
         )}
       </div>
 

@@ -59,6 +59,43 @@ export function isoWeekKey(date: string): string {
   return `${weekYear}-W${String(week).padStart(2, '0')}`;
 }
 
+const ISO_WEEK_KEY_RE = /^(\d{4})-W(\d{2})$/;
+
+/** Converts an ISO-8601 week key (`YYYY-Www`) to its Monday–Sunday ISO date range. */
+export function isoWeekRange(weekKey: string): { start: string; end: string } | null {
+  const m = ISO_WEEK_KEY_RE.exec(weekKey.trim());
+  if (!m) return null;
+  const weekYear = Number(m[1]);
+  const weekNum = Number(m[2]);
+  if (!Number.isInteger(weekYear) || !Number.isInteger(weekNum) || weekNum < 1 || weekNum > 53) {
+    return null;
+  }
+  const jan4 = new Date(Date.UTC(weekYear, 0, 4));
+  const jan4Day = jan4.getUTCDay() === 0 ? 7 : jan4.getUTCDay(); // Mon=1..Sun=7
+  const week1MondayMs = jan4.getTime() - (jan4Day - 1) * DAY_MS;
+  const startDt = new Date(week1MondayMs + (weekNum - 1) * 7 * DAY_MS);
+  const endDt = new Date(startDt.getTime() + 6 * DAY_MS);
+  const fmt = (dt: Date) =>
+    `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+  return { start: fmt(startDt), end: fmt(endDt) };
+}
+
+/**
+ * Formats an ISO week key (`YYYY-Www`) as a Vietnamese date range, e.g.:
+ * - `2026-W49` -> `từ 30/11 đến 06/12/2026`
+ * - `2026-W01` -> `từ 29/12/2025 đến 04/01/2026`
+ */
+export function formatIsoWeekRangeVn(weekKey: string): string {
+  const range = isoWeekRange(weekKey);
+  if (!range) return weekKey;
+  const [sy, sm, sd] = range.start.split('-') as [string, string, string];
+  const [ey, em, ed] = range.end.split('-') as [string, string, string];
+  if (sy === ey) {
+    return `từ ${sd}/${sm} đến ${ed}/${em}/${ey}`;
+  }
+  return `từ ${sd}/${sm}/${sy} đến ${ed}/${em}/${ey}`;
+}
+
 /** Splits an inclusive range into per-calendar-year day counts. */
 export function dayCountByYear(start: string, end: string): Map<number, number> {
   const result = new Map<number, number>();

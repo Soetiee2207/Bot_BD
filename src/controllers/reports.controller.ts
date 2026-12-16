@@ -42,6 +42,31 @@ export class ReportsController {
       .send(buffer);
   };
 
+  driveLink = async (_request: FastifyRequest, reply: FastifyReply) => {
+    const status = this.container.integrations.backup.getStatus();
+    return reply.code(200).send({
+      data: {
+        googleDriveFolderId: status.googleDriveFolderId,
+        googleDriveFolderUrl: status.googleDriveFolderUrl,
+      },
+    });
+  };
+
+  publicLinkStatus = async (_request: FastifyRequest, reply: FastifyReply) => {
+    const status = this.container.integrations.publicTunnel.getStatus();
+    return reply.code(200).send({ data: status });
+  };
+
+  startPublicLink = async (_request: FastifyRequest, reply: FastifyReply) => {
+    const status = await this.container.integrations.publicTunnel.start();
+    return reply.code(200).send({ data: status });
+  };
+
+  stopPublicLink = async (_request: FastifyRequest, reply: FastifyReply) => {
+    const status = await this.container.integrations.publicTunnel.stop();
+    return reply.code(200).send({ data: status });
+  };
+
   backupStatus = async (_request: FastifyRequest, reply: FastifyReply) => {
     const status = this.container.integrations.backup.getStatus();
     return reply.code(200).send({ data: status });

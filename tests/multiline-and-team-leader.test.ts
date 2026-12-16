@@ -326,6 +326,14 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       { employeeCode: '2030', fullName: 'Hoàng Văn Thiết', department: 'BD', teamName: 'Tổ Máy', leaveBalance: { year: 2026, annualLimitDays: 15, monthlyLimitDays: 2, openingBalanceDays: 15 } },
       adminActor,
     );
+    container.services.employees.create(
+      { employeeCode: '2021', fullName: 'Nguyễn Thị Nga', department: 'BD', teamName: 'Tổ Máy' },
+      adminActor,
+    );
+    container.services.employees.create(
+      { employeeCode: '2022', fullName: 'Trần Thị Nga', department: 'BD', teamName: 'Tổ Máy' },
+      adminActor,
+    );
 
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
@@ -357,7 +365,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     expect(container.services.employees.getById(huongPhunTuoi.id).zaloUserId).toBe('z-le-huong');
 
     // 3. Leader Tổ Máy submits:
-    //    - same-team ambiguous short name "Hương" -> AMBIGUOUS alert listing Bùi Thị Hương & Hoàng Thị Mai Hương
+    //    - same-team ambiguous short name "Nga" -> AMBIGUOUS alert listing Nguyễn Thị Nga & Trần Thị Nga
     //    - unambiguous disambiguated "bui huong" -> matches 2028
     //    - typo "hoag van thiet" -> fuzzy matches 2030
     //    - unknown "Trần Văn Không Có" -> NOT_FOUND immediate alert
@@ -367,7 +375,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       sourceMessageId: 'msg-ambig-single',
       zaloChatId: 'grp-bd-names',
       zaloUserId: 'z-luu-cong',
-      payload: makeGroupMsg({ messageId: 'msg-ambig-single', userId: 'z-luu-cong', groupId: 'grp-bd-names', text: 'xnt Hương 22/11' }),
+      payload: makeGroupMsg({ messageId: 'msg-ambig-single', userId: 'z-luu-cong', groupId: 'grp-bd-names', text: 'xnt Nga 22/11' }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
@@ -409,9 +417,9 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     });
     await zaloWorker.drainAvailable();
 
-    expect(sentMessages[2]!.text).toContain('Không xác định rõ nhân viên "Hương"');
-    expect(sentMessages[2]!.text).toContain('Bùi Thị Hương (Tổ Máy)');
-    expect(sentMessages[2]!.text).toContain('Hoàng Thị Mai Hương (Tổ Máy)');
+    expect(sentMessages[2]!.text).toContain('Không xác định rõ nhân viên "Nga"');
+    expect(sentMessages[2]!.text).toContain('Nguyễn Thị Nga (Tổ Máy)');
+    expect(sentMessages[2]!.text).toContain('Trần Thị Nga (Tổ Máy)');
 
     expect(sentMessages[3]!.text).toContain('Không nhận dạng được nhân viên "Tran Van Khong Co"');
 

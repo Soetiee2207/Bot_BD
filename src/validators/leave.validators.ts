@@ -79,3 +79,12 @@ export const leaveListQuerySchema = paginationSchema.extend({
   from: isoDateSchema.optional(),
   to: isoDateSchema.optional(),
 });
+
+export const leaveExportQuerySchema = z.object({
+  leaveType: leaveTypeSchema.optional(),
+  employeeId: z.string().trim().min(1).max(64).optional(),
+  department: z.string().trim().max(100).optional(),
+  position: z.string().trim().max(150).optional(),
+  from: isoDateSchema.optional(),
+  to: isoDateSchema.optional(),
+});

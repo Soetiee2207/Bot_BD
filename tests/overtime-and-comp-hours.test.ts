@@ -65,7 +65,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     }
   });
 
-  async function setupContext() {
+  async function setupContext(opts?: { zaloMode?: 'disabled' | 'polling' }) {
     const sentMessages: Array<{ chat_id: string; text: string }> = [];
     const mockClient: ZaloClientPort = {
       getMe: vi.fn(async () => ({ id: '1906', account_name: 'bot.bd', account_type: 'BASIC', can_join_groups: true })),
@@ -81,11 +81,13 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hrmb-ot-ws-'));
     tmpDirs.push(storageDir);
 
+    const zaloMode = opts?.zaloMode ?? 'disabled';
     const config = loadConfig({
       NODE_ENV: 'test',
       LOG_LEVEL: 'silent',
       DATABASE_PATH: ':memory:',
-      ZALO_MODE: 'disabled',
+      ZALO_MODE: zaloMode,
+      ...(zaloMode !== 'disabled' ? { ZALO_BOT_TOKEN: 'test-ot-bot-token' } : {}),
       WORK_SCHEDULE_STORAGE_DIR: storageDir,
     });
     const db = openDatabase(':memory:');
@@ -148,11 +150,30 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     expect(sentMessages[0]!.text).toContain('TĂNG CA');
     expect(sentMessages[0]!.text).toContain('17:00-21:00');
     expect(sentMessages[0]!.text).toContain('+4h');
+    expect(sentMessages[0]!.text).toContain('Chờ duyệt');
 
+    const savedOtLeader = container.services.overtime.listRecords({ employeeId: empLeader.id, page: 1, limit: 10 }).items[0]!;
     const savedOt = container.services.overtime.listRecords({ employeeId: empWorker.id, page: 1, limit: 10 }).items[0]!;
+    expect(savedOt.status).toBe('PENDING');
     expect(savedOt.startTime).toBe('17:00');
     expect(savedOt.endTime).toBe('21:00');
     expect(savedOt.hours).toBe(4);
+
+    // Before manager approval, comp hours must remain 0h
+    expect(container.services.overtime.getBalance(empLeader.id)).toMatchObject({
+      availableHours: 0,
+      pendingHours: 0,
+      usableHours: 0,
+    });
+    expect(container.services.overtime.getBalance(empWorker.id)).toMatchObject({
+      availableHours: 0,
+      pendingHours: 0,
+      usableHours: 0,
+    });
+
+    // Manager approves both pending overtime records -> comp hours credited
+    container.services.overtime.approveRecord(savedOtLeader.id, adminActor);
+    container.services.overtime.approveRecord(savedOt.id, adminActor);
 
     expect(container.services.overtime.getBalance(empLeader.id)).toMatchObject({
       availableHours: 4,
@@ -359,7 +380,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
   });
 
   it('handles tc and xnb with Vietnamese full/unaccented/typo names and reports unrecognized/ambiguous names immediately', async () => {
-    const { container, empLeader, empWorker, sentMessages } = await setupContext();
+    const { container, adminActor, empLeader, empWorker, sentMessages } = await setupContext();
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
 
@@ -385,7 +406,12 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     expect(tcReply).toContain('3012 - Nguyễn Nhật Minh');
     expect(tcReply).toContain('17:00-20:00');
     expect(tcReply).toContain('+3h');
+    expect(tcReply).toContain('Chờ duyệt');
     expect(tcReply).toContain('Không nhận dạng được nhân viên "Ten Khong Ton Tai"');
+    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(0);
+
+    const pending3012 = container.services.overtime.listRecords({ employeeId: empWorker.id, status: 'PENDING', page: 1, limit: 10 }).items[0]!;
+    container.services.overtime.approveRecord(pending3012.id, adminActor);
     expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(3);
 
     // 2. `xnb` using fuzzy/unaccented names for multiple employees (empLeader has 0h, empWorker has 3h)
@@ -410,5 +436,380 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     expect(xnbReply).toContain('3012 - Nguyễn Nhật Minh');
     expect(xnbReply).toContain('NB-2.5');
     expect(xnbReply).toContain(empLeader.fullName);
+  });
+
+  it('enforces PENDING -> APPROVED/REJECTED workflow, 3-way sync, Zalo notifications, batch approve, rich filters, summary & Excel export', async () => {
+    const { container, adminActor, empLeader, empWorker, sentMessages } = await setupContext({
+      zaloMode: 'polling',
+    });
+    const { zaloInbox } = container.repositories;
+    const { zaloWorker } = container.integrations;
+
+    // Assign teams & positions for filtering tests
+    container.services.employees.update(
+      empLeader.id,
+      { teamName: 'Tổ Cảnh quan', position: 'Tổ trưởng' },
+      adminActor,
+    );
+    container.services.employees.update(
+      empWorker.id,
+      { teamName: 'Tổ Máy', position: 'Kỹ thuật viên' },
+      adminActor,
+    );
+
+    // 1. Zalo `tc` creates PENDING records without crediting comp hours or syncing Timesheet
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-ot-flow-1',
+      zaloChatId: 'grp-bd-1',
+      zaloUserId: 'z-2003',
+      payload: makeGroupMsg(
+        'msg-ot-flow-1',
+        'z-2003',
+        'grp-bd-1',
+        'tc 2003, 3012 18/11 17:00-20:00 Bảo trì hệ thống điện',
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-ot-flow-2',
+      zaloChatId: 'grp-bd-1',
+      zaloUserId: 'z-2003',
+      payload: makeGroupMsg(
+        'msg-ot-flow-2',
+        'z-2003',
+        'grp-bd-1',
+        'tc 3012 19/11 18:00-20:00 Cắt cỏ bổ sung',
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    await zaloWorker.drainAvailable();
+
+    expect(sentMessages[0]!.text).toContain('Chờ duyệt');
+    expect(sentMessages[0]!.text).toContain('Giờ nghỉ bù sẽ được cộng sau khi Quản lý duyệt');
+    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(0);
+    expect(container.services.overtime.getBalance(empLeader.id).availableHours).toBe(0);
+
+    // Timesheet view before approval must NOT show +3 overtime (2026-11-18 belongs to period 2026-11: 2026-10-21..2026-11-21)
+    const tsBefore = await container.services.timesheets.getPeriodView({
+      department: 'BD',
+      year: 2026,
+      month: 11,
+    });
+    const workerRowBefore = tsBefore.rows.find((r) => r.employeeCode === '3012')!;
+    expect(workerRowBefore.cells.find((c) => c.date === '2026-11-18')?.overtimeHours).toBe(0);
+
+    // Login as BD manager
+    app = await buildApp(container);
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'baoduong', password: 'BdPassword123!' },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    const cookieVal = loginRes.cookies.find((c) => c.name === SESSION_COOKIE_NAME)!.value;
+    const csrf = loginRes.json().data.csrfToken as string;
+    const headers = { cookie: `${SESSION_COOKIE_NAME}=${cookieVal}`, [CSRF_HEADER_NAME]: csrf };
+
+    // Create 1 ADMIN overtime record directly -> auto APPROVED
+    const adminCreateRes = await app.inject({
+      method: 'POST',
+      url: '/api/overtime',
+      headers,
+      payload: {
+        employeeCodes: ['2003'],
+        workDate: '2026-11-17',
+        startTime: '17:00',
+        endTime: '19:00',
+        workDescription: 'Kiểm tra thiết bị định kỳ',
+      },
+    });
+    expect(adminCreateRes.statusCode).toBe(201);
+    expect(adminCreateRes.json().data.succeeded[0].record.status).toBe('APPROVED');
+    expect(container.services.overtime.getBalance(empLeader.id).availableHours).toBe(2);
+
+    // List pending records (should have 3: 2003 & 3012 on 18/11, 3012 on 19/11)
+    const pendingRes = await app.inject({
+      method: 'GET',
+      url: '/api/overtime?status=PENDING',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+    });
+    expect(pendingRes.statusCode).toBe(200);
+    const pendingBody = pendingRes.json();
+    expect(pendingBody.meta.total).toBe(3);
+    expect(pendingBody.meta.pendingTotal).toBe(3);
+    expect(pendingBody.meta.summary).toMatchObject({
+      totalRecords: 4,
+      approvedHours: 2,
+      pendingHours: 8,
+      employeeCount: 2,
+    });
+
+    const recWorker18 = (pendingBody.data as Array<{ id: string; employeeId: string; workDate: string }>).find(
+      (r) => r.employeeId === empWorker.id && r.workDate === '2026-11-18',
+    )!;
+    const recWorker19 = (pendingBody.data as Array<{ id: string; employeeId: string; workDate: string }>).find(
+      (r) => r.employeeId === empWorker.id && r.workDate === '2026-11-19',
+    )!;
+    const recLeader18 = (pendingBody.data as Array<{ id: string; employeeId: string; workDate: string }>).find(
+      (r) => r.employeeId === empLeader.id && r.workDate === '2026-11-18',
+    )!;
+
+    // 2. Approve recWorker18 -> credits +3h, syncs Timesheet, notifies Zalo
+    const approveRes = await app.inject({
+      method: 'POST',
+      url: `/api/overtime/${recWorker18.id}/approve`,
+      headers,
+    });
+    expect(approveRes.statusCode).toBe(200);
+    expect(approveRes.json().data.status).toBe('APPROVED');
+    expect(approveRes.json().data.balance.availableHours).toBe(3);
+    expect(sentMessages.some((m) => m.text.includes('TĂNG CA ĐÃ ĐƯỢC DUYỆT') && m.text.includes('3012'))).toBe(true);
+
+    const tsAfter = await container.services.timesheets.getPeriodView({
+      department: 'BD',
+      year: 2026,
+      month: 11,
+    });
+    const workerRowAfter = tsAfter.rows.find((r) => r.employeeCode === '3012')!;
+    expect(workerRowAfter.cells.find((c) => c.date === '2026-11-18')?.overtimeHours).toBe(3);
+
+    // 3. Re-approve same record -> 409 Conflict, no double credit
+    const dupApproveRes = await app.inject({
+      method: 'POST',
+      url: `/api/overtime/${recWorker18.id}/approve`,
+      headers,
+    });
+    expect(dupApproveRes.statusCode).toBe(409);
+    expect(dupApproveRes.json().error.code).toBe('OVERTIME_ALREADY_DECIDED');
+    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(3);
+
+    // 4. Reject recWorker19: missing reason -> 400; valid reason -> REJECTED, 0h added, Zalo notified, PATCH blocked (409)
+    const badReject = await app.inject({
+      method: 'POST',
+      url: `/api/overtime/${recWorker19.id}/reject`,
+      headers,
+      payload: { rejectionReason: '   ' },
+    });
+    expect(badReject.statusCode).toBe(400);
+
+    const rejectRes = await app.inject({
+      method: 'POST',
+      url: `/api/overtime/${recWorker19.id}/reject`,
+      headers,
+      payload: { rejectionReason: 'Không có kế hoạch tăng ca' },
+    });
+    expect(rejectRes.statusCode).toBe(200);
+    expect(rejectRes.json().data.status).toBe('REJECTED');
+    expect(rejectRes.json().data.rejectionReason).toBe('Không có kế hoạch tăng ca');
+    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(3);
+    expect(sentMessages.some((m) => m.text.includes('TĂNG CA BỊ TỪ CHỐI') && m.text.includes('Không có kế hoạch tăng ca'))).toBe(true);
+
+    const editRejectedRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/overtime/${recWorker19.id}`,
+      headers,
+      payload: { workDescription: 'Cố sửa đơn từ chối' },
+    });
+    expect(editRejectedRes.statusCode).toBe(409);
+    expect(editRejectedRes.json().error.code).toBe('OVERTIME_REJECTED_IMMUTABLE');
+
+    // 5. Batch approve mixed [recLeader18 (PENDING), recWorker18 (already APPROVED)]
+    const batchRes = await app.inject({
+      method: 'POST',
+      url: '/api/overtime/batch-approve',
+      headers,
+      payload: { ids: [recLeader18.id, recWorker18.id] },
+    });
+    expect(batchRes.statusCode).toBe(200);
+    expect(batchRes.json().data.approvedCount).toBe(1);
+    expect(batchRes.json().data.failedCount).toBe(1);
+    expect(container.services.overtime.getBalance(empLeader.id).availableHours).toBe(5);
+
+    // 6. Test rich filters (search unaccented, teamName, position, source, status=PROCESSED, sortBy/sortDir, pagination)
+    const searchFiltered = await app.inject({
+      method: 'GET',
+      url: `/api/overtime?status=PROCESSED&search=${encodeURIComponent('nhat minh')}&teamName=${encodeURIComponent('Tổ Máy')}&position=${encodeURIComponent('Kỹ thuật viên')}&source=ZALO&sortBy=workDate&sortDir=asc&page=1&limit=1`,
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+    });
+    expect(searchFiltered.statusCode).toBe(200);
+    const sfBody = searchFiltered.json();
+    expect(sfBody.meta.total).toBe(2);
+    expect(sfBody.data).toHaveLength(1);
+    expect(sfBody.data[0].workDate).toBe('2026-11-18');
+    expect(sfBody.meta.pendingTotal).toBe(0);
+    expect(sfBody.meta.summary).toMatchObject({
+      totalRecords: 2,
+      approvedHours: 3,
+      pendingHours: 0,
+      employeeCount: 1,
+    });
+
+    // 7. Export Excel only includes APPROVED records matching filters
+    const exportRes = await app.inject({
+      method: 'GET',
+      url: `/api/overtime/export?teamName=${encodeURIComponent('Tổ Máy')}`,
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${cookieVal}` },
+    });
+    expect(exportRes.statusCode).toBe(200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(exportRes.rawPayload as unknown as ArrayBuffer);
+    const ws = wb.worksheets[0]!;
+    const exportedText: string[] = [];
+    ws.eachRow((row) => {
+      row.eachCell((cell) => {
+        exportedText.push(String(cell.value ?? ''));
+      });
+    });
+    expect(exportedText.join(' | ')).toContain('Bảo trì hệ thống điện');
+    expect(exportedText.join(' | ')).not.toContain('Cắt cỏ bổ sung');
+  });
+
+  it('prevents comp-hour ledger leak/SQLITE_CONSTRAINT_UNIQUE on approved leave edits, enforces bot department restriction on tc, and clears stale time range when editing hours', async () => {
+    const { container, adminActor, empLeader, empWorker, sentMessages } = await setupContext();
+
+    // Seed +8h comp hours for empWorker via ADMIN overtime
+    const otSeed = container.services.overtime.recordBatch(
+      {
+        employeeCodes: ['3012'],
+        workDate: '2026-11-15',
+        startTime: '17:00',
+        endTime: '21:00',
+        workDescription: 'Tăng ca buổi 1',
+        source: 'ADMIN',
+      },
+      adminActor,
+    );
+    container.services.overtime.recordBatch(
+      {
+        employeeCodes: ['3012'],
+        workDate: '2026-11-16',
+        startTime: '17:00',
+        endTime: '21:00',
+        workDescription: 'Tăng ca buổi 2',
+        source: 'ADMIN',
+      },
+      adminActor,
+    );
+    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(8);
+
+    // Editing hours without startTime/endTime clears stale startTime/endTime
+    const otRecId = otSeed.succeeded[0]!.record.id;
+    const patchedOt = container.services.overtime.updateRecord(otRecId, { hours: 5 }, adminActor);
+    expect(patchedOt.hours).toBe(5);
+    expect(patchedOt.startTime).toBeNull();
+    expect(patchedOt.endTime).toBeNull();
+    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(9);
+
+    // 1. Create & approve 4h COMPENSATORY leave -> balance = 5h
+    const createdLeave = container.services.leaveRequests.create(
+      {
+        employeeCode: '3012',
+        leaveType: 'COMPENSATORY',
+        session: 'MORNING',
+        startDate: '2026-11-20',
+        endDate: '2026-11-20',
+        compHours: 4,
+        reason: 'Nghỉ bù lần 1',
+        source: 'ADMIN',
+      },
+      adminActor,
+    );
+    const leaveId = createdLeave.request.id;
+    container.services.approvals.approve(leaveId, adminActor);
+    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(5);
+
+    // Increase compHours 4h -> 6h -> balance = 3h
+    container.services.leaveRequests.updateByAdmin(
+      leaveId,
+      { session: 'FULL_DAY', compHours: 6 },
+      adminActor,
+    );
+    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(3);
+
+    // Switch COMPENSATORY -> UNPAID (+6h refunded) -> balance = 9h
+    container.services.leaveRequests.updateByAdmin(
+      leaveId,
+      { leaveType: 'UNPAID', session: 'FULL_DAY' },
+      adminActor,
+    );
+    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(9);
+
+    // Switch back UNPAID -> COMPENSATORY (6h) -> must NOT throw SQLITE_CONSTRAINT_UNIQUE
+    container.services.leaveRequests.updateByAdmin(
+      leaveId,
+      { leaveType: 'COMPENSATORY', session: 'FULL_DAY', compHours: 6 },
+      adminActor,
+    );
+    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(3);
+
+    // Cancel/delete approved leave -> full 6h refunded (balance restored to 9h, zero leak)
+    container.services.leaveRequests.deleteByAdmin(leaveId, adminActor);
+    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(9);
+
+    // 2. Department-restricted bot rejects Zalo `tc` for employee in another department
+    const otherEmp = container.services.employees.create(
+      { employeeCode: '9001', fullName: 'Nhân Sự Ngoài Bộ Phận', department: 'HCNS' },
+      adminActor,
+    );
+    const restrictedBot = await container.services.zaloBots.create(
+      {
+        code: 'bd-restricted',
+        name: 'Bot BD Restricted',
+        department: 'BD',
+        mode: 'webhook',
+        botScope: 'LEAVE',
+        botToken: '123456:restricted-token',
+        webhookSecret: 'secret-12345678',
+        restrictToDepartment: true,
+        isActive: true,
+      },
+      adminActor,
+    );
+    container.integrations.zaloBotManager.syncLoadedBots();
+    container.services.zaloGroups.create(
+      {
+        zaloGroupId: 'grp-bd-restricted',
+        name: 'Nhóm BD Restricted',
+        botId: restrictedBot.id,
+        groupType: 'LEAVE',
+        isActive: true,
+      },
+      adminActor,
+    );
+    container.repositories.employees.upsertZaloBotLink({
+      id: 'link-leader-restricted',
+      employeeId: empLeader.id,
+      botId: restrictedBot.id,
+      zaloUserId: 'z-2003',
+      now: DEFAULT_TEST_NOW,
+    });
+
+    const msgBefore = sentMessages.length;
+    container.repositories.zaloInbox.enqueue({
+      botId: restrictedBot.id,
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-tc-cross-dept',
+      zaloChatId: 'grp-bd-restricted',
+      zaloUserId: 'z-2003',
+      payload: makeGroupMsg(
+        'msg-tc-cross-dept',
+        'z-2003',
+        'grp-bd-restricted',
+        'tc 9001 18/11 17:00-19:00 Tăng ca ngoài bộ phận',
+      ),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
+    await container.integrations.zaloWorker.drainAvailable();
+
+    expect(sentMessages[msgBefore]!.text).toContain('Không thuộc phòng BD');
+    expect(container.services.overtime.listRecords({ employeeId: otherEmp.id, page: 1, limit: 10 }).total).toBe(0);
   });
 });

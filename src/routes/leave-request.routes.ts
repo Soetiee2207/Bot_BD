@@ -11,6 +11,7 @@ export function registerLeaveRequestRoutes(app: FastifyInstance, container: AppC
     scope.addHook('preHandler', requireAdmin);
 
     scope.get('/api/leave-requests', controller.list);
+    scope.get('/api/leave-requests/export', controller.exportExcel);
     scope.get('/api/leave-requests/:id', controller.detail);
     scope.post('/api/leave-requests', controller.create);
     scope.patch('/api/leave-requests/:id', controller.update);

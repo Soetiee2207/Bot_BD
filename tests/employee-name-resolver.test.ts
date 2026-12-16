@@ -134,7 +134,7 @@ describe('EmployeeNameResolver', () => {
   });
 
   it('handles real BD duplicate given names safely with senderTeamName and AMBIGUOUS', () => {
-    // hương: Tổ Phun tưới -> Lê Thị Hương; Tổ Máy -> AMBIGUOUS (Bùi Thị Hương & Hoàng Thị Mai Hương)
+    // hương: Tổ Phun tưới -> Lê Thị Hương; Tổ Máy: plain "Hương" -> Bùi Thị Hương (2028), "bà Hương"/"Hương bunker" -> Hoàng Thị Mai Hương (2045)
     const huongPhunTuoi = resolveEmployeeName('Hương', BD_EMPLOYEES, {
       senderTeamName: 'Tổ Phun tưới & BVTV',
     });
@@ -142,12 +142,16 @@ describe('EmployeeNameResolver', () => {
     if (huongPhunTuoi.status === 'MATCHED') expect(huongPhunTuoi.employee.employeeCode).toBe('2006');
 
     const huongToMay = resolveEmployeeName('Hương', BD_EMPLOYEES, { senderTeamName: 'Tổ Máy' });
-    expect(huongToMay.status).toBe('AMBIGUOUS');
-    if (huongToMay.status === 'AMBIGUOUS') {
-      expect(huongToMay.candidates.map((c) => c.employeeCode)).toEqual(['2028', '2045']);
-      expect(huongToMay.message).toContain('Bùi Thị Hương (Tổ Máy)');
-      expect(huongToMay.message).toContain('Hoàng Thị Mai Hương (Tổ Máy)');
-    }
+    expect(huongToMay.status).toBe('MATCHED');
+    if (huongToMay.status === 'MATCHED') expect(huongToMay.employee.employeeCode).toBe('2028');
+
+    const baHuongToMay = resolveEmployeeName('bà Hương', BD_EMPLOYEES, { senderTeamName: 'Tổ Máy' });
+    expect(baHuongToMay.status).toBe('MATCHED');
+    if (baHuongToMay.status === 'MATCHED') expect(baHuongToMay.employee.employeeCode).toBe('2045');
+
+    const huongBunkerToMay = resolveEmployeeName('Hương bunker', BD_EMPLOYEES, { senderTeamName: 'Tổ Máy' });
+    expect(huongBunkerToMay.status).toBe('MATCHED');
+    if (huongBunkerToMay.status === 'MATCHED') expect(huongBunkerToMay.employee.employeeCode).toBe('2045');
 
     // hung: accented Hưng vs Hùng -> matched; unaccented hung -> AMBIGUOUS
     const hungSac = resolveEmployeeName('Hưng', BD_EMPLOYEES, { senderTeamName: 'Tổ Máy' });

@@ -1,7 +1,14 @@
 import { inImmediateTransaction, type Db } from '../database/connection.js';
-import { compareIsoDates, inclusiveDayCount, isoWeekKey, todayIn } from '../domain/calendar.js';
+import {
+  compareIsoDates,
+  formatIsoWeekRangeVn,
+  inclusiveDayCount,
+  isoWeekKey,
+  todayIn,
+} from '../domain/calendar.js';
 import { isCompHoursEnforced } from '../domain/comp-hours-policy.js';
-import type { LeaveRequest } from '../domain/entities.js';
+import { buildApprovedLeaveExcelBuffer } from '../integrations/leave/leave-requests.excel.js';
+import type { Employee, LeaveRequest } from '../domain/entities.js';
 import {
   LEAVE_TYPE_LABELS,
   TYPES_REQUIRING_REASON,
@@ -25,6 +32,7 @@ import {
 import { newId } from '../shared/ids.js';
 import { parseOrThrow } from '../validators/common.js';
 import {
+  leaveExportQuerySchema,
   leaveListQuerySchema,
   leaveRequestAdminUpdateSchema,
   leaveRequestCreateSchema,
@@ -255,7 +263,7 @@ export class LeaveRequestService {
       ...base,
       status: 'REJECTED',
       decidedAt: now,
-      rejectionReason: `Đã sử dụng hết hạn mức nghỉ tuần trong tuần ${weekKey} (tối đa 1 ngày / ${WEEKLY_MAX_UNITS_PER_WEEK} buổi mỗi tuần).`,
+      rejectionReason: `Đã sử dụng hết hạn mức nghỉ tuần (${formatIsoWeekRangeVn(weekKey)}, tối đa 1 ngày / ${WEEKLY_MAX_UNITS_PER_WEEK} buổi mỗi tuần).`,
     };
     this.requests.insert(rejected);
     this.audit.record(ctx, AUDIT_ACTIONS.LEAVE_WEEKLY_AUTO_REJECTED, { type: 'leave_request', id: rejected.id }, {
@@ -287,6 +295,110 @@ export class LeaveRequestService {
       offset: (q.page - 1) * q.limit,
     });
     return { items, total, page: q.page, limit: q.limit };
+  }
+
+  async exportApprovedExcel(
+    rawQuery: unknown,
+    options?: {
+      departmentScope?: string | null;
+      adminNamesById?: Map<string, string>;
+    },
+  ): Promise<{ buffer: Buffer; fileName: string; rowCount: number }> {
+    const q = parseOrThrow(leaveExportQuerySchema, rawQuery ?? {});
+    if (q.from && q.to && q.from > q.to) {
+      throw new ValidationError('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
+    }
+
+    const effectiveDepartment = options?.departmentScope?.trim() || q.department || undefined;
+    const { items } = this.requests.list({
+      status: 'APPROVED',
+      leaveType: q.leaveType,
+      employeeId: q.employeeId,
+      department: effectiveDepartment,
+      position: q.position || undefined,
+      from: q.from,
+      to: q.to,
+      limit: 5000,
+      offset: 0,
+    });
+
+    const empCache = new Map<string, Employee | null>();
+    const resolveEmp = (employeeId: string): Employee | null => {
+      if (!empCache.has(employeeId)) {
+        try {
+          empCache.set(employeeId, this.employees.getById(employeeId));
+        } catch {
+          empCache.set(employeeId, null);
+        }
+      }
+      return empCache.get(employeeId) ?? null;
+    };
+
+    const enriched = items
+      .map((req) => ({ req, employee: resolveEmp(req.employeeId) }))
+      .sort((a, b) => {
+        const byStart = a.req.startDate.localeCompare(b.req.startDate);
+        if (byStart !== 0) return byStart;
+        const teamA = a.employee?.teamName ?? '';
+        const teamB = b.employee?.teamName ?? '';
+        const byTeam = teamA.localeCompare(teamB, 'vi');
+        if (byTeam !== 0) return byTeam;
+        const nameA = a.employee?.fullName ?? a.req.employeeId;
+        const nameB = b.employee?.fullName ?? b.req.employeeId;
+        return nameA.localeCompare(nameB, 'vi');
+      });
+
+    const distinctDepts = Array.from(
+      new Set(
+        enriched
+          .map(({ employee }) => employee?.department?.trim())
+          .filter((d): d is string => Boolean(d)),
+      ),
+    );
+    const departmentLabel =
+      effectiveDepartment || (distinctDepts.length === 1 ? distinctDepts[0] : 'Toàn công ty');
+
+    const todayIso = todayIn(this.options.businessTimezone, this.clock.now());
+    const adminNames = options?.adminNamesById ?? new Map<string, string>();
+    const buffer = await buildApprovedLeaveExcelBuffer({
+      departmentLabel,
+      fromDate: q.from,
+      toDate: q.to,
+      leaveTypeFilter: q.leaveType,
+      generatedDateIso: todayIso,
+      timezone: this.options.businessTimezone,
+      rows: enriched.map(({ req, employee }) => ({
+        employeeCode: employee?.employeeCode ?? '—',
+        fullName: employee?.fullName ?? req.employeeId,
+        position: employee?.position ?? '',
+        teamName: employee?.teamName ?? '',
+        leaveType: req.leaveType,
+        startDate: req.startDate,
+        endDate: req.endDate,
+        session: req.session,
+        dayCount: req.dayCount,
+        durationUnits: req.durationUnits,
+        compHours: req.compHours,
+        reason: req.reason,
+        decidedByName: req.decidedBy ? (adminNames.get(req.decidedBy) ?? req.decidedBy) : 'Tự động',
+        decidedAt: req.decidedAt,
+      })),
+    });
+
+    const rangePart =
+      q.from && q.to
+        ? `${q.from}_den_${q.to}`
+        : q.from
+          ? `tu_${q.from}`
+          : q.to
+            ? `den_${q.to}`
+            : todayIso;
+
+    return {
+      buffer,
+      fileName: `Don_Xin_Nghi_Da_Duyet_${rangePart}.xlsx`,
+      rowCount: enriched.length,
+    };
   }
 
   getWeeklyUsedUnits(employeeId: string, weekKey: string): number {
@@ -692,7 +804,11 @@ export class LeaveRequestService {
       ) {
         const balance = this.overtime.getBalance(current.employeeId);
         const currentHeld =
-          current.leaveType === 'COMPENSATORY' && current.compHours ? current.compHours : 0;
+          current.leaveType === 'COMPENSATORY' &&
+          current.compHours &&
+          isCompHoursEnforced(current.startDate)
+            ? current.compHours
+            : 0;
         if (nextCompHours > balance.usableHours + currentHeld + 0.001) {
           throw new BusinessRuleError(
             `Không đủ giờ nghỉ bù khả dụng (còn ${formatCompHoursNumber(balance.usableHours + currentHeld)}h, yêu cầu ${formatCompHoursNumber(nextCompHours)}h).`,

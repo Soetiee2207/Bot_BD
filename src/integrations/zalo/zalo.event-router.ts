@@ -1,4 +1,5 @@
 import { isoWeekKey, todayIn, yearOf } from '../../domain/calendar.js';
+import { formatLateDurationVn } from '../../domain/work-report-deadline.js';
 import { sameDepartment } from '../../domain/department.js';
 import {
   WORK_REPORT_TEAM_LABELS,
@@ -1401,6 +1402,10 @@ export class ZaloEventRouter {
         lines.push(`❌ ${emp.employeeCode} - ${emp.fullName} | Đang ngừng hoạt động.`);
         continue;
       }
+      if (bot?.restrictToDepartment && !sameDepartment(emp.department, bot.department)) {
+        lines.push(`❌ ${emp.employeeCode} - ${emp.fullName} | Không thuộc phòng ${bot.department}.`);
+        continue;
+      }
       matchedCodes.push(emp.employeeCode);
     }
 
@@ -1426,20 +1431,31 @@ export class ZaloEventRouter {
       const dateDdMm = `${parsed.workDate.slice(8, 10)}/${parsed.workDate.slice(5, 7)}`;
       const timeRangeLabel = `${parsed.startTime}-${parsed.endTime}`;
       const successLines: string[] = [];
+      let hasPending = false;
       for (const s of batch.succeeded) {
         succeededCount += 1;
         const recRange =
           s.record.startTime && s.record.endTime
             ? `${s.record.startTime}-${s.record.endTime}`
             : timeRangeLabel;
-        successLines.push(
-          `✅ ${s.employee.employeeCode} - ${s.employee.fullName} | Tăng ca ${dateDdMm} (${recRange}): +${formatCompHoursNumber(s.record.hours)}h (Quỹ: ${formatCompHoursNumber(s.balance.availableHours)}h)`,
-        );
+        if (s.record.status === 'PENDING') {
+          hasPending = true;
+          successLines.push(
+            `⏳ ${s.employee.employeeCode} - ${s.employee.fullName} | Tăng ca ${dateDdMm} (${recRange}): +${formatCompHoursNumber(s.record.hours)}h (Chờ duyệt • Quỹ hiện có: ${formatCompHoursNumber(s.balance.availableHours)}h)`,
+          );
+        } else {
+          successLines.push(
+            `✅ ${s.employee.employeeCode} - ${s.employee.fullName} | Tăng ca ${dateDdMm} (${recRange}): +${formatCompHoursNumber(s.record.hours)}h (Quỹ: ${formatCompHoursNumber(s.balance.availableHours)}h)`,
+          );
+        }
       }
       for (const f of batch.failed) {
         successLines.push(`❌ ${f.employeeCode} | ${f.reason}`);
       }
       lines.unshift(...successLines);
+      if (hasPending) {
+        lines.push('ℹ️ Giờ nghỉ bù sẽ được cộng sau khi Quản lý duyệt trên Web.');
+      }
     }
 
     return { lines, succeededCount };
@@ -1739,6 +1755,11 @@ export class ZaloEventRouter {
         replyLines.push(`${idx + 1}. ${item.content}`);
       });
     }
+    if (res.lateSeconds > 0) {
+      replyLines.push(
+        `⏰ Lưu ý: Nộp muộn ${formatLateDurationVn(res.lateSeconds)} (so với mốc ${res.deadlineTime}).`,
+      );
+    }
 
     await this.sendReplyAndTrack(client, inboxEvent, chatId, replyLines.join('\n'));
     return { action: 'WORK_REPORT_SAVED' };
@@ -1839,6 +1860,11 @@ export class ZaloEventRouter {
     ];
     if (res.approvedLeaveSummary.length > 0) {
       replyLines.push(`🏖️ Nhân sự đã duyệt nghỉ: ${res.approvedLeaveSummary.join(', ')}`);
+    }
+    if (res.lateSeconds > 0) {
+      replyLines.push(
+        `⏰ Lưu ý: Nộp muộn ${formatLateDurationVn(res.lateSeconds)} (so với mốc ${res.deadlineTime}).`,
+      );
     }
 
     await this.sendReplyAndTrack(client, inboxEvent, chatId, replyLines.join('\n'));

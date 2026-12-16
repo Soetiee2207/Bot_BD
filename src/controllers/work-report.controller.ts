@@ -88,4 +88,25 @@ export class WorkReportController {
     reply.header('Content-Disposition', `attachment; filename="${fileName}"`);
     return reply.code(200).send(buffer);
   };
+
+  getDeadlineSettings = async (_request: FastifyRequest, reply: FastifyReply) => {
+    const data = this.container.services.workReports.getDeadlineSettings();
+    return reply.code(200).send({ data });
+  };
+
+  updateDeadlineSettings = async (request: FastifyRequest, reply: FastifyReply) => {
+    const data = this.container.services.workReports.updateDeadlineSettings(
+      request.body,
+      request.actor!,
+    );
+    return reply.code(200).send({ data });
+  };
+
+  triggerDeadlineAlertCheck = async (request: FastifyRequest, reply: FastifyReply) => {
+    const res = await this.container.integrations.workReportDeadlineScheduler.checkAndSendAlert({
+      force: true,
+      ctx: request.actor!,
+    });
+    return reply.code(200).send({ data: res });
+  };
 }

@@ -1,40 +1,64 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AppContainer } from '../container.js';
-import { sameDepartment } from '../domain/department.js';
+import type { Employee, EmployeeCompHoursSummary, OvertimeRecord } from '../domain/entities.js';
+import { formatOvertimeDecisionMessage } from '../integrations/zalo/zalo.formatter.js';
 import { assertDepartmentAccess, getDepartmentScope } from '../security/http-auth.js';
-import { idParamSchema, parseOrThrow } from '../validators/common.js';
 import { ValidationError } from '../shared/errors.js';
+import { idParamSchema, parseOrThrow } from '../validators/common.js';
+
+const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+function presentOvertimeItem(
+  item: OvertimeRecord,
+  employee: Employee | null | undefined,
+  adminNamesById?: Map<string, string>,
+) {
+  return {
+    id: item.id,
+    employeeId: item.employeeId,
+    employee: employee
+      ? {
+          id: employee.id,
+          employeeCode: employee.employeeCode,
+          fullName: employee.fullName,
+          position: employee.position,
+          teamName: employee.teamName,
+        }
+      : null,
+    workDate: item.workDate,
+    startTime: item.startTime,
+    endTime: item.endTime,
+    hours: item.hours,
+    workDescription: item.workDescription,
+    status: item.status,
+    decidedBy: item.decidedBy,
+    decidedByName: item.decidedBy ? (adminNamesById?.get(item.decidedBy) ?? null) : null,
+    decidedAt: item.decidedAt,
+    rejectionReason: item.rejectionReason,
+    recordedByEmployeeId: item.recordedByEmployeeId,
+    source: item.source,
+    createdAt: item.createdAt,
+  };
+}
 
 export class OvertimeController {
   constructor(private readonly container: AppContainer) {}
 
+  private getAdminNamesMap(): Map<string, string> {
+    return new Map(this.container.repositories.admins.list().map((a) => [a.id, a.fullName]));
+  }
+
   list = async (request: FastifyRequest, reply: FastifyReply) => {
     const scope = getDepartmentScope(request);
-    const { items, total, page, limit } = this.container.services.overtime.listRecords(request.query);
-    const scopedItems = scope
-      ? items.filter((item) => item.employee && sameDepartment(item.employee.department, scope))
-      : items;
+    const { items, total, page, limit, summary, pendingTotal } =
+      this.container.services.overtime.listRecords(request.query, {
+        departmentScope: scope,
+      });
+    const adminNamesById = this.getAdminNamesMap();
+
     return reply.code(200).send({
-      data: scopedItems.map((item) => ({
-        id: item.id,
-        employeeId: item.employeeId,
-        employee: item.employee
-          ? {
-              id: item.employee.id,
-              employeeCode: item.employee.employeeCode,
-              fullName: item.employee.fullName,
-              teamName: item.employee.teamName,
-            }
-          : null,
-        workDate: item.workDate,
-        startTime: item.startTime,
-        endTime: item.endTime,
-        hours: item.hours,
-        workDescription: item.workDescription,
-        source: item.source,
-        createdAt: item.createdAt,
-      })),
-      meta: { total: scope ? scopedItems.length : total, page, limit },
+      data: items.map((item) => presentOvertimeItem(item, item.employee, adminNamesById)),
+      meta: { total, page, limit, summary, pendingTotal },
     });
   };
 
@@ -85,24 +109,78 @@ export class OvertimeController {
     });
   };
 
+  approve = async (request: FastifyRequest, reply: FastifyReply) => {
+    const { id } = parseOrThrow(idParamSchema, request.params);
+    const current = this.container.services.overtime.getById(id);
+    const emp = this.container.repositories.employees.findById(current.employeeId);
+    assertDepartmentAccess(request, emp?.department);
+
+    const result = this.container.services.overtime.approveRecord(id, request.actor!);
+    await this.notifyZaloOvertimeDecisionIfApplicable(
+      request,
+      result.record,
+      result.employee,
+      result.balance,
+    );
+    const adminNamesById = this.getAdminNamesMap();
+    return reply.code(200).send({
+      data: {
+        ...presentOvertimeItem(result.record, result.employee, adminNamesById),
+        balance: result.balance,
+      },
+    });
+  };
+
+  reject = async (request: FastifyRequest, reply: FastifyReply) => {
+    const { id } = parseOrThrow(idParamSchema, request.params);
+    const current = this.container.services.overtime.getById(id);
+    const emp = this.container.repositories.employees.findById(current.employeeId);
+    assertDepartmentAccess(request, emp?.department);
+
+    const result = this.container.services.overtime.rejectRecord(id, request.body, request.actor!);
+    await this.notifyZaloOvertimeDecisionIfApplicable(request, result.record, result.employee);
+    const adminNamesById = this.getAdminNamesMap();
+    return reply.code(200).send({
+      data: presentOvertimeItem(result.record, result.employee, adminNamesById),
+    });
+  };
+
+  batchApprove = async (request: FastifyRequest, reply: FastifyReply) => {
+    const scope = getDepartmentScope(request);
+    const result = this.container.services.overtime.batchApprove(request.body, request.actor!, {
+      departmentScope: scope,
+    });
+    for (const item of result.approved) {
+      await this.notifyZaloOvertimeDecisionIfApplicable(
+        request,
+        item.record,
+        item.employee,
+        item.balance,
+      );
+    }
+    const adminNamesById = this.getAdminNamesMap();
+    return reply.code(200).send({
+      data: {
+        approved: result.approved.map((item) => ({
+          ...presentOvertimeItem(item.record, item.employee, adminNamesById),
+          balance: item.balance,
+        })),
+        failed: result.failed,
+        approvedCount: result.approvedCount,
+        failedCount: result.failedCount,
+      },
+    });
+  };
+
   update = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
     const current = this.container.services.overtime.getById(id);
     const emp = this.container.repositories.employees.findById(current.employeeId);
     assertDepartmentAccess(request, emp?.department);
     const updated = this.container.services.overtime.updateRecord(id, request.body, request.actor!);
+    const adminNamesById = this.getAdminNamesMap();
     return reply.code(200).send({
-      data: {
-        ...updated,
-        employee: emp
-          ? {
-              id: emp.id,
-              employeeCode: emp.employeeCode,
-              fullName: emp.fullName,
-              teamName: emp.teamName,
-            }
-          : null,
-      },
+      data: presentOvertimeItem(updated, emp, adminNamesById),
     });
   };
 
@@ -130,4 +208,100 @@ export class OvertimeController {
     const result = this.container.services.overtime.adjustCompHours(id, request.body, request.actor!);
     return reply.code(201).send({ data: result });
   };
+
+  exportExcel = async (request: FastifyRequest, reply: FastifyReply) => {
+    const scope = getDepartmentScope(request);
+    const file = await this.container.services.overtime.exportExcel(request.query, {
+      departmentScope: scope,
+      businessTimezone: this.container.config.businessTimezone,
+    });
+
+    return reply
+      .code(200)
+      .header('Content-Type', XLSX_MIME_TYPE)
+      .header('Content-Disposition', `attachment; filename="${file.fileName}"`)
+      .header('Content-Length', String(file.buffer.length))
+      .send(file.buffer);
+  };
+
+  private async notifyZaloOvertimeDecisionIfApplicable(
+    request: FastifyRequest,
+    record: OvertimeRecord,
+    employee: Employee | null,
+    balance?: EmployeeCompHoursSummary | null,
+  ): Promise<void> {
+    const botManager = this.container.integrations.zaloBotManager;
+
+    const group =
+      record.source === 'ZALO' && record.zaloGroupId
+        ? this.container.repositories.zaloGroups.findById(record.zaloGroupId)
+        : null;
+
+    const resolvedBot =
+      (record.zaloBotId ? botManager.getBot(record.zaloBotId) : null) ??
+      (group?.botId ? botManager.getBot(group.botId) : null) ??
+      (employee?.department ? botManager.findActiveBotByDepartment(employee.department) : null) ??
+      botManager.getDefaultBot();
+
+    const hasActiveBot =
+      resolvedBot !== null && resolvedBot.isActive && resolvedBot.mode !== 'disabled';
+    if (resolvedBot !== null && !hasActiveBot) {
+      return;
+    }
+    if (!hasActiveBot && this.container.config.zalo.mode === 'disabled') {
+      return;
+    }
+
+    const client = resolvedBot
+      ? botManager.getClient(resolvedBot.id)
+      : this.container.integrations.zaloClient;
+    const text = formatOvertimeDecisionMessage(employee, record, balance);
+    let sentGroupChatId: string | null = null;
+
+    if (group) {
+      try {
+        sentGroupChatId = group.zaloGroupId;
+        await client.sendMessage({
+          chat_id: group.zaloGroupId,
+          text,
+        });
+      } catch (err) {
+        request.log.warn(
+          {
+            overtimeRecordId: record.id,
+            botId: resolvedBot?.id ?? null,
+            target: 'group',
+            err: err instanceof Error ? err.message : String(err),
+          },
+          'Failed to send Zalo group overtime decision notification (decision already committed in SQLite)',
+        );
+      }
+    }
+
+    const directZaloUserId = employee
+      ? this.container.services.employees.getZaloUserIdForBot(
+          employee.id,
+          resolvedBot?.id ?? record.zaloBotId ?? null,
+        )
+      : null;
+    if (employee && directZaloUserId && directZaloUserId !== sentGroupChatId) {
+      try {
+        await client.sendMessage({
+          chat_id: directZaloUserId,
+          text,
+        });
+      } catch (err) {
+        request.log.warn(
+          {
+            overtimeRecordId: record.id,
+            botId: resolvedBot?.id ?? null,
+            target: 'direct',
+            employeeId: employee.id,
+            err: err instanceof Error ? err.message : String(err),
+          },
+          'Failed to send Zalo direct 1-1 overtime decision notification (decision already committed in SQLite)',
+        );
+      }
+    }
+  }
 }

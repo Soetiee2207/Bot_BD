@@ -1,9 +1,11 @@
+import { formatIsoWeekRangeVn } from '../../domain/calendar.js';
 import type { LeaveSession } from '../../domain/leave.js';
 import type {
   Employee,
   EmployeeCompHoursSummary,
   LeaveBalanceSummary,
   LeaveRequest,
+  OvertimeRecord,
 } from '../../domain/entities.js';
 import {
   LEAVE_SESSION_LABELS,
@@ -367,7 +369,7 @@ export function formatZaloLookupReply(
   const compPending = formatCompHoursNumber(compHoursSummary?.pendingHours ?? 0);
 
   const bodyLines: string[] = [
-    `• Nghỉ tuần (${weekKey}): đã dùng ${unitsToDays(weeklyUsedUnits)}/${unitsToDays(weeklyMaxUnits)} ngày (còn ${unitsToDays(weeklyRemaining)} ngày)`,
+    `• Nghỉ tuần (${formatIsoWeekRangeVn(weekKey)}): đã dùng ${unitsToDays(weeklyUsedUnits)}/${unitsToDays(weeklyMaxUnits)} ngày (còn ${unitsToDays(weeklyRemaining)} ngày)`,
   ];
 
   if (annualSummary) {
@@ -480,5 +482,38 @@ export function formatZaloCancelReply(
     `✅ [ĐÃ HỦY] ${employee.employeeCode} - ${employee.fullName} | ${LEAVE_TYPE_LABELS[cancelled.leaveType]} ${dateText} (${durationText})`,
   ];
   if (extraNote) lines.push(extraNote);
+  return finalizeZaloReply(lines);
+}
+
+export function formatOvertimeDecisionMessage(
+  employee: Employee | null | undefined,
+  record: OvertimeRecord,
+  balance?: EmployeeCompHoursSummary | null,
+): string {
+  const empText = employee ? `${employee.employeeCode} - ${employee.fullName}` : record.employeeId;
+  const dateVn = formatIsoDateVn(record.workDate);
+  const hoursStr = formatCompHoursNumber(record.hours);
+  const timeRange =
+    record.startTime && record.endTime ? `${record.startTime}-${record.endTime} • ` : '';
+
+  if (record.status === 'APPROVED') {
+    const lines = [
+      '✅ TĂNG CA ĐÃ ĐƯỢC DUYỆT',
+      `• Nhân viên: ${empText}`,
+      `• Ngày: ${dateVn} (${timeRange}+${hoursStr}h)`,
+      `• Công việc: ${record.workDescription}`,
+    ];
+    if (balance) {
+      lines.push(`• Quỹ giờ nghỉ bù mới: ${formatCompHoursNumber(balance.availableHours)}h`);
+    }
+    return finalizeZaloReply(lines);
+  }
+
+  const lines = [
+    '❌ TĂNG CA BỊ TỪ CHỐI',
+    `• Nhân viên: ${empText}`,
+    `• Ngày: ${dateVn} (${timeRange}${hoursStr}h)`,
+    `• Lý do từ chối: ${record.rejectionReason?.trim() || 'Không có lý do cụ thể'}`,
+  ];
   return finalizeZaloReply(lines);
 }

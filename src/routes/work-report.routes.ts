@@ -12,6 +12,9 @@ export function registerWorkReportRoutes(app: FastifyInstance, container: AppCon
 
     scope.get('/api/work-reports', controller.getDaily);
     scope.get('/api/work-reports/download', controller.download);
+    scope.get('/api/work-reports/deadline-settings', controller.getDeadlineSettings);
+    scope.put('/api/work-reports/deadline-settings', controller.updateDeadlineSettings);
+    scope.post('/api/work-reports/deadline-alert/check', controller.triggerDeadlineAlertCheck);
 
     scope.get('/api/work-reports/templates', controller.listTemplates);
     scope.post('/api/work-reports/templates', { bodyLimit: 25 * 1024 * 1024 }, controller.uploadTemplate);

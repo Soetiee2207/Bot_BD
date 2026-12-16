@@ -1,8 +1,28 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Check, Clock, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Download,
+  Eye,
+  Loader2,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -12,6 +32,13 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
   Table,
   TableBody,
   TableCell,
@@ -19,15 +46,42 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
-import { getTodayVietnamDate } from '@/lib/date-vn';
+import { OvertimeDetailDialog } from '@/components/overtime/overtime-detail-dialog';
+import { OvertimeRejectDialog } from '@/components/overtime/overtime-reject-dialog';
+import {
+  OVERTIME_PROCESSED_STATUS_OPTIONS,
+  OvertimeStatusBadge,
+} from '@/components/overtime/overtime-status-badge';
+import {
+  addDaysIso,
+  formatDdMmYyyy,
+  formatShortDateTimeVn,
+  getTodayVietnamDate,
+} from '@/lib/date-vn';
+import { adminUserService } from '@/services/admin-user.service';
 import { normalizeApiError } from '@/services/api.client';
 import { employeeService } from '@/services/employee.service';
 import { overtimeService } from '@/services/overtime.service';
 import type { Employee } from '@/types/employee.types';
-import type { OvertimeRecordItem } from '@/types/overtime.types';
+import type {
+  OvertimeListParams,
+  OvertimeListSummary,
+  OvertimeRecordItem,
+  OvertimeSortBy,
+  OvertimeSortDir,
+} from '@/types/overtime.types';
+
+const EMPTY_SUMMARY: OvertimeListSummary = {
+  totalRecords: 0,
+  totalHours: 0,
+  approvedHours: 0,
+  pendingHours: 0,
+  employeeCount: 0,
+};
 
 function normalizeSearchText(value: string): string {
   return value
@@ -69,13 +123,90 @@ function calculateOvertimeDuration(
   return { hours, overnight };
 }
 
+function getDateRangePreset(preset: 'today' | 'week' | 'month' | 'payroll'): {
+  from: string;
+  to: string;
+} {
+  const today = getTodayVietnamDate();
+  const [yStr, mStr, dStr] = today.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+
+  if (preset === 'today') {
+    return { from: today, to: today };
+  }
+  if (preset === 'week') {
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    const dayOfWeek = dt.getUTCDay() === 0 ? 7 : dt.getUTCDay();
+    const monday = addDaysIso(today, -(dayOfWeek - 1));
+    return { from: monday, to: addDaysIso(monday, 6) };
+  }
+  if (preset === 'month') {
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return {
+      from: `${yStr}-${mStr}-01`,
+      to: `${yStr}-${mStr}-${String(lastDay).padStart(2, '0')}`,
+    };
+  }
+  // Kỳ công 21 -> 21
+  if (d > 21) {
+    const nextMonth = m === 12 ? 1 : m + 1;
+    const nextYear = m === 12 ? y + 1 : y;
+    return {
+      from: `${yStr}-${mStr}-21`,
+      to: `${nextYear}-${String(nextMonth).padStart(2, '0')}-21`,
+    };
+  }
+  const prevMonth = m === 1 ? 12 : m - 1;
+  const prevYear = m === 1 ? y - 1 : y;
+  return {
+    from: `${prevYear}-${String(prevMonth).padStart(2, '0')}-21`,
+    to: `${yStr}-${mStr}-21`,
+  };
+}
+
 export function OvertimePage() {
+  const [activeTab, setActiveTab] = useState<'pending' | 'processed'>('pending');
+  const [processedStatusFilter, setProcessedStatusFilter] = useState<
+    'PROCESSED' | 'APPROVED' | 'REJECTED'
+  >('APPROVED');
+
   const [records, setRecords] = useState<OvertimeRecordItem[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [positions, setPositions] = useState<string[]>([]);
+  const [total, setTotal] = useState(0);
+  const [pendingTotal, setPendingTotal] = useState<number>(0);
+  const [summary, setSummary] = useState<OvertimeListSummary>(EMPTY_SUMMARY);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [teamFilter, setTeamFilter] = useState('all');
+  const [positionFilter, setPositionFilter] = useState('all');
+  const [employeeFilter, setEmployeeFilter] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'ZALO' | 'ADMIN'>('all');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [sortBy, setSortBy] = useState<OvertimeSortBy>('workDate');
+  const [sortDir, setSortDir] = useState<OvertimeSortDir>('desc');
+
+  const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const loadSeqRef = useRef(0);
+
+  // Selection & approval state
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [batchApproving, setBatchApproving] = useState(false);
+
+  // Detail & Reject dialogs
+  const [detailRecord, setDetailRecord] = useState<OvertimeRecordItem | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [rejectRecord, setRejectRecord] = useState<OvertimeRecordItem | null>(null);
+  const [rejectOpen, setRejectOpen] = useState(false);
 
   // Add overtime modal
   const [addOpen, setAddOpen] = useState(false);
@@ -97,6 +228,58 @@ export function OvertimePage() {
   const [editDesc, setEditDesc] = useState('');
   const [editSaving, setEditSaving] = useState(false);
 
+  // Adjust comp hours modal
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [adjustEmpId, setAdjustEmpId] = useState('');
+  const [adjustEmpFilter, setAdjustEmpFilter] = useState('');
+  const [deltaHours, setDeltaHours] = useState('1');
+  const [adjustReason, setAdjustReason] = useState('');
+  const [adjusting, setAdjusting] = useState(false);
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch((prev) => {
+        if (prev !== trimmed) {
+          setPage(1);
+        }
+        return trimmed;
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  const refreshEmployees = useCallback(async () => {
+    try {
+      const empRes = await employeeService.listAll({ isActive: 'true' });
+      setEmployees(empRes);
+      if (empRes.length > 0) {
+        setAdjustEmpId((prev) => prev || empRes[0]!.id);
+      }
+    } catch {
+      // Ignore silent refresh failures
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshEmployees();
+
+    void adminUserService
+      .listPositions()
+      .then(setPositions)
+      .catch(() => setPositions([]));
+  }, [refreshEmployees]);
+
+  const teams = useMemo(() => {
+    const set = new Set<string>();
+    for (const emp of employees) {
+      if (emp.teamName && emp.teamName.trim()) {
+        set.add(emp.teamName.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [employees]);
+
   const addDuration = useMemo(
     () => calculateOvertimeDuration(startTime, endTime),
     [startTime, endTime],
@@ -108,15 +291,6 @@ export function OvertimePage() {
         : null,
     [editStartTime, editEndTime],
   );
-
-  // Adjust comp hours modal
-  const [adjustOpen, setAdjustOpen] = useState(false);
-  const [adjustEmpId, setAdjustEmpId] = useState('');
-  const [adjustEmpFilter, setAdjustEmpFilter] = useState('');
-  const [deltaHours, setDeltaHours] = useState('1');
-  const [adjustReason, setAdjustReason] = useState('');
-  const [adjusting, setAdjusting] = useState(false);
-
   const selectedAdjustEmp = useMemo(
     () => employees.find((e) => e.id === adjustEmpId) ?? null,
     [employees, adjustEmpId],
@@ -127,32 +301,180 @@ export function OvertimePage() {
   );
 
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrorMessage(null);
     try {
-      const [otRes, empRes] = await Promise.all([
-        overtimeService.list({
-          from: fromDate || undefined,
-          to: toDate || undefined,
-          limit: 100,
-        }),
-        employeeService.listAll({ isActive: 'true' }),
-      ]);
-      setRecords(otRes.data);
-      setEmployees(empRes);
-      if (empRes.length > 0) {
-        setAdjustEmpId((prev) => prev || empRes[0]!.id);
+      const params: OvertimeListParams = {
+        status: activeTab === 'pending' ? 'PENDING' : processedStatusFilter,
+        page,
+        limit,
+        sortBy,
+        sortDir,
+      };
+      if (debouncedSearch) params.search = debouncedSearch;
+      if (teamFilter !== 'all') params.teamName = teamFilter;
+      if (positionFilter !== 'all') params.position = positionFilter;
+      if (employeeFilter !== 'all') params.employeeId = employeeFilter;
+      if (sourceFilter !== 'all') params.source = sourceFilter;
+      if (fromDate) params.from = fromDate;
+      if (toDate) params.to = toDate;
+
+      const otRes = await overtimeService.list(params);
+      if (seq !== loadSeqRef.current) return;
+
+      const nextData = Array.isArray(otRes.data) ? otRes.data : [];
+      const nextTotal = otRes.meta?.total ?? 0;
+
+      if (nextData.length === 0 && page > 1 && nextTotal > 0) {
+        setPage(Math.max(1, Math.ceil(nextTotal / limit)));
+        return;
       }
+
+      setRecords(nextData);
+      setTotal(nextTotal);
+      setSummary(otRes.meta?.summary ?? EMPTY_SUMMARY);
+      setPendingTotal(otRes.meta?.pendingTotal ?? 0);
+      setSelectedIds([]);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setErrorMessage(normalizeApiError(err).message);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [fromDate, toDate]);
+  }, [
+    activeTab,
+    processedStatusFilter,
+    page,
+    limit,
+    sortBy,
+    sortDir,
+    debouncedSearch,
+    teamFilter,
+    positionFilter,
+    employeeFilter,
+    sourceFilter,
+    fromDate,
+    toDate,
+  ]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const hasActiveFilters =
+    (activeTab === 'processed' && processedStatusFilter !== 'APPROVED') ||
+    searchInput.trim() !== '' ||
+    teamFilter !== 'all' ||
+    positionFilter !== 'all' ||
+    employeeFilter !== 'all' ||
+    sourceFilter !== 'all' ||
+    fromDate !== '' ||
+    toDate !== '';
+
+  const handleClearFilters = () => {
+    setProcessedStatusFilter('APPROVED');
+    setSearchInput('');
+    setDebouncedSearch('');
+    setTeamFilter('all');
+    setPositionFilter('all');
+    setEmployeeFilter('all');
+    setSourceFilter('all');
+    setFromDate('');
+    setToDate('');
+    setPage(1);
+  };
+
+  const handleApplyPreset = (preset: 'today' | 'week' | 'month' | 'payroll') => {
+    const range = getDateRangePreset(preset);
+    setFromDate(range.from);
+    setToDate(range.to);
+    setPage(1);
+  };
+
+  const handleTabChange = (val: string) => {
+    setActiveTab(val === 'processed' ? 'processed' : 'pending');
+    setSelectedIds([]);
+    setPage(1);
+  };
+
+  const handleSort = (column: OvertimeSortBy) => {
+    if (sortBy === column) {
+      setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortBy(column);
+      setSortDir(column === 'employeeName' ? 'asc' : 'desc');
+    }
+    setPage(1);
+  };
+
+  const renderSortIcon = (column: OvertimeSortBy) => {
+    if (sortBy !== column) {
+      return <ArrowUpDown className="ml-1 inline h-3.5 w-3.5 text-muted-foreground/70" />;
+    }
+    return sortDir === 'asc' ? (
+      <ArrowUp className="ml-1 inline h-3.5 w-3.5 text-primary" />
+    ) : (
+      <ArrowDown className="ml-1 inline h-3.5 w-3.5 text-primary" />
+    );
+  };
+
+  const allCurrentSelected =
+    activeTab === 'pending' &&
+    records.length > 0 &&
+    records.every((r) => selectedIds.includes(r.id));
+
+  const toggleSelectAll = () => {
+    if (allCurrentSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(records.map((r) => r.id));
+    }
+  };
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const handleApproveOne = async (rec: OvertimeRecordItem) => {
+    if (approvingId) return;
+    setApprovingId(rec.id);
+    try {
+      await overtimeService.approve(rec.id);
+      const label = rec.employee ? `${rec.employee.employeeCode} - ${rec.employee.fullName}` : rec.employeeId;
+      toast.success(`Đã duyệt tăng ca +${rec.hours}h cho ${label} và cộng quỹ nghỉ bù.`);
+      await loadData();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const handleBatchApprove = async () => {
+    if (selectedIds.length === 0 || batchApproving) return;
+    setBatchApproving(true);
+    try {
+      const res = await overtimeService.batchApprove(selectedIds);
+      if (res.approvedCount > 0) {
+        toast.success(`Đã duyệt thành công ${res.approvedCount} bản ghi tăng ca.`);
+      }
+      if (res.failedCount > 0) {
+        toast.error(
+          `${res.failedCount} bản ghi không thể duyệt: ${res.failed[0]?.message ?? 'Lỗi nghiệp vụ'}`,
+        );
+      }
+      await loadData();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setBatchApproving(false);
+    }
+  };
 
   const toggleSelectedEmployee = (employeeCode: string) => {
     setSelectedCodes((prev) =>
@@ -175,20 +497,32 @@ export function OvertimePage() {
 
     setSaving(true);
     try {
-      await overtimeService.create({
+      const res = await overtimeService.create({
         employeeCodes,
         workDate,
         startTime,
         endTime,
         workDescription: workDesc.trim(),
       });
-      toast.success(`Đã ghi nhận tăng ca (${startTime}-${endTime}, +${computed.hours}h) và cộng giờ nghỉ bù.`);
+      if (res.succeeded.length > 0) {
+        toast.success(
+          `Đã ghi nhận tăng ca cho ${res.succeeded.length} nhân viên (${startTime}-${endTime}, +${computed.hours}h) và cộng giờ nghỉ bù.`,
+        );
+      }
+      if (res.failed.length > 0) {
+        const preview = res.failed
+          .slice(0, 3)
+          .map((f) => `${f.employeeCode}: ${f.reason}`)
+          .join('; ');
+        const suffix = res.failed.length > 3 ? ` (+${res.failed.length - 3} lỗi khác)` : '';
+        toast.error(`${res.failed.length} nhân viên chưa ghi nhận được: ${preview}${suffix}`);
+      }
       setAddOpen(false);
       setSelectedCodes([]);
       setEmpFilter('');
       setCodesText('');
       setWorkDesc('');
-      await loadData();
+      await Promise.all([loadData(), refreshEmployees()]);
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     } finally {
@@ -205,15 +539,22 @@ export function OvertimePage() {
     }
     setAdjusting(true);
     try {
-      await overtimeService.adjustEmployee(adjustEmpId, {
+      const res = await overtimeService.adjustEmployee(adjustEmpId, {
         deltaHours: num,
         reason: adjustReason.trim(),
       });
+      setEmployees((prev) =>
+        prev.map((emp) =>
+          emp.id === adjustEmpId
+            ? { ...emp, compHoursAvailable: res.summary.availableHours }
+            : emp,
+        ),
+      );
       toast.success('Đã điều chỉnh quỹ giờ nghỉ bù.');
       setAdjustOpen(false);
       setAdjustEmpFilter('');
       setAdjustReason('');
-      await loadData();
+      await Promise.all([loadData(), refreshEmployees()]);
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     } finally {
@@ -289,7 +630,9 @@ export function OvertimePage() {
   };
 
   const handleDeleteOvertime = async (rec: OvertimeRecordItem) => {
-    const label = rec.employee ? `${rec.employee.employeeCode} - ${rec.employee.fullName}` : rec.employeeId;
+    const label = rec.employee
+      ? `${rec.employee.employeeCode} - ${rec.employee.fullName}`
+      : rec.employeeId;
     const rangeText = rec.startTime && rec.endTime ? ` (${rec.startTime}-${rec.endTime})` : '';
     if (
       !window.confirm(
@@ -300,40 +643,104 @@ export function OvertimePage() {
     }
     try {
       await overtimeService.delete(rec.id);
-      toast.success('Đã xóa bản ghi tăng ca và cập nhật quỹ giờ nghỉ bù.');
+      toast.success(
+        rec.status === 'APPROVED'
+          ? 'Đã xóa bản ghi tăng ca và cập nhật quỹ giờ nghỉ bù.'
+          : 'Đã xóa bản ghi tăng ca.',
+      );
       await loadData();
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     }
   };
 
+  const handleExportExcel = async () => {
+    if (fromDate && toDate && fromDate > toDate) {
+      toast.error('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
+      return;
+    }
+    setExporting(true);
+    try {
+      await overtimeService.downloadExcel({
+        search: debouncedSearch || undefined,
+        teamName: teamFilter !== 'all' ? teamFilter : undefined,
+        position: positionFilter !== 'all' ? positionFilter : undefined,
+        employeeId: employeeFilter !== 'all' ? employeeFilter : undefined,
+        source: sourceFilter !== 'all' ? sourceFilter : undefined,
+        from: fromDate || undefined,
+        to: toDate || undefined,
+      });
+      toast.success('Đã xuất file Excel bảng tăng ca (các bản ghi đã duyệt).');
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const startItem = total === 0 ? 0 : (page - 1) * limit + 1;
+  const endItem = Math.min(total, page * limit);
+
   return (
     <div className="space-y-4">
+      {/* Top Bar: Tabs + Bulk Action + Primary Buttons */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            type="date"
-            value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
-            className="w-40 bg-background"
-            aria-label="Từ ngày"
-          />
-          <span className="text-xs text-muted-foreground">→</span>
-          <Input
-            type="date"
-            value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
-            className="w-40 bg-background"
-            aria-label="Đến ngày"
-          />
-          <Button variant="outline" size="sm" onClick={() => void loadData()} disabled={loading}>
-            <RefreshCw className="h-3.5 w-3.5" />
-            Lọc
-          </Button>
-        </div>
+        <Tabs value={activeTab} onValueChange={handleTabChange}>
+          <TabsList>
+            <TabsTrigger value="pending">Chờ duyệt ({pendingTotal})</TabsTrigger>
+            <TabsTrigger value="processed">Lịch sử / Đã xử lý</TabsTrigger>
+          </TabsList>
+        </Tabs>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => setAdjustOpen(true)}>
+          {activeTab === 'pending' && selectedIds.length > 0 && (
+            <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-1">
+              <span className="text-xs font-medium">Đã chọn {selectedIds.length} bản ghi</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={batchApproving}
+                onClick={() => setSelectedIds([])}
+              >
+                Bỏ chọn
+              </Button>
+              <Button
+                size="sm"
+                disabled={batchApproving}
+                onClick={() => void handleBatchApprove()}
+              >
+                {batchApproving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                )}
+                Duyệt đã chọn ({selectedIds.length})
+              </Button>
+            </div>
+          )}
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void handleExportExcel()}
+            disabled={exporting || loading}
+          >
+            {exporting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            {exporting ? 'Đang xuất...' : 'Xuất Excel tăng ca'}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setAdjustOpen(true);
+              void refreshEmployees();
+            }}
+          >
             <SlidersHorizontal className="h-3.5 w-3.5" />
             Điều chỉnh giờ nghỉ bù
           </Button>
@@ -344,6 +751,234 @@ export function OvertimePage() {
         </div>
       </div>
 
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card>
+          <CardContent className="p-4">
+            <div className="text-xs text-muted-foreground">Tổng số bản ghi</div>
+            <div className="mt-1 text-2xl font-semibold tracking-tight">{summary.totalRecords}</div>
+          </CardContent>
+        </Card>
+        <Card
+          className="cursor-pointer transition-colors hover:border-amber-300"
+          onClick={() => handleTabChange('pending')}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') handleTabChange('pending');
+          }}
+        >
+          <CardContent className="p-4">
+            <div className="text-xs text-muted-foreground">Giờ chờ duyệt</div>
+            <div className="mt-1 text-2xl font-semibold tracking-tight text-amber-700">
+              {summary.pendingHours}h
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <div className="text-xs text-muted-foreground">Giờ đã duyệt</div>
+            <div className="mt-1 text-2xl font-semibold tracking-tight text-emerald-700">
+              {summary.approvedHours}h
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <div className="text-xs text-muted-foreground">Nhân sự tăng ca</div>
+            <div className="mt-1 text-2xl font-semibold tracking-tight">
+              {summary.employeeCount} người
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Filter Bar */}
+      <div className="space-y-2 rounded-lg border bg-background p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[220px] flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Tìm tên NV, mã NV hoặc công việc..."
+              className="pl-8 bg-background"
+              aria-label="Tìm kiếm tăng ca"
+            />
+          </div>
+
+          {activeTab === 'processed' && (
+            <Select
+              value={processedStatusFilter}
+              onValueChange={(val: 'PROCESSED' | 'APPROVED' | 'REJECTED') => {
+                setProcessedStatusFilter(val);
+                setPage(1);
+              }}
+            >
+              <SelectTrigger className="w-44 bg-background" aria-label="Lọc trạng thái">
+                <SelectValue placeholder="Trạng thái" />
+              </SelectTrigger>
+              <SelectContent>
+                {OVERTIME_PROCESSED_STATUS_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+
+          <Select
+            value={teamFilter}
+            onValueChange={(val) => {
+              setTeamFilter(val);
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo tổ">
+              <SelectValue placeholder="Tổ" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tất cả tổ</SelectItem>
+              {teams.map((t) => (
+                <SelectItem key={t} value={t}>
+                  {t}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={positionFilter}
+            onValueChange={(val) => {
+              setPositionFilter(val);
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo chức vụ">
+              <SelectValue placeholder="Chức vụ" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tất cả chức vụ</SelectItem>
+              {positions.map((pos) => (
+                <SelectItem key={pos} value={pos}>
+                  {pos}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={employeeFilter}
+            onValueChange={(val) => {
+              setEmployeeFilter(val);
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="w-48 bg-background" aria-label="Lọc theo nhân viên">
+              <SelectValue placeholder="Nhân viên" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tất cả nhân viên</SelectItem>
+              {employees.map((emp) => (
+                <SelectItem key={emp.id} value={emp.id}>
+                  {emp.employeeCode} - {emp.fullName}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={sourceFilter}
+            onValueChange={(val: 'all' | 'ZALO' | 'ADMIN') => {
+              setSourceFilter(val);
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="w-36 bg-background" aria-label="Lọc theo nguồn">
+              <SelectValue placeholder="Nguồn" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tất cả nguồn</SelectItem>
+              <SelectItem value="ZALO">Zalo</SelectItem>
+              <SelectItem value="ADMIN">Web Admin</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Input
+              type="date"
+              value={fromDate}
+              onChange={(e) => {
+                setFromDate(e.target.value);
+                setPage(1);
+              }}
+              className="w-36 bg-background"
+              aria-label="Từ ngày"
+            />
+            <span className="text-xs text-muted-foreground">→</span>
+            <Input
+              type="date"
+              value={toDate}
+              onChange={(e) => {
+                setToDate(e.target.value);
+                setPage(1);
+              }}
+              className="w-36 bg-background"
+              aria-label="Đến ngày"
+            />
+            <div className="flex flex-wrap items-center gap-1 pl-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 px-2.5 text-xs"
+                onClick={() => handleApplyPreset('today')}
+              >
+                Hôm nay
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 px-2.5 text-xs"
+                onClick={() => handleApplyPreset('week')}
+              >
+                Tuần này
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 px-2.5 text-xs"
+                onClick={() => handleApplyPreset('month')}
+              >
+                Tháng này
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 px-2.5 text-xs"
+                onClick={() => handleApplyPreset('payroll')}
+              >
+                Kỳ công 21→21
+              </Button>
+            </div>
+          </div>
+
+          {hasActiveFilters && (
+            <Button variant="ghost" size="sm" onClick={handleClearFilters}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              Xóa bộ lọc
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Data Table */}
       <div className="rounded-lg border bg-background">
         {loading ? (
           <div className="p-4">
@@ -351,78 +986,285 @@ export function OvertimePage() {
           </div>
         ) : errorMessage ? (
           <div className="p-4">
-            <ErrorState title="Không tải được lịch sử tăng ca" message={errorMessage} onRetry={() => void loadData()} />
+            <ErrorState
+              title="Không tải được lịch sử tăng ca"
+              message={errorMessage}
+              onRetry={() => void loadData()}
+            />
           </div>
         ) : records.length === 0 ? (
           <EmptyState
             className="border-0 py-12"
             icon={<Clock className="h-5 w-5" />}
-            title="Chưa có bản ghi tăng ca nào"
-            description='Nhân sự có quyền dk có thể nhắn "tc [Tên 1, Tên 2] [Ngày] [Từ giờ-Đến giờ] [Công việc]" (vd: tc Lưu Văn Công 28/11 17:00-21:00 Sửa máy) trên Zalo hoặc thêm trực tiếp tại đây.'
+            title={
+              hasActiveFilters
+                ? 'Không tìm thấy bản ghi tăng ca phù hợp'
+                : activeTab === 'pending'
+                  ? 'Không có bản ghi tăng ca nào đang chờ duyệt'
+                  : 'Chưa có bản ghi tăng ca nào'
+            }
+            description={
+              hasActiveFilters
+                ? 'Thử điều chỉnh hoặc xóa bộ lọc để xem các bản ghi khác.'
+                : 'Nhân sự có quyền dk có thể nhắn "tc [Tên 1, Tên 2] [Ngày] [Từ giờ-Đến giờ] [Công việc]" (vd: tc Lưu Văn Công 28/11 17:00-21:00 Sửa máy) trên Zalo hoặc thêm trực tiếp tại đây.'
+            }
           />
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead>Ngày tăng ca</TableHead>
-                <TableHead>Mã NV</TableHead>
-                <TableHead>Họ và tên</TableHead>
-                <TableHead>Tổ</TableHead>
-                <TableHead>Khung giờ</TableHead>
-                <TableHead>Số giờ</TableHead>
-                <TableHead>Nội dung công việc</TableHead>
-                <TableHead>Nguồn</TableHead>
-                <TableHead className="text-right">Thao tác</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {records.map((rec) => (
-                <TableRow key={rec.id}>
-                  <TableCell className="text-xs font-medium">{rec.workDate}</TableCell>
-                  <TableCell className="font-medium">{rec.employee?.employeeCode ?? '—'}</TableCell>
-                  <TableCell>{rec.employee?.fullName ?? rec.employeeId}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    {rec.employee?.teamName || '—'}
-                  </TableCell>
-                  <TableCell className="text-xs font-medium whitespace-nowrap">
-                    {rec.startTime && rec.endTime ? `${rec.startTime} - ${rec.endTime}` : '—'}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="default">+{rec.hours}h</Badge>
-                  </TableCell>
-                  <TableCell className="text-sm">{rec.workDescription}</TableCell>
-                  <TableCell>
-                    <Badge variant="outline">{rec.source}</Badge>
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <div className="inline-flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => openEditModal(rec)}
-                        aria-label={`Sửa tăng ca ${rec.id}`}
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                        Sửa
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                        onClick={() => void handleDeleteOvertime(rec)}
-                        aria-label={`Xóa tăng ca ${rec.id}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Xóa
-                      </Button>
-                    </div>
-                  </TableCell>
+          <>
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  {activeTab === 'pending' && (
+                    <TableHead className="w-10">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 cursor-pointer rounded border-input accent-primary"
+                        checked={allCurrentSelected}
+                        onChange={toggleSelectAll}
+                        aria-label="Chọn tất cả bản ghi trên trang"
+                      />
+                    </TableHead>
+                  )}
+                  <TableHead>
+                    <button
+                      type="button"
+                      onClick={() => handleSort('workDate')}
+                      className="inline-flex items-center font-medium hover:text-foreground"
+                    >
+                      Ngày tăng ca
+                      {renderSortIcon('workDate')}
+                    </button>
+                  </TableHead>
+                  <TableHead>Mã NV</TableHead>
+                  <TableHead>
+                    <button
+                      type="button"
+                      onClick={() => handleSort('employeeName')}
+                      className="inline-flex items-center font-medium hover:text-foreground"
+                    >
+                      Họ và tên
+                      {renderSortIcon('employeeName')}
+                    </button>
+                  </TableHead>
+                  <TableHead>Tổ</TableHead>
+                  <TableHead>Khung giờ</TableHead>
+                  <TableHead>
+                    <button
+                      type="button"
+                      onClick={() => handleSort('hours')}
+                      className="inline-flex items-center font-medium hover:text-foreground"
+                    >
+                      Số giờ
+                      {renderSortIcon('hours')}
+                    </button>
+                  </TableHead>
+                  <TableHead>Nội dung công việc</TableHead>
+                  <TableHead>Nguồn</TableHead>
+                  <TableHead>
+                    <button
+                      type="button"
+                      onClick={() => handleSort('createdAt')}
+                      className="inline-flex items-center font-medium hover:text-foreground"
+                    >
+                      Ngày tạo
+                      {renderSortIcon('createdAt')}
+                    </button>
+                  </TableHead>
+                  <TableHead>Trạng thái</TableHead>
+                  <TableHead className="text-right">Thao tác</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {records.map((rec) => {
+                  const isApprovingThis = approvingId === rec.id;
+                  return (
+                    <TableRow key={rec.id}>
+                      {activeTab === 'pending' && (
+                        <TableCell>
+                          <input
+                            type="checkbox"
+                            className="h-4 w-4 cursor-pointer rounded border-input accent-primary"
+                            checked={selectedIds.includes(rec.id)}
+                            onChange={() => toggleSelectOne(rec.id)}
+                            aria-label={`Chọn bản ghi tăng ca của ${rec.employee?.fullName ?? rec.employeeId}`}
+                          />
+                        </TableCell>
+                      )}
+                      <TableCell className="whitespace-nowrap text-xs font-medium">
+                        {formatDdMmYyyy(rec.workDate)}
+                      </TableCell>
+                      <TableCell className="font-medium">
+                        {rec.employee?.employeeCode ?? '—'}
+                      </TableCell>
+                      <TableCell>{rec.employee?.fullName ?? rec.employeeId}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {rec.employee?.teamName || '—'}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-xs font-medium">
+                        {rec.startTime && rec.endTime ? `${rec.startTime} - ${rec.endTime}` : '—'}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="default">+{rec.hours}h</Badge>
+                      </TableCell>
+                      <TableCell className="max-w-xs text-sm">
+                        <span className="line-clamp-2" title={rec.workDescription}>
+                          {rec.workDescription}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="outline">{rec.source}</Badge>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                        {formatShortDateTimeVn(rec.createdAt)}
+                      </TableCell>
+                      <TableCell>
+                        <OvertimeStatusBadge status={rec.status} />
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {rec.status === 'PENDING' && (
+                            <>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800"
+                                disabled={Boolean(approvingId) || batchApproving}
+                                onClick={() => void handleApproveOne(rec)}
+                                aria-label={`Duyệt tăng ca ${rec.id}`}
+                              >
+                                {isApprovingThis ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Check className="h-3.5 w-3.5" />
+                                )}
+                                Duyệt
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                disabled={Boolean(approvingId) || batchApproving}
+                                onClick={() => {
+                                  setRejectRecord(rec);
+                                  setRejectOpen(true);
+                                }}
+                                aria-label={`Từ chối tăng ca ${rec.id}`}
+                              >
+                                <X className="h-3.5 w-3.5" />
+                                Từ chối
+                              </Button>
+                            </>
+                          )}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setDetailRecord(rec);
+                              setDetailOpen(true);
+                            }}
+                            aria-label={`Chi tiết tăng ca ${rec.id}`}
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            Chi tiết
+                          </Button>
+                          {rec.status !== 'REJECTED' && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => openEditModal(rec)}
+                              aria-label={`Sửa tăng ca ${rec.id}`}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              Sửa
+                            </Button>
+                          )}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            onClick={() => void handleDeleteOvertime(rec)}
+                            aria-label={`Xóa tăng ca ${rec.id}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Xóa
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </>
+        )}
+
+        {!loading && !errorMessage && total > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-xs text-muted-foreground">
+            <span>
+              Hiển thị {startItem}–{endItem} trên tổng {total} bản ghi
+            </span>
+            <div className="flex items-center gap-2">
+              <Select
+                value={String(limit)}
+                onValueChange={(val) => {
+                  setLimit(Number(val));
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger className="h-8 w-24 bg-background" aria-label="Số dòng mỗi trang">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="20">20 / trang</SelectItem>
+                  <SelectItem value="50">50 / trang</SelectItem>
+                  <SelectItem value="100">100 / trang</SelectItem>
+                </SelectContent>
+              </Select>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Trước
+              </Button>
+              <span className="px-1">
+                Trang {page} / {totalPages}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Sau
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
         )}
       </div>
+
+      {/* DETAIL DIALOG */}
+      <OvertimeDetailDialog
+        record={detailRecord}
+        open={detailOpen}
+        onOpenChange={setDetailOpen}
+        onApproved={() => void loadData()}
+        onRequestReject={(rec) => {
+          setRejectRecord(rec);
+          setRejectOpen(true);
+        }}
+      />
+
+      {/* REJECT DIALOG */}
+      <OvertimeRejectDialog
+        record={rejectRecord}
+        open={rejectOpen}
+        onOpenChange={setRejectOpen}
+        onRejected={() => void loadData()}
+      />
 
       {/* ADD OVERTIME MODAL */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
@@ -431,6 +1273,9 @@ export function OvertimePage() {
             <DialogTitle>Ghi nhận Tăng ca (cộng giờ nghỉ bù)</DialogTitle>
           </DialogHeader>
           <form onSubmit={(e) => void handleCreateOvertime(e)} className="space-y-3">
+            <div className="rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-800">
+              Quản lý ghi nhận trực tiếp trên Web sẽ tự động duyệt và cộng giờ vào quỹ nghỉ bù ngay.
+            </div>
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label className="block text-xs font-medium">
@@ -602,7 +1447,9 @@ export function OvertimePage() {
                         }`}
                       >
                         <span className="flex items-center gap-1.5 truncate">
-                          <Check className={`h-3.5 w-3.5 shrink-0 ${isSelected ? 'opacity-100' : 'opacity-0'}`} />
+                          <Check
+                            className={`h-3.5 w-3.5 shrink-0 ${isSelected ? 'opacity-100' : 'opacity-0'}`}
+                          />
                           <span className="truncate">
                             {emp.employeeCode} - {emp.fullName}
                             {emp.teamName ? ` (${emp.teamName})` : ''}
@@ -652,7 +1499,11 @@ export function OvertimePage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              Sửa bản ghi tăng ca ({editingRec?.employee?.employeeCode} - {editingRec?.employee?.fullName})
+              Sửa bản ghi tăng ca (
+              {editingRec?.employee
+                ? `${editingRec.employee.employeeCode} - ${editingRec.employee.fullName}`
+                : (editingRec?.employeeId ?? '')}
+              )
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={(e) => void handleUpdateOvertime(e)} className="space-y-3">

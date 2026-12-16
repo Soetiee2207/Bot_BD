@@ -4,6 +4,7 @@ import {
   CloudOff,
   Database,
   Download,
+  ExternalLink,
   HardDrive,
   Loader2,
   RefreshCw,
@@ -102,7 +103,7 @@ export function BackupSection() {
         res.deletedYearlyTimesheetFiles +
         res.deletedOldDbBackups;
       toast.success(
-        totalDeleted > 0
+        totalDeleted > 0 || res.deletedDriveFiles > 0
           ? `Đã dọn ${totalDeleted} file cục bộ và ${res.deletedDriveFiles} file trên Google Drive.`
           : 'Không có file nào quá hạn cần xóa.'
       );
@@ -138,6 +139,18 @@ export function BackupSection() {
           </h2>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {status?.googleDriveFolderUrl && (
+            <Button variant="outline" size="sm" asChild>
+              <a
+                href={status.googleDriveFolderUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Mở Google Drive
+              </a>
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -256,6 +269,17 @@ export function BackupSection() {
                       ? 'Đẩy trực tiếp qua Google Drive API'
                       : 'Cấu hình GOOGLE_DRIVE_SYNC_DIR hoặc API trong .env'}
                 </div>
+                {status.googleDriveFolderUrl && (
+                  <a
+                    href={status.googleDriveFolderUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                  >
+                    Xem toàn bộ file sao lưu trên Drive
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
               </div>
 
               <div className="rounded-md border bg-muted/20 p-3 space-y-1">
@@ -276,7 +300,9 @@ export function BackupSection() {
                   Lưu {status.workReportFileRetentionDays} ngày
                 </div>
                 <div className="text-[11px] text-muted-foreground">
-                  Tự động xóa file Excel &gt; {status.workReportFileRetentionDays} ngày (cả Drive)
+                  {status.keepDriveOnCleanup
+                    ? `Chỉ xóa file local > ${status.workReportFileRetentionDays} ngày (giữ lâu trên Drive)`
+                    : `Tự động xóa file Excel > ${status.workReportFileRetentionDays} ngày (cả Drive)`}
                 </div>
               </div>
             </div>

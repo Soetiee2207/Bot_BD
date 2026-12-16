@@ -116,8 +116,11 @@ export interface BackupStatusDto {
   dbRetentionDays: number;
   workReportFileRetentionDays: number;
   yearlyFileGraceDays: number;
+  keepDriveOnCleanup?: boolean;
   googleDriveSyncDir: string | null;
   googleDriveApiEnabled: boolean;
+  googleDriveFolderId?: string | null;
+  googleDriveFolderUrl?: string | null;
   lastBackupAt: string | null;
   lastBackupFileName: string | null;
   lastBackupError: string | null;

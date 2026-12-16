@@ -1,4 +1,5 @@
 import { apiClient } from './api.client';
+import { downloadBlob, extractFileNameFromDisposition } from '@/lib/file-utils';
 import type { LeaveSession, LeaveType } from '@/types/api.types';
 import type {
   LeaveRequest,
@@ -103,5 +104,33 @@ export const leaveRequestService = {
       { rejectionReason }
     );
     return response.data.data;
+  },
+
+  async downloadApprovedExcel(params?: {
+    leaveType?: LeaveType;
+    department?: string;
+    position?: string;
+    employeeId?: string;
+    from?: string;
+    to?: string;
+  }): Promise<void> {
+    const response = await apiClient.get<Blob>('/leave-requests/export', {
+      params,
+      responseType: 'blob',
+    });
+    const rangePart =
+      params?.from && params?.to
+        ? `${params.from}_den_${params.to}`
+        : params?.from
+          ? `tu_${params.from}`
+          : params?.to
+            ? `den_${params.to}`
+            : 'tat_ca';
+    const fallbackName = `Don_Xin_Nghi_Da_Duyet_${rangePart}.xlsx`;
+    const fileName = extractFileNameFromDisposition(
+      response.headers['content-disposition'],
+      fallbackName
+    );
+    downloadBlob(response.data, fileName);
   },
 };

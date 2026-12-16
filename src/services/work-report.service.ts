@@ -3,6 +3,11 @@ import path from 'node:path';
 import { z } from 'zod';
 import { inImmediateTransaction, type Db } from '../database/connection.js';
 import { addDaysIso, todayIn } from '../domain/calendar.js';
+import {
+  DEADLINE_TIME_RE,
+  DEFAULT_WORK_REPORT_DEADLINE_TIME,
+  computeLateSeconds,
+} from '../domain/work-report-deadline.js';
 import { resolveEmployeeName } from '../domain/employee-name-resolver.js';
 import {
   WORK_REPORT_TEAM_KEYS,
@@ -93,6 +98,31 @@ const planItemUpdateSchema = z.object({
   task3Pct: z.string().trim().max(30).nullable().optional(),
   note: z.string().trim().max(500).nullable().optional(),
 });
+
+const deadlineSettingsUpdateSchema = z.object({
+  enabled: z.boolean().optional(),
+  deadlineTime: z
+    .string({ error: 'Giờ cảnh báo là bắt buộc.' })
+    .trim()
+    .regex(DEADLINE_TIME_RE, 'Giờ cảnh báo phải theo định dạng HH:mm (ví dụ: 16:00).'),
+});
+
+export interface WorkReportDeadlineSettingsDto {
+  enabled: boolean;
+  deadlineTime: string;
+}
+
+export interface TeamSubmissionStatusDto {
+  teamKey: WorkReportTeamKey;
+  teamLabel: string;
+  hasReport: boolean;
+  reportSubmittedAt: string | null;
+  reportLateSeconds: number;
+  hasPlan: boolean;
+  planSubmittedAt: string | null;
+  planLateSeconds: number;
+  isComplete: boolean;
+}
 
 function shortGivenName(fullName: string): string {
   const parts = fullName.trim().split(/\s+/).filter(Boolean);
@@ -550,8 +580,18 @@ export class WorkReportService {
       sourceMessageId: string;
     },
     ctx: ActorContext,
-  ): Promise<{ reportDate: string; teamKey: WorkReportTeamKey; doneCount: number; nextCount: number }> {
-    const now = this.clock.now().toISOString();
+  ): Promise<{
+    reportDate: string;
+    teamKey: WorkReportTeamKey;
+    doneCount: number;
+    nextCount: number;
+    deadlineTime: string;
+    lateSeconds: number;
+  }> {
+    const nowDate = this.clock.now();
+    const now = nowDate.toISOString();
+    const settings = this.getDeadlineSettings();
+    let earliestDoneIso = now;
 
     inImmediateTransaction(this.db, () => {
       const report = this.ensureReportRow(params.reportDate);
@@ -562,7 +602,14 @@ export class WorkReportService {
       const existing = this.repo
         .listEntries(report.id)
         .filter((e) => e.teamKey === params.teamKey);
-      let nextDoneOrder = existing.filter((e) => e.entryType === 'DONE').length;
+      const existingDone = existing.filter((e) => e.entryType === 'DONE');
+      if (existingDone.length > 0) {
+        const sortedTimestamps = existingDone.map((e) => e.createdAt).sort();
+        if (sortedTimestamps[0] && sortedTimestamps[0] < earliestDoneIso) {
+          earliestDoneIso = sortedTimestamps[0];
+        }
+      }
+      let nextDoneOrder = existingDone.length;
       let nextPlanOrder = existing.filter((e) => e.entryType === 'NEXT_PLAN').length;
 
       for (const item of params.doneItems) {
@@ -622,11 +669,23 @@ export class WorkReportService {
 
     await this.syncDailyReportExcel(params.reportDate);
 
+    const lateSeconds =
+      settings.enabled && params.doneItems.length > 0
+        ? computeLateSeconds(
+            new Date(earliestDoneIso),
+            params.reportDate,
+            settings.deadlineTime,
+            this.options.businessTimezone,
+          )
+        : 0;
+
     return {
       reportDate: params.reportDate,
       teamKey: params.teamKey,
       doneCount: params.doneItems.length,
       nextCount: params.nextPlanItems.length,
+      deadlineTime: settings.deadlineTime,
+      lateSeconds,
     };
   }
 
@@ -652,8 +711,13 @@ export class WorkReportService {
     savedCount: number;
     recordedLines: string[];
     approvedLeaveSummary: string[];
+    deadlineTime: string;
+    lateSeconds: number;
   }> {
-    const baseMs = this.clock.now().getTime();
+    const nowDate = this.clock.now();
+    const baseMs = nowDate.getTime();
+    const settings = this.getDeadlineSettings();
+    let earliestPlanIso = nowDate.toISOString();
     const recordedLines: string[] = [];
     const activeEmployees = this.employees.listAll(true);
     const submitter = this.employees.findById(params.submittedByEmployeeId);
@@ -694,11 +758,27 @@ export class WorkReportService {
 
     const touchedTeamKeys = new Set<WorkReportTeamKey>([params.defaultTeamKey]);
     let reportIdForSync = '';
+    const earliestPlanByTeam = new Map<WorkReportTeamKey, string>();
 
     inImmediateTransaction(this.db, () => {
       const report = this.ensureReportRow(params.planDate);
       reportIdForSync = report.id;
       const existingPlanItems = this.repo.listPlanItems(report.id);
+      for (const p of existingPlanItems) {
+        const cur = earliestPlanByTeam.get(p.teamKey);
+        if (!cur || p.createdAt < cur) {
+          earliestPlanByTeam.set(p.teamKey, p.createdAt);
+        }
+      }
+      const priorTeamItems = existingPlanItems.filter(
+        (p) => p.teamKey === params.defaultTeamKey && p.sourceMessageId !== params.sourceMessageId,
+      );
+      if (priorTeamItems.length > 0) {
+        const sortedTs = priorTeamItems.map((p) => p.createdAt).sort();
+        if (sortedTs[0] && sortedTs[0] < earliestPlanIso) {
+          earliestPlanIso = sortedTs[0];
+        }
+      }
 
       const hasGeneralItems = params.rows.some((r) => !r.employeeRef.trim());
       if (hasGeneralItems && !isSupplement) {
@@ -861,6 +941,11 @@ export class WorkReportService {
           }
         }
 
+        const preservedCreatedAt =
+          !isSupplement && earliestPlanByTeam.has(item.teamKey) && earliestPlanByTeam.get(item.teamKey)! < ts
+            ? earliestPlanByTeam.get(item.teamKey)!
+            : ts;
+
         this.repo.insertPlanItem({
           id: newId(),
           reportId: report.id,
@@ -878,7 +963,7 @@ export class WorkReportService {
           note: item.note,
           submittedByEmployeeId: params.submittedByEmployeeId,
           sourceMessageId: params.sourceMessageId,
-          createdAt: ts,
+          createdAt: preservedCreatedAt,
           updatedAt: ts,
         });
 
@@ -910,11 +995,21 @@ export class WorkReportService {
       const prevReport = this.ensureReportRow(prevDate);
       for (const tKey of touchedTeamKeys) {
         const syncSourceId = `plan-sync:${tKey}`;
+        const prevTeamNextEntries = this.repo
+          .listEntries(prevReport.id)
+          .filter((e) => e.teamKey === tKey && e.entryType === 'NEXT_PLAN');
+        const earliestPrevNextIso = prevTeamNextEntries
+          .map((e) => e.createdAt)
+          .sort()[0];
         this.repo.deleteEntriesByReportTeamAndSource(prevReport.id, tKey, syncSourceId);
         const existingNextCount = this.repo
           .listEntries(prevReport.id)
           .filter((e) => e.teamKey === tKey && e.entryType === 'NEXT_PLAN').length;
         const nowIso = this.clock.now().toISOString();
+        const preservedSyncCreatedAt =
+          [earliestPrevNextIso, earliestPlanByTeam.get(tKey), nowIso]
+            .filter((v): v is string => Boolean(v))
+            .sort()[0] ?? nowIso;
         const teamPlanItems = savedPlanItems.filter((p) => p.teamKey === tKey);
 
         const uniqueTasks: string[] = [];
@@ -942,7 +1037,7 @@ export class WorkReportService {
             completionPct: null,
             submittedByEmployeeId: params.submittedByEmployeeId,
             sourceMessageId: syncSourceId,
-            createdAt: nowIso,
+            createdAt: preservedSyncCreatedAt,
             updatedAt: nowIso,
           });
         });
@@ -961,13 +1056,118 @@ export class WorkReportService {
       })
       .map((l) => `${l.employeeCode} - ${l.fullName}`);
 
+    const dueDateIso = addDaysIso(params.planDate, -1);
+    const lateSeconds = settings.enabled
+      ? computeLateSeconds(
+          new Date(earliestPlanIso),
+          dueDateIso,
+          settings.deadlineTime,
+          this.options.businessTimezone,
+        )
+      : 0;
+
     return {
       planDate: params.planDate,
       teamKey: params.defaultTeamKey,
       savedCount: recordedLines.length,
       recordedLines,
       approvedLeaveSummary,
+      deadlineTime: settings.deadlineTime,
+      lateSeconds,
     };
+  }
+
+  getDeadlineSettings(): WorkReportDeadlineSettingsDto {
+    const enabledRaw = this.repo.getSetting('work_report_deadline_enabled');
+    const timeRaw = this.repo.getSetting('work_report_deadline_time');
+    const enabled = enabledRaw === null ? true : enabledRaw !== 'false';
+    const deadlineTime =
+      timeRaw && DEADLINE_TIME_RE.test(timeRaw.trim())
+        ? timeRaw.trim()
+        : DEFAULT_WORK_REPORT_DEADLINE_TIME;
+    return { enabled, deadlineTime };
+  }
+
+  updateDeadlineSettings(rawInput: unknown, ctx: ActorContext): WorkReportDeadlineSettingsDto {
+    const input = parseOrThrow(deadlineSettingsUpdateSchema, rawInput);
+    const current = this.getDeadlineSettings();
+    const nextEnabled = input.enabled ?? current.enabled;
+    const nextTime = input.deadlineTime;
+    const now = this.clock.now().toISOString();
+
+    inImmediateTransaction(this.db, () => {
+      this.repo.setSetting(
+        'work_report_deadline_enabled',
+        nextEnabled ? 'true' : 'false',
+        ctx.adminId,
+        now,
+      );
+      this.repo.setSetting('work_report_deadline_time', nextTime, ctx.adminId, now);
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WORK_REPORT_DEADLINE_SETTINGS_UPDATED,
+        { type: 'app_setting', id: 'work_report_deadline' },
+        { enabled: nextEnabled, deadlineTime: nextTime },
+      );
+    });
+
+    return { enabled: nextEnabled, deadlineTime: nextTime };
+  }
+
+  getTeamSubmissionStatuses(dateIso: string): TeamSubmissionStatusDto[] {
+    const settings = this.getDeadlineSettings();
+    const report = this.repo.findReportByDate(dateIso);
+    const entries = report ? this.repo.listEntries(report.id) : [];
+
+    const nextDate = addDaysIso(dateIso, 1);
+    const nextReport = this.repo.findReportByDate(nextDate);
+    const nextPlanItems = nextReport ? this.repo.listPlanItems(nextReport.id) : [];
+
+    return WORK_REPORT_TEAM_KEYS.map((teamKey) => {
+      const doneTimestamps = entries
+        .filter((e) => e.teamKey === teamKey && e.entryType === 'DONE')
+        .map((e) => e.createdAt)
+        .sort();
+      const reportSubmittedAt = doneTimestamps[0] ?? null;
+      const reportLateSeconds =
+        settings.enabled && reportSubmittedAt
+          ? computeLateSeconds(
+              new Date(reportSubmittedAt),
+              dateIso,
+              settings.deadlineTime,
+              this.options.businessTimezone,
+            )
+          : 0;
+
+      const planTimestamps = [
+        ...nextPlanItems.filter((p) => p.teamKey === teamKey).map((p) => p.createdAt),
+        ...entries
+          .filter((e) => e.teamKey === teamKey && e.entryType === 'NEXT_PLAN')
+          .map((e) => e.createdAt),
+      ].sort();
+      const planSubmittedAt = planTimestamps[0] ?? null;
+      const planLateSeconds =
+        settings.enabled && planSubmittedAt
+          ? computeLateSeconds(
+              new Date(planSubmittedAt),
+              dateIso,
+              settings.deadlineTime,
+              this.options.businessTimezone,
+            )
+          : 0;
+
+      return {
+        teamKey,
+        teamLabel: WORK_REPORT_TEAM_LABELS[teamKey],
+        hasReport: Boolean(reportSubmittedAt),
+        reportSubmittedAt,
+        reportLateSeconds,
+        hasPlan: Boolean(planSubmittedAt),
+        planSubmittedAt,
+        planLateSeconds,
+        isComplete: Boolean(reportSubmittedAt && planSubmittedAt),
+      };
+    });
   }
 
   private mapApprovedLeaveForView(l: ApprovedLeaveForPlan) {
@@ -1012,6 +1212,10 @@ export class WorkReportService {
       this.mapApprovedLeaveForView(l),
     );
 
+    const deadlineSettings = this.getDeadlineSettings();
+    const teamStatuses = this.getTeamSubmissionStatuses(reportDate);
+    const latestAlert = this.repo.listDeadlineAlertsForDate(reportDate)[0] ?? null;
+
     return {
       date: reportDate,
       nextDate,
@@ -1029,6 +1233,16 @@ export class WorkReportService {
         layout: planLayout,
       },
       templates: this.repo.listTemplates(),
+      deadlineSettings,
+      teamStatuses,
+      deadlineAlert: latestAlert
+        ? {
+            alertDate: latestAlert.alert_date,
+            deadlineTime: latestAlert.deadline_time,
+            sentGroupCount: latestAlert.sent_group_count,
+            sentAt: latestAlert.sent_at,
+          }
+        : null,
     };
   }
 

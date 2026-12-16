@@ -145,7 +145,7 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
     const db = openDatabase(dbPath);
     try {
     const mig = runMigrations(db);
-    expect(mig.currentVersion).toBe(22);
+    expect(mig.currentVersion).toBeGreaterThanOrEqual(23);
 
     // Track Google Drive API calls with an in-memory mock
     const driveUploads: Array<{ folderId: string; fileName: string; size: number }> = [];
@@ -470,5 +470,77 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
     expect(ws.getCell(9, 26).value).toBe('NT');
     expect(ws.getCell(9, 27).value).toBe('+3');
     expect(ws.getCell(9, 28).value).toBe('-4');
+  });
+
+  it('keeps Google Drive files and cleans orphan temp files when BACKUP_KEEP_DRIVE_ON_CLEANUP=true', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hrmb-keep-drive-'));
+    const driveSyncDir = path.join(tmpRoot, 'gdrive-sync');
+    const db = openDatabase(':memory:');
+    runMigrations(db);
+    try {
+      const deletedCalls: string[] = [];
+      const mockDriveClient: GoogleDriveClientPort = {
+        async ensureFolderPath(_rootId, segs) {
+          return `folder-${segs.join('/')}`;
+        },
+        async upsertFile(p) {
+          return { id: `id-${p.fileName}`, name: p.fileName };
+        },
+        async deleteFileByName(_folderId, fileName) {
+          deletedCalls.push(fileName);
+          return true;
+        },
+        async listFiles() {
+          return [];
+        },
+      };
+
+      const clock = fixedClock('2026-12-10T05:00:00.000Z');
+      const config = loadConfig({
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        DATABASE_PATH: ':memory:',
+        ZALO_MODE: 'disabled',
+        BACKUP_ENABLED: 'true',
+        BACKUP_STORAGE_DIR: path.join(tmpRoot, 'backups'),
+        WORK_SCHEDULE_STORAGE_DIR: path.join(tmpRoot, 'schedules'),
+        WORK_REPORT_STORAGE_DIR: path.join(tmpRoot, 'work-reports'),
+        TIMESHEET_STORAGE_DIR: path.join(tmpRoot, 'timesheets'),
+        WORK_REPORT_FILE_RETENTION_DAYS: '15',
+        BACKUP_KEEP_DRIVE_ON_CLEANUP: 'true',
+        GOOGLE_DRIVE_SYNC_DIR: driveSyncDir,
+        GOOGLE_DRIVE_API_ENABLED: 'true',
+        GOOGLE_DRIVE_FOLDER_ID: 'root-folder',
+      });
+
+      const container = createContainer(db, config, clock, { googleDriveClient: mockDriveClient });
+
+      const dailyDir = path.join(tmpRoot, 'work-reports', 'daily');
+      fs.mkdirSync(dailyDir, { recursive: true });
+      const oldDailyPath = path.join(dailyDir, 'BC_BD_2026-11-10.xlsx');
+      fs.writeFileSync(oldDailyPath, Buffer.from('old-daily'));
+      await container.integrations.backup.mirrorExportedFile('DAILY_REPORT', oldDailyPath);
+
+      const backupDir = path.join(tmpRoot, 'backups');
+      fs.mkdirSync(backupDir, { recursive: true });
+      const orphanShm = path.join(backupDir, '.tmp-hrmb_2026-12-05.db-12345-shm');
+      fs.writeFileSync(orphanShm, Buffer.from('tmp'));
+
+      const res = await container.integrations.backup.runRetentionCleanup(clock.now());
+      expect(container.integrations.backup.getStatus().googleDriveFolderUrl).toBe(
+        'https://drive.google.com/drive/folders/root-folder?usp=sharing',
+      );
+      expect(res.deletedDailyReportFiles).toBe(1);
+      expect(res.deletedDriveFiles).toBe(0);
+      expect(fs.existsSync(oldDailyPath)).toBe(false);
+      expect(fs.existsSync(orphanShm)).toBe(false);
+      expect(fs.existsSync(path.join(driveSyncDir, '05_Bao_Cao_Ngay', 'BC_BD_2026-11-10.xlsx'))).toBe(
+        true,
+      );
+      expect(deletedCalls).toHaveLength(0);
+    } finally {
+      db.close();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

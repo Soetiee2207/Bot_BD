@@ -3,6 +3,7 @@ import type {
   DailyWorkPlanItem,
   DailyWorkReportEntry,
   DailyWorkViewResponse,
+  WorkReportDeadlineSettings,
   WorkReportEntryType,
   WorkReportTeamKey,
   WorkReportTemplate,
@@ -123,5 +124,36 @@ export const workReportService = {
       responseType: 'blob',
     });
     return res.data;
+  },
+
+  async updateDeadlineSettings(
+    payload: WorkReportDeadlineSettings,
+  ): Promise<WorkReportDeadlineSettings> {
+    const res = await apiClient.put<{ data: WorkReportDeadlineSettings }>(
+      '/work-reports/deadline-settings',
+      payload,
+    );
+    return res.data.data;
+  },
+
+  async triggerDeadlineAlertCheck(): Promise<{
+    alertDate: string;
+    deadlineTime: string;
+    triggered: boolean;
+    skippedReason: string | null;
+    sentGroupCount: number;
+    incompleteTeams: Array<{ teamKey: WorkReportTeamKey; teamLabel: string }>;
+  }> {
+    const res = await apiClient.post<{
+      data: {
+        alertDate: string;
+        deadlineTime: string;
+        triggered: boolean;
+        skippedReason: string | null;
+        sentGroupCount: number;
+        incompleteTeams: Array<{ teamKey: WorkReportTeamKey; teamLabel: string }>;
+      };
+    }>('/work-reports/deadline-alert/check', {});
+    return res.data.data;
   },
 };

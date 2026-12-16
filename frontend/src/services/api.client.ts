@@ -93,7 +93,23 @@ apiClient.interceptors.request.use(
 
 apiClient.interceptors.response.use(
   (response) => response,
-  (error: AxiosError<ApiErrorResponse>) => {
+  async (error: AxiosError<ApiErrorResponse>) => {
+    if (error.response?.data instanceof Blob) {
+      const blob = error.response.data;
+      const contentType = blob.type || '';
+      if (!contentType || contentType.includes('json') || contentType.includes('text')) {
+        try {
+          const text = await blob.text();
+          const parsed = JSON.parse(text) as ApiErrorResponse;
+          if (parsed && typeof parsed === 'object' && 'error' in parsed) {
+            error.response.data = parsed;
+          }
+        } catch {
+          // Non-JSON blob payload — keep original error data
+        }
+      }
+    }
+
     const normalized = normalizeApiError(error);
     const requestUrl = error.config?.url || '';
     const isAuthProbe = requestUrl.endsWith('/auth/me') || requestUrl.endsWith('/auth/login');

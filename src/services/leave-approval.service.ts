@@ -1,4 +1,5 @@
 import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { formatIsoWeekRangeVn } from '../domain/calendar.js';
 import type { LeaveRequest, LeaveTransaction } from '../domain/entities.js';
 import {
   WEEKLY_MAX_UNITS_PER_WEEK,
@@ -71,7 +72,7 @@ export class LeaveApprovalService {
         );
         if (usedUnitsInWeek + current.durationUnits > WEEKLY_MAX_UNITS_PER_WEEK) {
           throw new BusinessRuleError(
-            `Nhân viên đã sử dụng hết hạn mức nghỉ tuần trong tuần ${current.weekKey} (tối đa 1 ngày / ${WEEKLY_MAX_UNITS_PER_WEEK} buổi mỗi tuần).`,
+            `Nhân viên đã sử dụng hết hạn mức nghỉ tuần (${formatIsoWeekRangeVn(current.weekKey)}, tối đa 1 ngày / ${WEEKLY_MAX_UNITS_PER_WEEK} buổi mỗi tuần).`,
             'WEEKLY_LIMIT_EXCEEDED',
             { weekKey: current.weekKey },
           );

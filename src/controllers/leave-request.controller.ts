@@ -8,6 +8,8 @@ import { idParamSchema, parseOrThrow } from '../validators/common.js';
 import { leaveBatchApproveSchema } from '../validators/leave.validators.js';
 import { presentLeaveRequest, presentTransaction } from './presenters.js';
 
+const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
 export class LeaveRequestController {
   constructor(private readonly container: AppContainer) {}
 
@@ -28,6 +30,24 @@ export class LeaveRequestController {
       data,
       meta: { total, page, limit },
     });
+  };
+
+  exportExcel = async (request: FastifyRequest, reply: FastifyReply) => {
+    const scope = getDepartmentScope(request);
+    const adminNamesById = new Map(
+      this.container.repositories.admins.list().map((a) => [a.id, a.fullName]),
+    );
+    const file = await this.container.services.leaveRequests.exportApprovedExcel(request.query, {
+      departmentScope: scope,
+      adminNamesById,
+    });
+
+    return reply
+      .code(200)
+      .header('Content-Type', XLSX_MIME_TYPE)
+      .header('Content-Disposition', `attachment; filename="${file.fileName}"`)
+      .header('Content-Length', String(file.buffer.length))
+      .send(file.buffer);
   };
 
   detail = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -179,6 +199,9 @@ export class LeaveRequestController {
       botManager.getDefaultBot();
 
     const hasActiveBot = resolvedBot !== null && resolvedBot.isActive && resolvedBot.mode !== 'disabled';
+    if (resolvedBot !== null && !hasActiveBot) {
+      return;
+    }
     if (!hasActiveBot && this.container.config.zalo.mode === 'disabled') {
       return;
     }

@@ -6,6 +6,7 @@ import type {
   OvertimeRecord,
   OvertimeStatus,
 } from '../domain/entities.js';
+import { normalizeSearchKey } from '../shared/text.js';
 
 interface OvertimeRow {
   id: string;
@@ -25,6 +26,116 @@ interface OvertimeRow {
   zalo_group_id: string | null;
   zalo_bot_id: string | null;
   created_at: string;
+}
+
+interface OvertimeJoinedRow extends OvertimeRow {
+  emp_code: string | null;
+  emp_full_name: string | null;
+}
+
+export type OvertimeSortBy = 'workDate' | 'hours' | 'createdAt' | 'employeeName';
+export type OvertimeSortDir = 'asc' | 'desc';
+
+export interface OvertimeRecordFilter {
+  employeeId?: string;
+  status?: OvertimeStatus | 'PROCESSED';
+  department?: string;
+  teamName?: string;
+  position?: string;
+  source?: 'ZALO' | 'ADMIN';
+  search?: string;
+  from?: string;
+  to?: string;
+  sortBy?: OvertimeSortBy;
+  sortDir?: OvertimeSortDir;
+  limit: number;
+  offset: number;
+}
+
+export interface OvertimeSummaryStats {
+  totalRecords: number;
+  totalHours: number;
+  approvedHours: number;
+  pendingHours: number;
+  employeeCount: number;
+}
+
+function buildWhereClause(
+  filter: Omit<OvertimeRecordFilter, 'sortBy' | 'sortDir' | 'limit' | 'offset'>,
+): {
+  whereSql: string;
+  params: Record<string, unknown>;
+} {
+  const where: string[] = ['o.is_deleted = 0'];
+  const params: Record<string, unknown> = {};
+
+  if (filter.employeeId) {
+    where.push('o.employee_id = @employeeId');
+    params.employeeId = filter.employeeId;
+  }
+  if (filter.status === 'PROCESSED') {
+    where.push("o.status IN ('APPROVED', 'REJECTED')");
+  } else if (filter.status) {
+    where.push('o.status = @status');
+    params.status = filter.status;
+  }
+  if (filter.department) {
+    where.push("lower(trim(COALESCE(e.department, ''))) = @department");
+    params.department = filter.department.trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+  if (filter.teamName) {
+    where.push("lower(trim(COALESCE(e.team_name, ''))) = @teamName");
+    params.teamName = filter.teamName.trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+  if (filter.position) {
+    where.push("lower(trim(COALESCE(e.position, ''))) = @position");
+    params.position = filter.position.trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+  if (filter.source) {
+    where.push('o.source = @source');
+    params.source = filter.source;
+  }
+  if (filter.from) {
+    where.push('o.work_date >= @from');
+    params.from = filter.from;
+  }
+  if (filter.to) {
+    where.push('o.work_date <= @to');
+    params.to = filter.to;
+  }
+
+  return {
+    whereSql: `WHERE ${where.join(' AND ')}`,
+    params,
+  };
+}
+
+function buildOrderBySql(sortBy?: OvertimeSortBy, sortDir?: OvertimeSortDir): string {
+  const dir = sortDir === 'asc' ? 'ASC' : 'DESC';
+  switch (sortBy) {
+    case 'hours':
+      return `o.hours ${dir}, o.work_date DESC, o.created_at DESC`;
+    case 'createdAt':
+      return `o.created_at ${dir}, o.rowid ${dir}`;
+    case 'employeeName':
+      return `COALESCE(e.full_name, '') COLLATE NOCASE ${dir}, o.work_date DESC, o.created_at DESC`;
+    case 'workDate':
+    default:
+      return `o.work_date ${dir}, o.created_at DESC`;
+  }
+}
+
+function matchesSearchTokens(row: OvertimeJoinedRow, tokens: string[]): boolean {
+  if (tokens.length === 0) return true;
+  const haystack = normalizeSearchKey(
+    `${row.emp_code ?? ''} ${row.emp_full_name ?? ''} ${row.work_description ?? ''}`,
+  );
+  return tokens.every((tok) => haystack.includes(tok));
+}
+
+function parseSearchTokens(search?: string): string[] {
+  const normalized = normalizeSearchKey(search ?? '');
+  return normalized ? normalized.split(' ').filter(Boolean) : [];
 }
 
 interface CompHourTxRow {
@@ -260,47 +371,134 @@ export class OvertimeRepository {
     return map;
   }
 
-  listRecords(filter: {
-    employeeId?: string;
-    status?: OvertimeStatus;
-    from?: string;
-    to?: string;
-    limit: number;
-    offset: number;
-  }): { items: OvertimeRecord[]; total: number } {
-    const where: string[] = ['is_deleted = 0'];
-    const params: Record<string, unknown> = { limit: filter.limit, offset: filter.offset };
+  hasCreditForOvertimeRecord(overtimeId: string): boolean {
+    const row = this.db
+      .prepare('SELECT 1 AS found FROM comp_hour_transactions WHERE ref_overtime_id = ? LIMIT 1')
+      .get(overtimeId) as { found: number } | undefined;
+    return Boolean(row);
+  }
 
-    if (filter.employeeId) {
-      where.push('employee_id = @employeeId');
-      params.employeeId = filter.employeeId;
-    }
-    if (filter.status) {
-      where.push('status = @status');
-      params.status = filter.status;
-    }
-    if (filter.from) {
-      where.push('work_date >= @from');
-      params.from = filter.from;
-    }
-    if (filter.to) {
-      where.push('work_date <= @to');
-      params.to = filter.to;
+  countPending(department?: string): number {
+    const { whereSql, params } = buildWhereClause({
+      status: 'PENDING',
+      department,
+    });
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c
+         FROM overtime_records o
+         LEFT JOIN employees e ON e.id = o.employee_id
+         ${whereSql}`,
+      )
+      .get(params) as { c: number };
+    return row.c;
+  }
+
+  getSummary(
+    filter: Omit<OvertimeRecordFilter, 'sortBy' | 'sortDir' | 'limit' | 'offset'>,
+  ): OvertimeSummaryStats {
+    const { whereSql, params } = buildWhereClause(filter);
+    const tokens = parseSearchTokens(filter.search);
+
+    if (tokens.length === 0) {
+      const row = this.db
+        .prepare(
+          `SELECT
+             COUNT(*) AS total_records,
+             COALESCE(SUM(o.hours), 0) AS total_hours,
+             COALESCE(SUM(CASE WHEN o.status = 'APPROVED' THEN o.hours ELSE 0 END), 0) AS approved_hours,
+             COALESCE(SUM(CASE WHEN o.status = 'PENDING' THEN o.hours ELSE 0 END), 0) AS pending_hours,
+             COUNT(DISTINCT o.employee_id) AS employee_count
+           FROM overtime_records o
+           LEFT JOIN employees e ON e.id = o.employee_id
+           ${whereSql}`,
+        )
+        .get(params) as {
+        total_records: number;
+        total_hours: number;
+        approved_hours: number;
+        pending_hours: number;
+        employee_count: number;
+      };
+      return {
+        totalRecords: row.total_records,
+        totalHours: roundHours(row.total_hours),
+        approvedHours: roundHours(row.approved_hours),
+        pendingHours: roundHours(row.pending_hours),
+        employeeCount: row.employee_count,
+      };
     }
 
-    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(
+        `SELECT o.*, e.employee_code AS emp_code, e.full_name AS emp_full_name
+         FROM overtime_records o
+         LEFT JOIN employees e ON e.id = o.employee_id
+         ${whereSql}`,
+      )
+      .all(params) as OvertimeJoinedRow[];
+
+    const matched = rows.filter((r) => matchesSearchTokens(r, tokens));
+    let totalHours = 0;
+    let approvedHours = 0;
+    let pendingHours = 0;
+    const empIds = new Set<string>();
+    for (const r of matched) {
+      totalHours += r.hours;
+      if (r.status === 'APPROVED') approvedHours += r.hours;
+      if (r.status === 'PENDING') pendingHours += r.hours;
+      empIds.add(r.employee_id);
+    }
+    return {
+      totalRecords: matched.length,
+      totalHours: roundHours(totalHours),
+      approvedHours: roundHours(approvedHours),
+      pendingHours: roundHours(pendingHours),
+      employeeCount: empIds.size,
+    };
+  }
+
+  listRecords(filter: OvertimeRecordFilter): { items: OvertimeRecord[]; total: number } {
+    const { whereSql, params } = buildWhereClause(filter);
+    const orderBySql = buildOrderBySql(filter.sortBy, filter.sortDir);
+    const tokens = parseSearchTokens(filter.search);
+
+    if (tokens.length > 0) {
+      const rows = this.db
+        .prepare(
+          `SELECT o.*, e.employee_code AS emp_code, e.full_name AS emp_full_name
+           FROM overtime_records o
+           LEFT JOIN employees e ON e.id = o.employee_id
+           ${whereSql}
+           ORDER BY ${orderBySql}`,
+        )
+        .all(params) as OvertimeJoinedRow[];
+      const matched = rows.filter((r) => matchesSearchTokens(r, tokens));
+      const paged = matched.slice(filter.offset, filter.offset + filter.limit);
+      return { items: paged.map(mapOvertime), total: matched.length };
+    }
+
     const total = (
-      this.db.prepare(`SELECT COUNT(*) AS c FROM overtime_records ${whereSql}`).get(params) as {
-        c: number;
-      }
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS c
+           FROM overtime_records o
+           LEFT JOIN employees e ON e.id = o.employee_id
+           ${whereSql}`,
+        )
+        .get(params) as { c: number }
     ).c;
 
     const rows = this.db
       .prepare(
-        `SELECT * FROM overtime_records ${whereSql}
-         ORDER BY work_date DESC, created_at DESC LIMIT @limit OFFSET @offset`,
+        `SELECT o.*
+         FROM overtime_records o
+         LEFT JOIN employees e ON e.id = o.employee_id
+         ${whereSql}
+         ORDER BY ${orderBySql}
+         LIMIT @limit OFFSET @offset`,
       )
-      .all(params) as OvertimeRow[];
+      .all({ ...params, limit: filter.limit, offset: filter.offset }) as OvertimeRow[];
 
     return { items: rows.map(mapOvertime), total };
   }

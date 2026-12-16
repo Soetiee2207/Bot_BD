@@ -135,6 +135,15 @@ function mapPlanItem(r: PlanItemRow): DailyWorkPlanItem {
   };
 }
 
+export interface WorkReportDeadlineAlertRow {
+  id: string;
+  alert_date: string;
+  deadline_time: string;
+  incomplete_teams_json: string;
+  sent_group_count: number;
+  sent_at: string;
+}
+
 export class WorkReportRepository {
   constructor(private readonly db: Db) {}
 
@@ -399,5 +408,63 @@ export class WorkReportRepository {
 
   deletePlanItem(id: string): void {
     this.db.prepare('DELETE FROM daily_work_plan_items WHERE id = ?').run(id);
+  }
+
+  getSetting(key: string): string | null {
+    const row = this.db
+      .prepare('SELECT value FROM app_settings WHERE key = ?')
+      .get(key) as { value: string } | undefined;
+    return row ? row.value : null;
+  }
+
+  setSetting(key: string, value: string, updatedBy: string | null, updatedAt: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO app_settings (key, value, updated_by, updated_at)
+         VALUES (@key, @value, @updatedBy, @updatedAt)
+         ON CONFLICT(key) DO UPDATE SET
+           value = excluded.value,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`,
+      )
+      .run({ key, value, updatedBy, updatedAt });
+  }
+
+  findDeadlineAlert(alertDate: string, deadlineTime: string): WorkReportDeadlineAlertRow | null {
+    const row = this.db
+      .prepare(
+        'SELECT * FROM work_report_deadline_alerts WHERE alert_date = ? AND deadline_time = ?',
+      )
+      .get(alertDate, deadlineTime) as WorkReportDeadlineAlertRow | undefined;
+    return row ?? null;
+  }
+
+  listDeadlineAlertsForDate(alertDate: string): WorkReportDeadlineAlertRow[] {
+    return this.db
+      .prepare('SELECT * FROM work_report_deadline_alerts WHERE alert_date = ? ORDER BY sent_at DESC')
+      .all(alertDate) as WorkReportDeadlineAlertRow[];
+  }
+
+  upsertDeadlineAlert(params: {
+    id: string;
+    alertDate: string;
+    deadlineTime: string;
+    incompleteTeamsJson: string;
+    sentGroupCount: number;
+    sentAt: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO work_report_deadline_alerts (
+           id, alert_date, deadline_time, incomplete_teams_json, sent_group_count, sent_at
+         ) VALUES (
+           @id, @alertDate, @deadlineTime, @incompleteTeamsJson, @sentGroupCount, @sentAt
+         )
+         ON CONFLICT(alert_date, deadline_time) DO UPDATE SET
+           incomplete_teams_json = excluded.incomplete_teams_json,
+           sent_group_count = excluded.sent_group_count,
+           sent_at = excluded.sent_at`,
+      )
+      .run(params);
   }
 }

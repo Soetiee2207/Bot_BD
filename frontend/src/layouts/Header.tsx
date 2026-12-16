@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { ChevronDown, KeyRound, LogOut, Menu, PanelLeft } from 'lucide-react';
+import { ChevronDown, Cloud, ExternalLink, KeyRound, LogOut, Menu, PanelLeft } from 'lucide-react';
 import { ChangePasswordDialog } from '@/components/auth/change-password-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -18,6 +18,7 @@ import { useAuth } from '@/hooks/use-auth';
 export interface HeaderProps {
   onToggleDesktopSidebar: () => void;
   onOpenMobileSidebar: () => void;
+  driveFolderUrl?: string | null;
 }
 
 const PAGE_TITLES: Record<string, string> = {
@@ -42,7 +43,11 @@ function getInitials(name: string): string {
   return name.slice(0, 2).toUpperCase() || 'AD';
 }
 
-export function Header({ onToggleDesktopSidebar, onOpenMobileSidebar }: HeaderProps) {
+export function Header({
+  onToggleDesktopSidebar,
+  onOpenMobileSidebar,
+  driveFolderUrl,
+}: HeaderProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout } = useAuth();
@@ -105,6 +110,22 @@ export function Header({ onToggleDesktopSidebar, onOpenMobileSidebar }: HeaderPr
         )}
       </div>
 
+      <div className="flex items-center gap-2">
+        {driveFolderUrl && (
+          <Button variant="outline" size="sm" asChild className="h-8 gap-1.5 text-xs">
+            <a
+              href={driveFolderUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Mở thư mục Google Drive chứa toàn bộ dữ liệu sao lưu"
+            >
+              <Cloud className="h-3.5 w-3.5 text-primary" />
+              <span className="hidden sm:inline">Google Drive</span>
+              <ExternalLink className="h-3 w-3 text-muted-foreground" />
+            </a>
+          </Button>
+        )}
+
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" className="h-9 gap-2 px-2">
@@ -137,6 +158,7 @@ export function Header({ onToggleDesktopSidebar, onOpenMobileSidebar }: HeaderPr
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      </div>
 
       <ChangePasswordDialog
         open={changePasswordOpen}

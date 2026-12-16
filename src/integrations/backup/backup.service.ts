@@ -58,8 +58,11 @@ export interface BackupStatusDto {
   dbRetentionDays: number;
   workReportFileRetentionDays: number;
   yearlyFileGraceDays: number;
+  keepDriveOnCleanup: boolean;
   googleDriveSyncDir: string | null;
   googleDriveApiEnabled: boolean;
+  googleDriveFolderId: string | null;
+  googleDriveFolderUrl: string | null;
   lastBackupAt: string | null;
   lastBackupFileName: string | null;
   lastBackupError: string | null;
@@ -74,6 +77,7 @@ export interface BackupServiceOptions {
   dbRetentionDays: number;
   workReportFileRetentionDays: number;
   yearlyFileGraceDays: number;
+  keepDriveOnCleanup?: boolean;
   businessTimezone: string;
   workScheduleStorageDir: string;
   workReportStorageDir: string;
@@ -122,6 +126,10 @@ export class BackupService {
 
   getStatus(): BackupStatusDto {
     const backups = this.listBackups();
+    const folderId = this.options.googleDriveFolderId?.trim() || null;
+    const googleDriveFolderUrl = folderId
+      ? `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}?usp=sharing`
+      : null;
     return {
       enabled: this.options.enabled,
       storageDir: this.resolvedStorageDir,
@@ -129,10 +137,13 @@ export class BackupService {
       dbRetentionDays: this.options.dbRetentionDays,
       workReportFileRetentionDays: this.options.workReportFileRetentionDays,
       yearlyFileGraceDays: this.options.yearlyFileGraceDays,
+      keepDriveOnCleanup: Boolean(this.options.keepDriveOnCleanup),
       googleDriveSyncDir: this.options.googleDriveSyncDir,
       googleDriveApiEnabled: Boolean(
-        this.options.googleDriveApiEnabled && this.options.googleDriveFolderId && this.driveClient,
+        this.options.googleDriveApiEnabled && folderId && this.driveClient,
       ),
+      googleDriveFolderId: folderId,
+      googleDriveFolderUrl,
       lastBackupAt: this.lastBackupAt ?? backups[0]?.createdAt ?? null,
       lastBackupFileName: this.lastBackupFileName ?? backups[0]?.fileName ?? null,
       lastBackupError: this.lastBackupError,
@@ -265,6 +276,15 @@ export class BackupService {
       }
       throw err;
     } finally {
+      for (const sidecar of [`${tmpPath}-shm`, `${tmpPath}-wal`]) {
+        if (fs.existsSync(sidecar)) {
+          try {
+            fs.unlinkSync(sidecar);
+          } catch {
+            // ignore
+          }
+        }
+      }
       this.running = false;
     }
   }
@@ -433,10 +453,13 @@ export class BackupService {
           // ignore
         }
       }
-      if (await this.deleteMirroredFile('DATABASE_BACKUP', [], b.fileName)) {
+      if (!this.options.keepDriveOnCleanup && (await this.deleteMirroredFile('DATABASE_BACKUP', [], b.fileName))) {
         deletedDriveFiles += 1;
       }
     }
+
+    // 5. Remove orphan SQLite WAL/SHM temp sidecars left in backup directory
+    this.cleanupOrphanBackupTempFiles();
 
     const result: RetentionCleanupResult = {
       deletedDailyReportFiles,
@@ -489,7 +512,7 @@ export class BackupService {
     }
 
     // Also scan Google Drive sync dir directly for any orphaned >30d files
-    if (this.options.googleDriveSyncDir) {
+    if (!this.options.keepDriveOnCleanup && this.options.googleDriveSyncDir) {
       const mirrorDir = path.join(path.resolve(this.options.googleDriveSyncDir), CATEGORY_SUBFOLDERS[category]);
       if (fs.existsSync(mirrorDir)) {
         for (const fileName of fs.readdirSync(mirrorDir)) {
@@ -501,9 +524,11 @@ export class BackupService {
       }
     }
 
-    for (const fileName of expiredNames) {
-      if (await this.deleteMirroredFile(category, [], fileName)) {
-        onDriveDeleted();
+    if (!this.options.keepDriveOnCleanup) {
+      for (const fileName of expiredNames) {
+        if (await this.deleteMirroredFile(category, [], fileName)) {
+          onDriveDeleted();
+        }
       }
     }
     return deleted;
@@ -528,7 +553,7 @@ export class BackupService {
             try {
               fs.unlinkSync(path.join(dirPath, f));
               deleted += 1;
-              if (await this.deleteMirroredFile(category, [entry.name], f)) {
+              if (!this.options.keepDriveOnCleanup && (await this.deleteMirroredFile(category, [entry.name], f))) {
                 onDriveDeleted();
               }
             } catch {
@@ -542,7 +567,7 @@ export class BackupService {
           try {
             fs.unlinkSync(path.join(localRoot, entry.name));
             deleted += 1;
-            if (await this.deleteMirroredFile(category, [String(yr)], entry.name)) {
+            if (!this.options.keepDriveOnCleanup && (await this.deleteMirroredFile(category, [String(yr)], entry.name))) {
               onDriveDeleted();
             }
           } catch {
@@ -589,6 +614,19 @@ export class BackupService {
     }
 
     return removed;
+  }
+
+  private cleanupOrphanBackupTempFiles(): void {
+    if (!fs.existsSync(this.resolvedStorageDir)) return;
+    for (const entry of fs.readdirSync(this.resolvedStorageDir)) {
+      if (/^\.tmp-hrmb_.*\.db(?:-\d+)?-(?:shm|wal)$/i.test(entry)) {
+        try {
+          fs.unlinkSync(path.join(this.resolvedStorageDir, entry));
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 
   private async mirrorAllMasterTemplates(): Promise<void> {

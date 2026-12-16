@@ -148,7 +148,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     );
     expect(third.outcome).toBe('WEEKLY_AUTO_REJECTED');
     expect(third.request.status).toBe('REJECTED');
-    expect(third.request.rejectionReason).toContain('2026-W47');
+    expect(third.request.rejectionReason).toContain('từ 16/11 đến 22/11/2026');
 
     // Next week (Monday 2026-11-23 -> 2026-W48): APPROVED again
     const nextWeek = leaveRequests.create(

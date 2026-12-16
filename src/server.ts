@@ -80,6 +80,11 @@ async function start(): Promise<void> {
       'Daily backup & retention maintenance scheduler started',
     );
   }
+  container.integrations.workReportDeadlineScheduler.start();
+  logger.info(
+    container.services.workReports.getDeadlineSettings(),
+    'Work report deadline alert scheduler started',
+  );
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -87,9 +92,11 @@ async function start(): Promise<void> {
     shuttingDown = true;
     logger.info({ signal }, 'Shutting down gracefully...');
     try {
+      container.integrations.workReportDeadlineScheduler.stop();
       container.integrations.dailyMaintenanceScheduler?.stop();
       container.integrations.weeklyReportScheduler?.stop();
       container.integrations.googleSheetsRunner?.stop();
+      await container.integrations.publicTunnel.stop();
       await container.integrations.zaloRelayPuller?.stop();
       await container.integrations.zaloBotManager.stopAll();
       await container.integrations.zaloWorker.stop();

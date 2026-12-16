@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  Bell,
   ClipboardList,
+  Clock,
   Download,
   FileSpreadsheet,
   Lock,
   RefreshCw,
+  Send,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -58,6 +61,12 @@ import {
 
 const TEAM_KEYS: WorkReportTeamKey[] = ['TO_MAY', 'TO_CANH_QUAN', 'TO_BVTV', 'TO_PHUN_TUOI'];
 
+function formatLateDuration(seconds: number): string {
+  const totalMin = Math.floor(seconds / 60);
+  const sec = seconds % 60;
+  return `${totalMin}p ${sec}s`;
+}
+
 export function WorkReportsPage() {
   const todayVn = useMemo(() => getTodayVietnamDate(), []);
   const [selectedDate, setSelectedDate] = useState(todayVn);
@@ -68,8 +77,16 @@ export function WorkReportsPage() {
   const [downloading, setDownloading] = useState<WorkReportTemplateKind | null>(null);
   const [uploadingKind, setUploadingKind] = useState<WorkReportTemplateKind | null>(null);
 
+  // Deadline alert configuration state
+  const [deadlineEnabled, setDeadlineEnabled] = useState(true);
+  const [deadlineTimeInput, setDeadlineTimeInput] = useState('16:00');
+  const [savingDeadline, setSavingDeadline] = useState(false);
+  const [sendingAlertNow, setSendingAlertNow] = useState(false);
+
   const reportFileRef = useRef<HTMLInputElement | null>(null);
   const planFileRef = useRef<HTMLInputElement | null>(null);
+  const fetchSeqRef = useRef(0);
+  const effectiveDate = selectedDate || data?.date || todayVn;
 
   // Entry dialog state
   const [entryModalOpen, setEntryModalOpen] = useState(false);
@@ -94,12 +111,15 @@ export function WorkReportsPage() {
   const [planSaving, setPlanSaving] = useState(false);
 
   const fetchData = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setErrorMessage(null);
     try {
-      const res = await workReportService.getDaily(selectedDate);
+      const res = await workReportService.getDaily(effectiveDate);
+      if (seq !== fetchSeqRef.current) return;
       if (!res.nextDayPlan && res.nextDate) {
         const nextRes = await workReportService.getDaily(res.nextDate);
+        if (seq !== fetchSeqRef.current) return;
         res.nextDayPlan = {
           date: nextRes.date,
           report: nextRes.report,
@@ -110,12 +130,19 @@ export function WorkReportsPage() {
         res.nextDateHeadcounts = res.nextDateHeadcounts ?? nextRes.headcounts;
       }
       setData(res);
+      if (res.deadlineSettings) {
+        setDeadlineEnabled(res.deadlineSettings.enabled);
+        setDeadlineTimeInput(res.deadlineSettings.deadlineTime);
+      }
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       setErrorMessage(normalizeApiError(err).message);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [selectedDate]);
+  }, [effectiveDate]);
 
   useEffect(() => {
     void fetchData();
@@ -123,7 +150,7 @@ export function WorkReportsPage() {
 
   const handleDownload = async (kind: WorkReportTemplateKind) => {
     setDownloading(kind);
-    const targetDate = kind === 'DAILY_PLAN' ? (data?.nextDate ?? selectedDate) : selectedDate;
+    const targetDate = kind === 'DAILY_PLAN' ? (data?.nextDate ?? effectiveDate) : effectiveDate;
     try {
       const blob = await workReportService.downloadExcel(targetDate, kind);
       const fileName =
@@ -136,6 +163,55 @@ export function WorkReportsPage() {
       toast.error(normalizeApiError(err).message);
     } finally {
       setDownloading(null);
+    }
+  };
+
+  const handleSaveDeadlineSettings = async () => {
+    if (savingDeadline) return;
+    setSavingDeadline(true);
+    try {
+      const updated = await workReportService.updateDeadlineSettings({
+        enabled: deadlineEnabled,
+        deadlineTime: deadlineTimeInput,
+      });
+      setDeadlineEnabled(updated.enabled);
+      setDeadlineTimeInput(updated.deadlineTime);
+      toast.success(
+        updated.enabled
+          ? `Đã lưu giờ cảnh báo tự động: ${updated.deadlineTime}`
+          : 'Đã tắt cảnh báo nộp báo cáo tự động.',
+      );
+      await fetchData();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setSavingDeadline(false);
+    }
+  };
+
+  const handleSendAlertNow = async () => {
+    if (sendingAlertNow) return;
+    setSendingAlertNow(true);
+    try {
+      const res = await workReportService.triggerDeadlineAlertCheck();
+      if (res.skippedReason === 'ALL_TEAMS_COMPLETE') {
+        toast.success('Tất cả các tổ đã hoàn thành đủ Báo cáo và Kế hoạch ngày hôm nay.');
+      } else if (res.skippedReason === 'NO_TARGET_GROUPS') {
+        toast.warning(
+          `Có ${res.incompleteTeams.length} tổ chưa hoàn thành, nhưng chưa có nhóm Zalo Làm việc (WORK_REPORT) đang hoạt động.`,
+        );
+      } else if (res.triggered) {
+        toast.success(
+          `Đã gửi cảnh báo ${res.incompleteTeams.length} tổ chưa hoàn thành lên ${res.sentGroupCount} nhóm Zalo.`,
+        );
+      } else {
+        toast.info('Chưa thể gửi cảnh báo lên nhóm Zalo.');
+      }
+      await fetchData();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setSendingAlertNow(false);
     }
   };
 
@@ -329,7 +405,9 @@ export function WorkReportsPage() {
           <Input
             type="date"
             value={selectedDate}
-            onChange={(e) => setSelectedDate(e.target.value)}
+            onChange={(e) => {
+              if (e.target.value) setSelectedDate(e.target.value);
+            }}
             className="w-40 bg-background"
           />
           {data && (
@@ -354,7 +432,7 @@ export function WorkReportsPage() {
             <Download className="h-3.5 w-3.5" />
             {downloading === 'DAILY_REPORT'
               ? 'Đang xuất...'
-              : `Tải Excel Báo cáo ${selectedDate.slice(8, 10)}/${selectedDate.slice(5, 7)}`}
+              : `Tải Excel Báo cáo ${effectiveDate.slice(8, 10)}/${effectiveDate.slice(5, 7)}`}
           </Button>
           <Button
             size="sm"
@@ -364,20 +442,134 @@ export function WorkReportsPage() {
             <Download className="h-3.5 w-3.5" />
             {downloading === 'DAILY_PLAN'
               ? 'Đang xuất...'
-              : `Tải Excel Kế hoạch ${(data?.nextDate ?? selectedDate).slice(8, 10)}/${(data?.nextDate ?? selectedDate).slice(5, 7)}`}
+              : `Tải Excel Kế hoạch ${(data?.nextDate ?? effectiveDate).slice(8, 10)}/${(data?.nextDate ?? effectiveDate).slice(5, 7)}`}
           </Button>
         </div>
       </div>
+
+      {/* Deadline Alert Config & Team Submission Status */}
+      <Card>
+        <CardContent className="p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <Bell className="h-4 w-4 text-primary" />
+                <span>Cảnh báo nộp báo cáo &amp; kế hoạch ngày</span>
+              </div>
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={deadlineEnabled}
+                  onChange={(e) => setDeadlineEnabled(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-input accent-primary"
+                />
+                <span>Bật tự động</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+                <span className="text-xs text-muted-foreground">Mốc giờ:</span>
+                <Input
+                  type="time"
+                  value={deadlineTimeInput}
+                  onChange={(e) => setDeadlineTimeInput(e.target.value)}
+                  className="h-8 w-28 bg-background text-xs"
+                  aria-label="Giờ cảnh báo nộp báo cáo"
+                />
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8"
+                disabled={savingDeadline}
+                onClick={() => void handleSaveDeadlineSettings()}
+              >
+                {savingDeadline ? 'Đang lưu...' : 'Lưu giờ cảnh báo'}
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {data?.deadlineAlert && (
+                <span
+                  className={
+                    data.deadlineAlert.sentGroupCount > 0
+                      ? 'text-[11px] font-medium text-amber-700'
+                      : 'text-[11px] font-medium text-emerald-700'
+                  }
+                >
+                  {data.deadlineAlert.sentGroupCount > 0
+                    ? `Đã cảnh báo mốc ${data.deadlineAlert.deadlineTime} (${data.deadlineAlert.sentGroupCount} nhóm)`
+                    : `Đã kiểm tra mốc ${data.deadlineAlert.deadlineTime} — đủ báo cáo`}
+                </span>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8"
+                disabled={sendingAlertNow}
+                onClick={() => void handleSendAlertNow()}
+              >
+                <Send className="h-3.5 w-3.5" />
+                {sendingAlertNow ? 'Đang gửi...' : 'Kiểm tra & gửi cảnh báo'}
+              </Button>
+            </div>
+          </div>
+
+          {data?.teamStatuses && data.teamStatuses.length > 0 && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {data.teamStatuses.map((st) => (
+                <div
+                  key={st.teamKey}
+                  className={`rounded-md border px-2.5 py-2 text-xs ${
+                    st.isComplete
+                      ? 'border-emerald-200 bg-emerald-50/60'
+                      : 'border-amber-200 bg-amber-50/60'
+                  }`}
+                >
+                  <div className="font-semibold text-foreground truncate" title={st.teamLabel}>
+                    {st.teamLabel}
+                  </div>
+                  <div className="mt-1 space-y-0.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-muted-foreground">Báo cáo ngày:</span>
+                      {!st.hasReport ? (
+                        <span className="font-medium text-destructive">Chưa nộp</span>
+                      ) : st.reportLateSeconds > 0 ? (
+                        <span className="font-medium text-amber-700">
+                          Muộn {formatLateDuration(st.reportLateSeconds)}
+                        </span>
+                      ) : (
+                        <span className="font-medium text-emerald-700">Đúng hạn</span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-muted-foreground">Kế hoạch ngày tới:</span>
+                      {!st.hasPlan ? (
+                        <span className="font-medium text-destructive">Chưa nộp</span>
+                      ) : st.planLateSeconds > 0 ? (
+                        <span className="font-medium text-amber-700">
+                          Muộn {formatLateDuration(st.planLateSeconds)}
+                        </span>
+                      ) : (
+                        <span className="font-medium text-emerald-700">Đúng hạn</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as typeof activeTab)}>
         <TabsList>
           <TabsTrigger value="report">
             <ClipboardList className="mr-1.5 h-4 w-4" />
-            Báo cáo ngày {selectedDate.slice(8, 10)}/{selectedDate.slice(5, 7)}
+            Báo cáo ngày {effectiveDate.slice(8, 10)}/{effectiveDate.slice(5, 7)}
           </TabsTrigger>
           <TabsTrigger value="plan">
             <FileSpreadsheet className="mr-1.5 h-4 w-4" />
-            Kế hoạch ngày {(data?.nextDate ?? selectedDate).slice(8, 10)}/{(data?.nextDate ?? selectedDate).slice(5, 7)}
+            Kế hoạch ngày {(data?.nextDate ?? effectiveDate).slice(8, 10)}/{(data?.nextDate ?? effectiveDate).slice(5, 7)}
           </TabsTrigger>
           <TabsTrigger value="templates">
             <Upload className="mr-1.5 h-4 w-4" />

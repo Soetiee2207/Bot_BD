@@ -143,6 +143,8 @@ docs/
 
 ---
 
-## 3. Hướng Dẫn Sử Dụng Nhanh
+## 3. Hướng Dẫn Sử Dụng & Vận Hành
 
-Tham khảo file [README.md chính tại thư mục gốc](file:///home/soetie/Projects/Soe_Vibe/Bot_HRMB/README.md) để biết các lệnh cài đặt, cấu hình `.env`, chạy migration và kiểm thử hệ thống.
+- [**Hướng dẫn chuyển toàn bộ Bot Bảo Dưỡng sang máy mới (từ máy trắng)**](guides/chuyen-sang-may-phong-bao-duong.md): Quy trình từng bước cài đặt trên máy Windows chưa có công cụ lập trình, tắt bot cũ, copy dữ liệu SQLite/báo cáo và bật tự khởi động.
+- [**Hướng dẫn chạy Local Node.js + Cloudflare Worker 24/24**](guides/local-node-and-cloudflare-worker.md): Kiến trúc Webhook Relay qua Cloudflare Worker + D1.
+- Tham khảo file [README.md chính tại thư mục gốc](../README.md) để biết các lệnh cài đặt, cấu hình `.env`, chạy migration và kiểm thử hệ thống.

@@ -66,6 +66,7 @@ const envSchema = z.object({
   BACKUP_SCHEDULER_POLL_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
   WORK_REPORT_FILE_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
   YEARLY_FILE_GRACE_DAYS: z.coerce.number().int().min(0).max(365).default(31),
+  BACKUP_KEEP_DRIVE_ON_CLEANUP: booleanFromString.default(false),
 
   GOOGLE_DRIVE_SYNC_DIR: z.string().trim().optional(),
   GOOGLE_DRIVE_API_ENABLED: booleanFromString.default(false),
@@ -140,6 +141,7 @@ export interface AppConfig {
     schedulerPollMs: number;
     workReportFileRetentionDays: number;
     yearlyFileGraceDays: number;
+    keepDriveOnCleanup: boolean;
     googleDriveSyncDir: string | null;
     googleDriveApi: {
       enabled: boolean;
@@ -312,6 +314,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       schedulerPollMs: env.BACKUP_SCHEDULER_POLL_MS,
       workReportFileRetentionDays: env.WORK_REPORT_FILE_RETENTION_DAYS,
       yearlyFileGraceDays: env.YEARLY_FILE_GRACE_DAYS,
+      keepDriveOnCleanup: env.BACKUP_KEEP_DRIVE_ON_CLEANUP,
       googleDriveSyncDir:
         env.GOOGLE_DRIVE_SYNC_DIR && env.GOOGLE_DRIVE_SYNC_DIR.length > 0
           ? env.GOOGLE_DRIVE_SYNC_DIR

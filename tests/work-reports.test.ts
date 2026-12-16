@@ -122,12 +122,12 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       planDate: '2026-11-19',
       rows: [
         { employeeRef: '2003', task1: 'Kiểm tra kho', task2: 'Bảo dưỡng quạt', task3: 'Chỉnh van', note: null },
-        { employeeRef: 'Nguyễn Nhật Minh', task1: 'Cắt cỏ khu A', task2: 'Dọn cỏ', task3: null, note: null },
+        { employeeRef: 'Nguyễn Nhật Minh', task1: 'Cắt cỏ khu A', task2: 'Dọn cỏ', task3: 'Dọn cỏ', note: null },
       ],
     });
 
     const baocaongay = parseZaloLeaveCommand(
-      `@Bot bao duong  baocaongay  18/11:\n1. 3012, 3004: Cắt green 1-9 4h30 - 9h30\n2. 2003: Bảo dưỡng xe cắt cỏ từ 14h30 - 17h30`,
+      `@Bot bao duong  baocaongay  18/11:\n1. Cắt green 1-9, 80%\n2. Bảo dưỡng xe cắt cỏ`,
       parserOpts,
     );
     expect(baocaongay).toEqual({
@@ -137,14 +137,14 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       teamHint: null,
       reportDate: '2026-11-18',
       doneItems: [
-        { employeeRefs: ['3012', '3004'], content: 'Cắt green 1-9', timeRange: '4h30 - 9h30', completionPct: null, adjustmentNote: null },
-        { employeeRefs: ['2003'], content: 'Bảo dưỡng xe cắt cỏ', timeRange: '14h30 - 17h30', completionPct: null, adjustmentNote: null },
+        { employeeRefs: [], content: 'Cắt green 1-9', timeRange: null, completionPct: '80%', adjustmentNote: null },
+        { employeeRefs: [], content: 'Bảo dưỡng xe cắt cỏ', timeRange: null, completionPct: '100%', adjustmentNote: null },
       ],
       nextPlanItems: [],
     });
 
     const baocaongayByName = parseZaloLeaveCommand(
-      `baocaongay 18/11:\n1. Lưu Văn Công, Hoàng Văn Thiết: Cắt green 1-9 4h30 - 9h30\n2. Bảo dưỡng 14:30 - 17:30`,
+      `baocaongay 18/11:\n1. Cắt green 1-9 4h30 - 9h30, 100%\n2. Bảo dưỡng 14:30 - 17:30`,
       parserOpts,
     );
     expect(baocaongayByName).toEqual({
@@ -154,14 +154,14 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       teamHint: null,
       reportDate: '2026-11-18',
       doneItems: [
-        { employeeRefs: ['Lưu Văn Công', 'Hoàng Văn Thiết'], content: 'Cắt green 1-9', timeRange: '4h30 - 9h30', completionPct: null, adjustmentNote: null },
-        { employeeRefs: [], content: 'Bảo dưỡng', timeRange: '14:30 - 17:30', completionPct: null, adjustmentNote: null },
+        { employeeRefs: [], content: 'Cắt green 1-9 4h30 - 9h30', timeRange: null, completionPct: '100%', adjustmentNote: null },
+        { employeeRefs: [], content: 'Bảo dưỡng 14:30 - 17:30', timeRange: null, completionPct: '100%', adjustmentNote: null },
       ],
       nextPlanItems: [],
     });
 
     const baocaongaybs = parseZaloLeaveCommand(
-      `@Bot bao duong baocaongaybs 18/11\n1. 3012: Sửa máy phát điện 17h30 - 19h00`,
+      `@Bot bao duong baocaongaybs 18/11\n1. Sửa máy phát điện 17h30 - 19h00, 90%`,
       parserOpts,
     );
     expect(baocaongaybs).toEqual({
@@ -171,13 +171,13 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       teamHint: null,
       reportDate: '2026-11-18',
       doneItems: [
-        { employeeRefs: ['3012'], content: 'Sửa máy phát điện', timeRange: '17h30 - 19h00', completionPct: null, adjustmentNote: null },
+        { employeeRefs: [], content: 'Sửa máy phát điện 17h30 - 19h00', timeRange: null, completionPct: '90%', adjustmentNote: null },
       ],
       nextPlanItems: [],
     });
 
     const kehoachngay = parseZaloLeaveCommand(
-      `@Bot bao duong kehoachngay 19/11:\n1. Tưới green\n2. Thay cát bunker\n3. Đỗ Thị Thủy: Cào mép băng cờ | Trồng hoa`,
+      `@Bot bao duong kehoachngay 19/11:\nViệc chung: Tưới green\nViệc chung: Thay cát bunker\nĐỗ Thị Thủy: Cào mép băng cờ | Trồng hoa`,
       parserOpts,
     );
     expect(kehoachngay).toEqual({
@@ -188,7 +188,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       rows: [
         { employeeRef: '', task1: 'Tưới green', task2: null, task3: null, note: null },
         { employeeRef: '', task1: 'Thay cát bunker', task2: null, task3: null, note: null },
-        { employeeRef: 'Đỗ Thị Thủy', task1: 'Cào mép băng cờ', task2: 'Trồng hoa', task3: null, note: null },
+        { employeeRef: 'Đỗ Thị Thủy', task1: 'Cào mép băng cờ', task2: 'Trồng hoa', task3: 'Trồng hoa', note: null },
       ],
     });
   });
@@ -384,7 +384,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-baocaongay-ok',
         'z-leader-may',
         'grp-work-only',
-        `@Bot bao duong  baocaongay  18/11:\n1. 3001, 2003: Cắt green 18 hố 4h30 - 9h30`,
+        `@Bot bao duong  baocaongay  18/11:\n1. Cắt green 18 hố 4h30 - 9h30`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -399,7 +399,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-baocaongaybs-ok',
         'z-leader-may',
         'grp-work-only',
-        `@Bot bao duong baocaongaybs 18/11\n1. 3012: Sửa máy phát điện 17h30 - 19h00`,
+        `@Bot bao duong baocaongaybs 18/11\n1. Sửa máy phát điện 17h30 - 19h00`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -414,7 +414,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-kehoachngay-ok',
         'z-leader-may',
         'grp-work-only',
-        `@Bot bao duong kehoachngay 19/11:\n1. Tưới green 4h30\n2. Thay cát fairway`,
+        `@Bot bao duong kehoachngay 19/11:\nViệc chung: Tưới green 4h30\nViệc chung: Thay cát fairway`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -422,13 +422,13 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     await zaloWorker.drainAvailable();
 
     expect(sentMessages[4]!.text).toContain('Đã ghi nhận Báo cáo ngày 18/11 — Tổ Máy');
-    expect(sentMessages[4]!.text).toContain('3001 (Trần Máy 2)');
     expect(sentMessages[4]!.text).toContain('Cắt green 18 hố');
     expect(sentMessages[4]!.text).toContain('4h30 - 9h30');
+    expect(sentMessages[4]!.text).toContain('(100%)');
 
     expect(sentMessages[5]!.text).toContain('Đã ghi nhận Báo cáo bổ sung ngày 18/11 — Tổ Máy');
-    expect(sentMessages[5]!.text).toContain('3012 (Nguyễn Nhật Minh)');
     expect(sentMessages[5]!.text).toContain('Sửa máy phát điện');
+    expect(sentMessages[5]!.text).toContain('(100%)');
 
     expect(sentMessages[6]!.text).toContain('Đã ghi nhận Kế hoạch ngày 19/11 — Tổ Máy');
     expect(sentMessages[6]!.text).toContain('1. Tưới green 4h30');
@@ -571,26 +571,27 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     expect(sentMessages[7]!.text).toContain('Không nhận dạng được nhân viên');
     expect(sentMessages[8]!.text).toContain('3001 - Trần Máy 2');
 
-    // baocaongay with unknown name must reject immediately without saving partial data
-    const entriesBeforeBadBc = (await container.services.workReports.getDailyView('2026-11-20')).entries.length;
+    // baocaongay records team-level items directly without per-person name resolution (since commit 87dfbce)
+    const entriesBeforeTeamBc = (await container.services.workReports.getDailyView('2026-11-20')).entries.length;
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
-      sourceMessageId: 'msg-bc-by-name-bad',
+      sourceMessageId: 'msg-bc-team-line',
       zaloChatId: 'grp-work-only',
       zaloUserId: 'z-leader-may',
       payload: makeGroupMsg(
-        'msg-bc-by-name-bad',
+        'msg-bc-team-line',
         'z-leader-may',
         'grp-work-only',
-        `baocaongay 20/11:\n1. tran may 2, Người Lạ Hoắc: Cắt cỏ 4h30 - 9h30`,
+        `baocaongay 20/11:\n1. Cắt cỏ khu vực sân tập 4h30 - 9h30`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
     await zaloWorker.drainAvailable();
-    expect(sentMessages[9]!.text).toContain('Không nhận dạng được nhân viên "Người Lạ Hoắc"');
-    expect((await container.services.workReports.getDailyView('2026-11-20')).entries.length).toBe(entriesBeforeBadBc);
+    expect(sentMessages[9]!.text).toContain('Đã ghi nhận Báo cáo ngày 20/11 — Tổ Máy');
+    expect(sentMessages[9]!.text).toContain('Cắt cỏ khu vực sân tập 4h30 - 9h30 (100%)');
+    expect((await container.services.workReports.getDailyView('2026-11-20')).entries.length).toBe(entriesBeforeTeamBc + 1);
 
     const dlPlan20 = await app.inject({
       method: 'GET',
@@ -687,7 +688,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
 
-    const longTasks = Array.from({ length: 32 }, (_, i) => `- Công việc chung chi tiết số ${i + 1} - kiểm tra khu vực sân golf và vệ sinh tuyến đường ${i + 1}`).join('\n');
+    const longTasks = Array.from({ length: 32 }, (_, i) => `- Việc chung: Công việc chung chi tiết số ${i + 1} - kiểm tra khu vực sân golf và vệ sinh tuyến đường ${i + 1}`).join('\n');
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -1081,17 +1082,17 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       }
     });
 
-    expect(rowsByEmp.get('2025 - Nguyễn Thị Chinh')).toEqual({
+    expect(rowsByEmp.get('Nguyễn Thị Chinh')).toEqual({
       t1: 'Kiểm tra máy, hỗ trợ CV',
       t2: 'Kiểm tra máy, hỗ trợ CV',
       t3: 'Kiểm tra máy, hỗ trợ CV',
     });
-    expect(rowsByEmp.get('2031 - Phùng Thị Lâm')).toEqual({
+    expect(rowsByEmp.get('Phùng Thị Lâm')).toEqual({
       t1: 'Cắt green : 1,8,11',
       t2: 'Vệ sinh thiết bị máy',
       t3: 'Vệ sinh thiết bị máy',
     });
-    expect(rowsByEmp.get('2034 - Hoàng Văn Thiết')).toEqual({
+    expect(rowsByEmp.get('Hoàng Văn Thiết')).toEqual({
       t1: 'Cắt cỏ hố 1',
       t2: 'Cắt cỏ hố 1',
       t3: 'Nghỉ phép (Chiều)',

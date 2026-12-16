@@ -34,6 +34,7 @@ import { WorkScheduleRepository } from './repositories/work-schedule.repository.
 import { TimesheetRepository } from './repositories/timesheet.repository.js';
 import { BackupService } from './integrations/backup/backup.service.js';
 import { DailyMaintenanceScheduler } from './integrations/backup/daily-maintenance.scheduler.js';
+import { CloudflareTunnelService } from './integrations/tunnel/cloudflare-tunnel.service.js';
 import {
   GoogleDriveClient,
   type GoogleDriveClientPort,
@@ -42,6 +43,7 @@ import { getWorkScheduleWeekRangeForDate } from './integrations/work-schedules/w
 import { todayIn } from './domain/calendar.js';
 import { WeeklyReportScheduler } from './integrations/weekly-reports/weekly-report.scheduler.js';
 import { WeeklyReportService } from './integrations/weekly-reports/weekly-report.service.js';
+import { WorkReportDeadlineScheduler } from './integrations/work-reports/work-report-deadline.scheduler.js';
 import { systemClock, type Clock } from './shared/clock.js';
 import { AdminUserService } from './services/admin-user.service.js';
 import { AuditService } from './services/audit.service.js';
@@ -105,8 +107,10 @@ export interface AppContainer {
     googleSheetsRunner: GoogleSheetsSyncRunner | null;
     weeklyReports: WeeklyReportService;
     weeklyReportScheduler: WeeklyReportScheduler | null;
+    workReportDeadlineScheduler: WorkReportDeadlineScheduler;
     backup: BackupService;
     dailyMaintenanceScheduler: DailyMaintenanceScheduler | null;
+    publicTunnel: CloudflareTunnelService;
   };
 }
 
@@ -165,6 +169,7 @@ export function createContainer(
     schedulerPollMs: 600_000,
     workReportFileRetentionDays: 30,
     yearlyFileGraceDays: 31,
+    keepDriveOnCleanup: false,
     googleDriveSyncDir: null,
     googleDriveApi: {
       enabled: false,
@@ -203,6 +208,7 @@ export function createContainer(
       dbRetentionDays: backupCfg.dbRetentionDays,
       workReportFileRetentionDays: backupCfg.workReportFileRetentionDays,
       yearlyFileGraceDays: backupCfg.yearlyFileGraceDays,
+      keepDriveOnCleanup: backupCfg.keepDriveOnCleanup,
       businessTimezone: config.businessTimezone,
       workScheduleStorageDir: config.workSchedule.storageDir,
       workReportStorageDir,
@@ -456,6 +462,20 @@ export function createContainer(
       )
     : null;
 
+  const workReportDeadlineScheduler = new WorkReportDeadlineScheduler({
+    workReports: workReportsService,
+    workReportRepo: workReportsRepo,
+    zaloGroups: zaloGroupsRepo,
+    zaloBots: zaloBotsRepo,
+    zaloBotManager,
+    audit,
+    clock,
+    businessTimezone: config.businessTimezone,
+    pollIntervalMs: 5_000,
+  });
+
+  const publicTunnel = new CloudflareTunnelService(config.port);
+
   return {
     db,
     config,
@@ -504,8 +524,10 @@ export function createContainer(
       googleSheetsRunner,
       weeklyReports,
       weeklyReportScheduler,
+      workReportDeadlineScheduler,
       backup: backupService,
       dailyMaintenanceScheduler,
+      publicTunnel,
     },
   };
 }

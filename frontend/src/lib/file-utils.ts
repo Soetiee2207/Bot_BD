@@ -1,3 +1,10 @@
+/** Extracts the filename from a Content-Disposition header with a fallback. */
+export function extractFileNameFromDisposition(headerValue: unknown, fallback: string): string {
+  if (typeof headerValue !== 'string') return fallback;
+  const match = /filename="?([^";]+)"?/i.exec(headerValue);
+  return match?.[1]?.trim() || fallback;
+}
+
 /** Triggers a browser file download from an in-memory Blob. */
 export function downloadBlob(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
@@ -7,7 +14,7 @@ export function downloadBlob(blob: Blob, fileName: string): void {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** Reads a browser File as a base64 string (chunk-safe for large Excel templates). */

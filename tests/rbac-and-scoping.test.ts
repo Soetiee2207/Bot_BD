@@ -242,8 +242,17 @@ describe('Task 07.2 – RBAC & Department Scoping (Anti-IDOR)', () => {
       code: 'DEPARTMENT_FORBIDDEN',
     });
 
+    // IT manager CAN access shared Google Drive folder link, but is blocked from SUPER_ADMIN endpoints
+    const driveLinkRes = await app.inject({
+      method: 'GET',
+      url: '/api/reports/drive-link',
+      headers: itAuth.headers,
+    });
+    expect(driveLinkRes.statusCode).toBe(200);
+    expect(driveLinkRes.json().data).toHaveProperty('googleDriveFolderUrl');
+
     // IT manager blocked from SUPER_ADMIN endpoints
-    for (const url of ['/api/admin-users', '/api/zalo-groups', '/api/reports/weekly']) {
+    for (const url of ['/api/admin-users', '/api/zalo-groups', '/api/reports/weekly', '/api/reports/backups/status']) {
       const r = await app.inject({ method: 'GET', url, headers: itAuth.headers });
       expect(r.statusCode).toBe(403);
       expect(r.json().error.code).toBe('SUPER_ADMIN_REQUIRED');
