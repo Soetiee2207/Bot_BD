@@ -222,6 +222,34 @@ export class WorkScheduleRepository {
     }
   }
 
+  ensureDepartmentPosition(department: string, rawName: string, nowIso: string): void {
+    const cleanDept = department.trim();
+    const name = rawName.trim().replace(/\s+/g, ' ');
+    if (!cleanDept || !name) return;
+    const existing = this.db
+      .prepare(
+        `SELECT 1 FROM department_positions
+         WHERE lower(trim(department)) = lower(trim(?)) AND lower(trim(name)) = lower(trim(?))
+         LIMIT 1`,
+      )
+      .get(cleanDept, name);
+    if (existing) return;
+    const maxOrder = (
+      this.db
+        .prepare(
+          `SELECT COALESCE(MAX(sort_order), -1) AS m FROM department_positions
+           WHERE lower(trim(department)) = lower(trim(?))`,
+        )
+        .get(cleanDept) as { m: number }
+    ).m;
+    this.db
+      .prepare(
+        `INSERT INTO department_positions (id, department, name, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(newId(), cleanDept, name, maxOrder + 1, nowIso, nowIso);
+  }
+
   listDepartmentPositions(department?: string): string[] {
     const rows =
       department && department.trim().length > 0

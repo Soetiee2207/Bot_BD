@@ -40,7 +40,7 @@ import {
   type GoogleDriveClientPort,
 } from './integrations/google-drive/google-drive.client.js';
 import { getWorkScheduleWeekRangeForDate } from './integrations/work-schedules/work-schedule.calendar.js';
-import { todayIn } from './domain/calendar.js';
+import { addDaysIso, todayIn } from './domain/calendar.js';
 import { WeeklyReportScheduler } from './integrations/weekly-reports/weekly-report.scheduler.js';
 import { WeeklyReportService } from './integrations/weekly-reports/weekly-report.service.js';
 import { WorkReportDeadlineScheduler } from './integrations/work-reports/work-report-deadline.scheduler.js';
@@ -331,6 +331,23 @@ export function createContainer(
     const todayIso = todayIn(config.businessTimezone, clock.now());
     const currentWeek = getWorkScheduleWeekRangeForDate(todayIso);
     workReportsService.scheduleSyncForDateRange(currentWeek.weekStart, currentWeek.weekEnd);
+  });
+  // 4) Employee created/updated/deleted -> sync WorkSchedule, Timesheet, and Daily Work Report / Plan
+  employees.setOnEmployeeChangedHook((evt) => {
+    const depts = new Set<string>();
+    if (evt.employee.department?.trim()) depts.add(evt.employee.department.trim());
+    if (evt.previous?.department?.trim()) depts.add(evt.previous.department.trim());
+    for (const dept of depts) {
+      workSchedules.scheduleSyncCurrentWeekForDepartment(
+        dept,
+        evt.action !== 'DELETE' ? evt.employee.position : null,
+      );
+      timesheets.scheduleSyncCurrentPeriodForDepartment(dept);
+    }
+    workReportsService.invalidateLayoutCache();
+    const todayIso = todayIn(config.businessTimezone, clock.now());
+    const tomorrowIso = addDaysIso(todayIso, 1);
+    workReportsService.scheduleSyncForDateRange(todayIso, tomorrowIso);
   });
   const zaloGroups = new ZaloGroupService(db, zaloGroupsRepo, audit, clock, zaloBotsRepo);
 

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
-import type { LeaveRequest } from '../../domain/entities.js';
+import type { Employee, LeaveRequest } from '../../domain/entities.js';
 import {
   LEAVE_SESSION_LABELS,
   LEAVE_TYPE_LABELS,
@@ -30,7 +30,14 @@ export interface ParsedWorkScheduleRow {
   position: string;
   defaultShifts: ParsedShiftCell[]; // 7 entries (Mon..Sun)
   defaultNote: string;
+  isDynamicEmployee?: boolean;
+  employeeId?: string | null;
 }
+
+export type DepartmentEmployeeWithDeleted = Employee & {
+  isDeleted: boolean;
+  originalEmployeeCode: string;
+};
 
 export interface ParsedLegendItem {
   description: string;
@@ -100,6 +107,7 @@ export interface BuildWeeklyCopyParams {
   weekRange: WorkScheduleWeekRange;
   approvedLeaves: ApprovedLeaveWithEmployee[];
   overtimeRecords?: ApprovedOvertimeWithEmployee[];
+  hiddenTemplateRowNumbers?: number[];
 }
 
 const OFFICE_THEME_COLORS: Record<number, string> = {
@@ -812,8 +820,180 @@ function setCellFill(cell: ExcelJS.Cell, fill: ExcelJS.Fill): void {
   };
 }
 
+function buildShiftCellsFromCodes(codes: string[]): ParsedShiftCell[] {
+  return codes.map((code) => {
+    const isNt = isDefaultWeeklyOffCell(code);
+    return {
+      value: code,
+      bgColor: isNt ? WORK_SCHEDULE_COLORS.NT.hex : WORK_SCHEDULE_COLORS.WORK.hex,
+      textColor: null,
+      bold: true,
+    };
+  });
+}
+
+export function inferDefaultShiftsForEmployee(
+  emp: Pick<Employee, 'position' | 'teamName'>,
+  templateRows: ParsedWorkScheduleRow[],
+): ParsedShiftCell[] {
+  const posKey = stripVietnameseDiacritics(emp.position ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  const combined = stripVietnameseDiacritics(`${emp.position ?? ''} ${emp.teamName ?? ''}`)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  const isDriverRole = combined.includes('lai may') || /\bmay\b/.test(combined);
+
+  if (posKey) {
+    const samePosRows = templateRows.filter(
+      (r) =>
+        stripVietnameseDiacritics(r.position)
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toLowerCase() === posKey && r.defaultShifts.length === 7,
+    );
+    if (samePosRows.length >= 2 || (samePosRows.length === 1 && !isDriverRole)) {
+      // Pick the most frequent (mode) 7-day shift pattern for that position
+      const patternCounts = new Map<string, { count: number; shifts: ParsedShiftCell[] }>();
+      for (const r of samePosRows) {
+        const sig = r.defaultShifts.map((s) => s.value.trim().toUpperCase()).join('|');
+        const prev = patternCounts.get(sig);
+        if (prev) {
+          prev.count += 1;
+        } else {
+          patternCounts.set(sig, { count: 1, shifts: r.defaultShifts });
+        }
+      }
+      let best: { count: number; shifts: ParsedShiftCell[] } | null = null;
+      for (const entry of patternCounts.values()) {
+        if (!best || entry.count > best.count) best = entry;
+      }
+      if (best) {
+        return best.shifts.map((s) => ({
+          value: s.value,
+          bgColor: isDefaultWeeklyOffCell(s.value) ? WORK_SCHEDULE_COLORS.NT.hex : s.bgColor,
+          textColor: s.textColor,
+          bold: s.bold,
+        }));
+      }
+    }
+  }
+
+  if (/\b(tbp|ad|van phong|truong bo phan|admin)\b/.test(combined)) {
+    return buildShiftCellsFromCodes(['HC', 'HC', 'HC', 'HC', 'HC', 'HC', 'NT']);
+  }
+  if (isDriverRole) {
+    return buildShiftCellsFromCodes(['G4.5', 'G4.5', 'G4.5', 'G4.5', 'G4.5', '1/2A', '1/2A']);
+  }
+  if (combined.includes('canh quan')) {
+    return buildShiftCellsFromCodes(['G5', 'G5', 'G5', 'G5', 'G5', 'G3', 'NT']);
+  }
+  if (combined.includes('bvtv') && !combined.includes('phun') && !combined.includes('tuoi')) {
+    return buildShiftCellsFromCodes(['G5-9', 'G5-9', 'G5-9', 'G5-9', 'G5-9', 'G3', 'NT']);
+  }
+  if (combined.includes('phun') || combined.includes('tuoi')) {
+    return buildShiftCellsFromCodes(['G4.5', 'G4.5', 'G4.5', 'G4.5', 'G4.5', 'G3', 'NT']);
+  }
+  return buildShiftCellsFromCodes(['HC', 'HC', 'HC', 'HC', 'HC', 'HC', 'NT']);
+}
+
+export function mergeEmployeesIntoWorkSchedule(
+  parsed: ParsedWorkScheduleTemplate,
+  deptEmployees: DepartmentEmployeeWithDeleted[],
+): {
+  merged: ParsedWorkScheduleTemplate;
+  hiddenTemplateRowNumbers: number[];
+} {
+  const byCode = new Map<string, DepartmentEmployeeWithDeleted>();
+  const byName = new Map<string, DepartmentEmployeeWithDeleted>();
+
+  for (const emp of deptEmployees) {
+    const codeKey = normalizeEmployeeCodeKey(emp.employeeCode);
+    if (codeKey && !byCode.has(codeKey)) {
+      byCode.set(codeKey, emp);
+    }
+    const origCodeKey = normalizeEmployeeCodeKey(emp.originalEmployeeCode);
+    if (origCodeKey && !byCode.has(origCodeKey)) {
+      byCode.set(origCodeKey, emp);
+    }
+    const nameKey = normalizeEmployeeNameKey(emp.fullName);
+    if (nameKey && !byName.has(nameKey)) {
+      byName.set(nameKey, emp);
+    }
+  }
+
+  const seenEmpIds = new Set<string>();
+  const hiddenTemplateRowNumbers: number[] = [];
+  const keptRows: ParsedWorkScheduleRow[] = [];
+
+  for (const row of parsed.rows) {
+    const matchedEmp =
+      (!isNewEmployeePlaceholder(row.employeeCode)
+        ? byCode.get(normalizeEmployeeCodeKey(row.employeeCode))
+        : undefined) ?? byName.get(normalizeEmployeeNameKey(row.fullName));
+
+    if (matchedEmp) {
+      seenEmpIds.add(matchedEmp.id);
+      if (matchedEmp.isDeleted || !matchedEmp.isActive) {
+        hiddenTemplateRowNumbers.push(row.rowNumber);
+        continue;
+      }
+      keptRows.push({
+        ...row,
+        fullName: matchedEmp.fullName,
+        employeeCode: matchedEmp.employeeCode,
+        position: matchedEmp.position || row.position,
+        employeeId: matchedEmp.id,
+        isDynamicEmployee: false,
+      });
+    } else {
+      keptRows.push({ ...row, isDynamicEmployee: false, employeeId: null });
+    }
+  }
+
+  let nextRowNum = parsed.layout.dataEndRow + 1;
+  for (const emp of deptEmployees) {
+    if (emp.isDeleted || !emp.isActive || seenEmpIds.has(emp.id)) continue;
+    seenEmpIds.add(emp.id);
+    keptRows.push({
+      rowNumber: nextRowNum,
+      stt: String(keptRows.length + 1),
+      fullName: emp.fullName,
+      employeeCode: emp.employeeCode,
+      position: emp.position ?? '',
+      defaultShifts: inferDefaultShiftsForEmployee(emp, parsed.rows),
+      defaultNote: '',
+      isDynamicEmployee: true,
+      employeeId: emp.id,
+    });
+    nextRowNum += 1;
+  }
+
+  const reindexedRows = keptRows.map((r, idx) => ({
+    ...r,
+    stt: String(idx + 1),
+  }));
+
+  return {
+    merged: {
+      ...parsed,
+      rows: reindexedRows,
+    },
+    hiddenTemplateRowNumbers,
+  };
+}
+
 export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Promise<Buffer> {
-  const { templateFilePath, parsedTemplate, weekRange, approvedLeaves, overtimeRecords = [] } = params;
+  const {
+    templateFilePath,
+    parsedTemplate,
+    weekRange,
+    approvedLeaves,
+    overtimeRecords = [],
+    hiddenTemplateRowNumbers = [],
+  } = params;
 
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.readFile(templateFilePath);
@@ -848,17 +1028,110 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
 
   const { layout } = parsedTemplate;
 
+  const templateRows = parsedTemplate.rows.filter((r) => !r.isDynamicEmployee);
+  const appendedRows = parsedTemplate.rows.filter((r) => r.isDynamicEmployee);
+
+  // Sync updated employee info onto template rows and hide deleted/inactive template rows
+  for (const row of templateRows) {
+    if (layout.fullNameCol) {
+      const c = ws.getCell(row.rowNumber, layout.fullNameCol);
+      if (extractCellText(c) !== row.fullName) {
+        c.value = row.fullName;
+      }
+    }
+    if (layout.employeeCodeCol) {
+      const c = ws.getCell(row.rowNumber, layout.employeeCodeCol);
+      if (extractCellText(c) !== row.employeeCode) {
+        c.value = row.employeeCode;
+      }
+    }
+    if (layout.positionCol && row.position) {
+      const c = ws.getCell(row.rowNumber, layout.positionCol);
+      if (extractCellText(c) !== row.position) {
+        c.value = row.position;
+      }
+    }
+  }
+  for (const hiddenRowNum of hiddenTemplateRowNumbers) {
+    ws.getRow(hiddenRowNum).hidden = true;
+  }
+
+  // Insert dynamically added active employees right after layout.dataEndRow (before footer)
+  if (appendedRows.length > 0) {
+    const styleSourceRowNum = layout.dataEndRow;
+    const styleSourceRow = ws.getRow(styleSourceRowNum);
+    const maxCopyCol = Math.max(
+      layout.sttCol ?? 0,
+      layout.fullNameCol,
+      layout.employeeCodeCol ?? 0,
+      layout.positionCol ?? 0,
+      ...layout.dayCols,
+      layout.totalNbCol ?? 0,
+      layout.totalNpCol ?? 0,
+      layout.noteCol ?? 0,
+    );
+
+    const cloneStyle = (src: ExcelJS.Cell): Partial<ExcelJS.Style> => ({
+      font: src.font ? (JSON.parse(JSON.stringify(src.font)) as ExcelJS.Font) : { name: 'Times New Roman', size: 11 },
+      border: src.border ? (JSON.parse(JSON.stringify(src.border)) as Partial<ExcelJS.Borders>) : undefined,
+      alignment: src.alignment ? (JSON.parse(JSON.stringify(src.alignment)) as Partial<ExcelJS.Alignment>) : undefined,
+      fill: {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFFFFFFF' },
+      },
+    });
+
+    for (const row of appendedRows) {
+      ws.spliceRows(row.rowNumber, 0, []);
+      const newRow = ws.getRow(row.rowNumber);
+      newRow.height = styleSourceRow.height || 22;
+
+      for (let c = 1; c <= maxCopyCol; c += 1) {
+        const srcCell = ws.getCell(styleSourceRowNum, c);
+        const dstCell = ws.getCell(row.rowNumber, c);
+        dstCell.style = cloneStyle(srcCell);
+      }
+
+      if (layout.sttCol) {
+        ws.getCell(row.rowNumber, layout.sttCol).value = Number(row.stt) || row.stt;
+      }
+      ws.getCell(row.rowNumber, layout.fullNameCol).value = row.fullName;
+      if (layout.employeeCodeCol) {
+        ws.getCell(row.rowNumber, layout.employeeCodeCol).value = row.employeeCode;
+      }
+      if (layout.positionCol) {
+        ws.getCell(row.rowNumber, layout.positionCol).value = row.position;
+      }
+      for (let dayIdx = 0; dayIdx < 7; dayIdx += 1) {
+        const shift = row.defaultShifts[dayIdx];
+        const cell = ws.getCell(row.rowNumber, layout.dayCols[dayIdx]!);
+        cell.value = shift?.value ?? '';
+        const bgHex = shift?.bgColor
+          ? `FF${shift.bgColor.replace(/^#/, '').toUpperCase()}`
+          : isDefaultWeeklyOffCell(shift?.value ?? '')
+            ? WORK_SCHEDULE_COLORS.NT.argb
+            : WORK_SCHEDULE_COLORS.WORK.argb;
+        setCellFill(cell, {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: bgHex },
+        });
+      }
+    }
+  }
+
   // Replace only shared formulas in STT column with plain integers so Microsoft Excel never flags
   // broken sharedFormula ranges after row edits, while preserving standalone formulas like B10 (`ROW()-9`).
   if (layout.sttCol) {
-    parsedTemplate.rows.forEach((row, idx) => {
+    templateRows.forEach((row) => {
       const sttCell = ws.getCell(row.rowNumber, layout.sttCol!);
       const val = sttCell.value as
         | { formula?: string; sharedFormula?: string; shareType?: string }
         | null
         | undefined;
       if (val && typeof val === 'object' && ('sharedFormula' in val || val.shareType === 'shared')) {
-        sttCell.value = idx + 1;
+        sttCell.value = Number(row.stt) || row.stt;
       }
     });
   }

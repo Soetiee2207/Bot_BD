@@ -30,11 +30,19 @@ export interface ZaloRegistrationResult {
   alreadyLinked: boolean;
 }
 
+export interface EmployeeChangedEvent {
+  action: 'CREATE' | 'UPDATE' | 'DELETE';
+  employee: Employee;
+  previous?: Employee;
+}
+
 function normalizePersonName(name: string): string {
   return name.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('vi-VN');
 }
 
 export class EmployeeService {
+  private onEmployeeChangedHook: ((event: EmployeeChangedEvent) => void) | null = null;
+
   constructor(
     private readonly db: Db,
     private readonly employees: EmployeeRepository,
@@ -43,10 +51,22 @@ export class EmployeeService {
     private readonly clock: Clock,
   ) {}
 
+  setOnEmployeeChangedHook(hook: (event: EmployeeChangedEvent) => void): void {
+    this.onEmployeeChangedHook = hook;
+  }
+
+  private emitEmployeeChanged(event: EmployeeChangedEvent): void {
+    try {
+      this.onEmployeeChangedHook?.(event);
+    } catch {
+      // Best-effort sync hook must never fail the committed employee mutation
+    }
+  }
+
   /** Creates an employee and (optionally) its leave balance for a year, atomically. */
   create(rawInput: unknown, ctx: ActorContext): Employee {
     const input = parseOrThrow(employeeCreateSchema, rawInput);
-    return inImmediateTransaction(this.db, () => {
+    const employee = inImmediateTransaction(this.db, () => {
       this.assertUniqueCode(input.employeeCode, null);
       if (input.zaloUserId) this.assertUniqueZalo(input.zaloUserId, null);
 
@@ -103,11 +123,13 @@ export class EmployeeService {
       }
       return employee;
     });
+    this.emitEmployeeChanged({ action: 'CREATE', employee });
+    return employee;
   }
 
   update(id: string, rawInput: unknown, ctx: ActorContext): Employee {
     const input = parseOrThrow(employeeUpdateSchema, rawInput);
-    return inImmediateTransaction(this.db, () => {
+    const { previous, updated } = inImmediateTransaction(this.db, () => {
       const current = this.employees.findById(id);
       if (!current) throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
       if (input.employeeCode !== undefined) this.assertUniqueCode(input.employeeCode, id);
@@ -175,8 +197,10 @@ export class EmployeeService {
         if (current[key] !== updated[key]) changes[key] = { from: current[key], to: updated[key] };
       }
       this.audit.record(ctx, AUDIT_ACTIONS.EMPLOYEE_UPDATED, { type: 'employee', id }, { changes });
-      return updated;
+      return { previous: current, updated };
     });
+    this.emitEmployeeChanged({ action: 'UPDATE', employee: updated, previous });
+    return updated;
   }
 
   getById(id: string): Employee {
@@ -186,7 +210,7 @@ export class EmployeeService {
   }
 
   delete(id: string, ctx: ActorContext): Employee {
-    return inImmediateTransaction(this.db, () => {
+    const deleted = inImmediateTransaction(this.db, () => {
       const current = this.employees.findById(id);
       if (!current) throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
       const now = this.clock.now().toISOString();
@@ -200,6 +224,8 @@ export class EmployeeService {
       );
       return current;
     });
+    this.emitEmployeeChanged({ action: 'DELETE', employee: deleted, previous: deleted });
+    return deleted;
   }
 
   findByCode(code: string): Employee | null {
@@ -246,10 +272,7 @@ export class EmployeeService {
       });
       if (
         inactiveResult.status === 'MATCHED' &&
-        (inactiveResult.matchType === 'CODE' ||
-          inactiveResult.matchType === 'EXACT_ACCENT' ||
-          inactiveResult.matchType === 'EXACT_ASCII' ||
-          inactiveResult.matchType === 'SUBSET')
+        (inactiveResult.matchType === 'CODE' || inactiveResult.matchType === 'EXACT_ACCENT')
       ) {
         return inactiveResult;
       }

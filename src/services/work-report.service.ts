@@ -183,6 +183,10 @@ export class WorkReportService {
   private readonly pendingReportSyncTimers = new Map<string, NodeJS.Timeout>();
   private readonly pendingPlanSyncTimers = new Map<string, NodeJS.Timeout>();
 
+  invalidateLayoutCache(): void {
+    this.layoutCache.clear();
+  }
+
   private async getCachedDailyPlanLayout(
     tplPath: string | null,
     allEmployees: Employee[],
@@ -197,10 +201,12 @@ export class WorkReportService {
       }
     }
     let maxEmpUpdated = '';
+    let activeCount = 0;
     for (const e of allEmployees) {
+      if (e.isActive) activeCount += 1;
       if (e.updatedAt > maxEmpUpdated) maxEmpUpdated = e.updatedAt;
     }
-    const cacheKey = `${statKey}|${allEmployees.length}|${maxEmpUpdated}`;
+    const cacheKey = `${statKey}|${allEmployees.length}|${activeCount}|${maxEmpUpdated}`;
     const cached = this.layoutCache.get(cacheKey);
     if (cached) return cached;
     const layout = await extractDailyPlanLayout(tplPath, allEmployees);

@@ -297,6 +297,25 @@ export class EmployeeRepository {
     return rows.map(map);
   }
 
+  listAllByDepartmentIncludingDeleted(
+    department: string,
+  ): Array<Employee & { isDeleted: boolean; originalEmployeeCode: string }> {
+    const normDept = department.trim().replace(/\s+/g, ' ').toLowerCase();
+    const rows = this.db
+      .prepare(
+        `SELECT *, is_deleted
+         FROM employees
+         WHERE lower(trim(COALESCE(department, ''))) = ?
+         ORDER BY is_deleted ASC, is_active DESC, employee_code ASC`,
+      )
+      .all(normDept) as Array<EmployeeRow & { is_deleted: number }>;
+    return rows.map((row) => ({
+      ...map(row),
+      isDeleted: row.is_deleted === 1,
+      originalEmployeeCode: row.employee_code.replace(/__del_[A-Za-z0-9-]+$/i, ''),
+    }));
+  }
+
   search(q: EmployeeSearch): { items: Employee[]; total: number } {
     const where: string[] = ['is_deleted = 0'];
     const params: Record<string, unknown> = { limit: q.limit, offset: q.offset };

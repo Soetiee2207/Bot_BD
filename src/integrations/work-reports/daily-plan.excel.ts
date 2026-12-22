@@ -537,6 +537,35 @@ export async function extractDailyPlanLayout(
     return buildDefaultPlanLayout(employees);
   }
 
+  // Append active employees missing from the Excel template into their matching team block
+  if (activeEmployees.length > 0) {
+    for (const emp of activeEmployees) {
+      if (claimedEmpIds.has(emp.id)) continue;
+      const blockName = classifyEmployeePlanBlock(emp);
+      if (!blockName) continue;
+      const blockTeamKey = teamKeyFromBlockTitle(blockName);
+      let targetBlock =
+        blocks.find((b) => b.teamDisplayName.trim().toUpperCase() === blockName) ??
+        blocks.find((b) => b.teamKey === blockTeamKey);
+      if (!targetBlock) {
+        const defaults = defaultBlockStyle(blockName);
+        targetBlock = {
+          teamKey: blockTeamKey,
+          teamDisplayName: blockName,
+          ...defaults,
+          rows: [],
+        };
+        blocks.push(targetBlock);
+      }
+      claimedEmpIds.add(emp.id);
+      targetBlock.rows.push({
+        employeeId: emp.id,
+        employeeCode: emp.employeeCode,
+        employeeDisplayName: formatShortPlanEmployeeName(emp.fullName),
+      });
+    }
+  }
+
   return {
     responsiblePerson,
     weatherText,
@@ -666,6 +695,10 @@ async function extractTemplateMeta(templateFilePath: string | null): Promise<Tem
   };
 }
 
+function exactAccentedNameKey(raw: string | null | undefined): string {
+  return (raw ?? '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 function findLeavesForPlanRow(
   rowDef: DailyPlanTemplateRowDef | null,
   savedItem: DailyWorkPlanItem | null,
@@ -674,25 +707,23 @@ function findLeavesForPlanRow(
 ): ApprovedLeaveForPlan[] {
   const empId = savedItem?.employeeId ?? rowDef?.employeeId;
   if (empId) {
-    const found = leavesByEmpId.get(empId);
-    if (found && found.length > 0) return found;
+    // Strict match by employeeId — NEVER fall back to fuzzy/unaccented name matching
+    return leavesByEmpId.get(empId) ?? [];
   }
-  const code = rowDef?.employeeCode;
+  const code = rowDef?.employeeCode?.trim();
   if (code) {
+    const codeLower = code.toLowerCase();
     for (const list of leavesByEmpId.values()) {
-      if (list[0]?.employeeCode === code) return list;
+      if (list[0]?.employeeCode?.trim().toLowerCase() === codeLower) return list;
     }
+    return [];
   }
-  const targetNorm = normalizeName(savedItem?.employeeDisplayName ?? rowDef?.employeeDisplayName ?? '');
-  if (!targetNorm) return [];
-  const direct = leavesByName.get(targetNorm);
-  if (direct && direct.length > 0) return direct;
-  for (const [normFull, list] of leavesByName.entries()) {
-    if (normFull === targetNorm || targetNorm.endsWith(normFull) || normFull.includes(targetNorm)) {
-      return list;
-    }
-  }
-  return [];
+  // Free-text row without employeeId/code: require exact accented full-name match (no diacritic stripping, no substring)
+  const targetKey = exactAccentedNameKey(
+    savedItem?.employeeDisplayName ?? rowDef?.employeeDisplayName,
+  );
+  if (!targetKey) return [];
+  return leavesByName.get(targetKey) ?? [];
 }
 
 function buildDailyPlanWorkbookFromLayout(
@@ -752,7 +783,7 @@ function buildDailyPlanWorkbookFromLayout(
     const byId = leavesByEmpId.get(l.request.employeeId) ?? [];
     byId.push(l);
     leavesByEmpId.set(l.request.employeeId, byId);
-    const nameKey = normalizeName(l.fullName);
+    const nameKey = exactAccentedNameKey(l.fullName);
     const byName = leavesByName.get(nameKey) ?? [];
     byName.push(l);
     leavesByName.set(nameKey, byName);

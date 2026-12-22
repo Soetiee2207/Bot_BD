@@ -384,7 +384,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
 
-    // 1. `tc` with unaccented name + unknown name mixed on same line -> valid employee still recorded, unknown reported immediately
+    // 1. `tc` with full accented name + unknown name + unaccented name mixed on same line -> valid employee still recorded, invalid reported immediately
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -395,7 +395,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
         'msg-tc-names',
         'z-2003',
         'grp-bd-1',
-        'tc nguyen nhat minh, Ten Khong Ton Tai 18/11 17h-20h Sửa hệ thống bơm',
+        'tc Nguyễn Nhật Minh, nguyen nhat minh, Ten Khong Ton Tai 18/11 17h-20h Sửa hệ thống bơm',
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -407,14 +407,15 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     expect(tcReply).toContain('17:00-20:00');
     expect(tcReply).toContain('+3h');
     expect(tcReply).toContain('Chờ duyệt');
-    expect(tcReply).toContain('Không nhận dạng được nhân viên "Ten Khong Ton Tai"');
+    expect(tcReply).toContain('HỌ VÀ TÊN CÓ DẤU');
+    expect(tcReply).toContain('Ten Khong Ton Tai');
     expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(0);
 
     const pending3012 = container.services.overtime.listRecords({ employeeId: empWorker.id, status: 'PENDING', page: 1, limit: 10 }).items[0]!;
     container.services.overtime.approveRecord(pending3012.id, adminActor);
     expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(3);
 
-    // 2. `xnb` using fuzzy/unaccented names for multiple employees (empLeader has 0h, empWorker has 3h)
+    // 2. `xnb` using exact full accented names for multiple employees
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -425,7 +426,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
         'msg-xnb-names',
         'z-2003',
         'grp-bd-1',
-        'xnb nguyen nhat minh, kim ngan 2.5 20/11 Lý do: Nghỉ bù tăng ca',
+        `xnb Nguyễn Nhật Minh, ${empLeader.fullName} 2.5 20/11 Lý do: Nghỉ bù tăng ca`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,

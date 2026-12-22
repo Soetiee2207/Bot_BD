@@ -62,6 +62,7 @@ export interface WorkScheduleRow {
   note: string;
   totalNb: number;
   totalNp: number;
+  isDynamicEmployee?: boolean;
   cells: WorkScheduleDayCell[];
 }
 

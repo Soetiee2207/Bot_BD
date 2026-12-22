@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useAuth } from '@/hooks/use-auth';
+import { adminUserService } from '@/services/admin-user.service';
 import { normalizeApiError } from '@/services/api.client';
 import { employeeService } from '@/services/employee.service';
 import type { Employee } from '@/types/employee.types';
@@ -54,6 +55,24 @@ export function EmployeeFormDialog({
   const [isActive, setIsActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [positionSuggestions, setPositionSuggestions] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const targetDept = isDepartmentManager ? lockedDepartment : department.trim() || undefined;
+    void adminUserService
+      .listPositions(targetDept)
+      .then((list) => {
+        if (!cancelled) setPositionSuggestions(list);
+      })
+      .catch(() => {
+        if (!cancelled) setPositionSuggestions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isDepartmentManager, lockedDepartment, department]);
 
   useEffect(() => {
     if (!open) return;
@@ -156,7 +175,7 @@ export function EmployeeFormDialog({
           zaloUserId: zaloVal ? zaloVal : null,
           isActive,
         });
-        toast.success('Đã cập nhật thông tin nhân viên.');
+        toast.success('Đã cập nhật nhân viên và đồng bộ sang Lịch làm việc, Bảng chấm công & Kế hoạch ngày.');
       } else {
         saved = await employeeService.create({
           employeeCode: code,
@@ -168,7 +187,7 @@ export function EmployeeFormDialog({
           phone: phoneVal ? phoneVal : null,
           zaloUserId: zaloVal ? zaloVal : null,
         });
-        toast.success('Đã thêm nhân viên mới.');
+        toast.success('Đã thêm nhân viên và đồng bộ sang Lịch làm việc, Bảng chấm công & Kế hoạch ngày.');
       }
       onSaved(saved);
       onOpenChange(false);
@@ -251,11 +270,17 @@ export function EmployeeFormDialog({
             </label>
             <Input
               id="position"
+              list="bd-position-suggestions"
               value={position}
               onChange={(e) => setPosition(e.target.value)}
               placeholder="Ví dụ: TBP, Lái máy, Phun tưới... (có thể để trống)"
               disabled={submitting}
             />
+            <datalist id="bd-position-suggestions">
+              {positionSuggestions.map((pos) => (
+                <option key={pos} value={pos} />
+              ))}
+            </datalist>
           </div>
 
           <div className="space-y-1.5">
@@ -274,6 +299,7 @@ export function EmployeeFormDialog({
               <option value="Tổ Máy" />
               <option value="Tổ Cảnh quan" />
               <option value="Tổ Phun tưới & BVTV" />
+              <option value="Tổ BVTV" />
             </datalist>
           </div>
 

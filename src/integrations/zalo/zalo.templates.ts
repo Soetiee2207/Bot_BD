@@ -37,7 +37,7 @@ export interface BotTemplateDefinition {
 export function buildLeaveHelpContent(headerLabel: string): string {
   return [
     `📌 HƯỚNG DẪN CÚ PHÁP NGHỈ PHÉP (${headerLabel})`,
-    '💡 Nhập bằng Họ và Tên (không dấu/thiếu đệm được; trùng tên ghi rõ họ đệm).',
+    '💡 Nhập đầy đủ HỌ VÀ TÊN CÓ DẤU (không viết tắt/bỏ dấu) hoặc Mã NV.',
     '⏰ Buổi: "0,5 sáng/chiều" hoặc "Cả ngày" (bỏ trống = Cả ngày). Nhiều ngày: 25/11-28/11; 11/12,13/12 hoặc 11/12 0,5 chiều, 12/12 0,5 sáng. "Lý do" không cần ":".',
     '',
     '1. Định danh & Xem hướng dẫn:',
@@ -104,7 +104,7 @@ export function buildDefaultHelpContent(headerLabel: string, scope: ZaloBotScope
   if (scope === 'WORK_REPORT') return buildWorkReportHelpContent(headerLabel);
   return [
     `📌 HƯỚNG DẪN CÚ PHÁP (${headerLabel})`,
-    '💡 Nhập bằng Họ và Tên (không dấu/thiếu đệm được; trùng tên ghi rõ họ đệm hoặc (green)/(bunker)/A/B).',
+    '💡 Nhập đầy đủ HỌ VÀ TÊN CÓ DẤU (không viết tắt/bỏ dấu) hoặc Mã NV.',
     '⏰ Buổi: "0,5 sáng/chiều" hoặc "Cả ngày" (bỏ trống = Cả ngày). Nhiều ngày: 25/11-28/11; 11/12,13/12 hoặc 11/12 0,5 chiều, 12/12 0,5 sáng. "Lý do" không cần ":".',
     '',
     '1. Định danh & Xem hướng dẫn:',
@@ -146,7 +146,7 @@ export function getDefaultTemplateContent(
         '👋 {{senderTitle}} (Bot Nghỉ phép) xin chào!',
         '• Nhân sự được cấp quyền dk nhắn: dk [Họ và Tên] để định danh.',
         '• Bot này chỉ nhận lệnh xin nghỉ (xnt, xnp, xnol, xnb, xnl, xnbl, xnbt, xnbh, xnts, xnct), sửa/hủy/tra cứu (dc, huy, tracuu) và tăng ca (tc).',
-        '• Gõ không dấu hoặc thiếu chữ đệm đều được; nếu trùng tên cần ghi đủ họ tên.',
+        '• Bắt buộc ghi đầy đủ HỌ VÀ TÊN CÓ DẤU (không viết tắt, không bỏ dấu) hoặc Mã NV.',
         '• Gõ "hd" để xem hướng dẫn chi tiết từng lệnh & ví dụ soạn tin.',
       ].join('\n');
     }
@@ -187,7 +187,7 @@ export const BOT_TEMPLATE_DEFINITIONS: Record<BotTemplateKey, BotTemplateDefinit
       '👋 {{senderTitle}} xin chào!',
       '• Nhân sự được cấp quyền dk nhắn: dk [Họ và Tên] để định danh.',
       '• Nhắn lệnh xin nghỉ (xnt, xnp, xnol, xnb, xnl, xnbl, xnbt, xnbh, xnts, xnct), sửa/hủy/tra cứu (dc, huy, tracuu), tăng ca (tc) hoặc báo cáo/kế hoạch (baocaongay, baocaongaybs, kehoachngay, kehoachngaybs) bằng Họ và Tên.',
-      '• Gõ không dấu hoặc thiếu chữ đệm đều được; nếu trùng tên cần ghi đủ họ tên.',
+      '• Bắt buộc ghi đầy đủ HỌ VÀ TÊN CÓ DẤU (không viết tắt, không bỏ dấu) hoặc Mã NV.',
       '• Gõ "hd" để xem hướng dẫn chi tiết từng lệnh & ví dụ soạn tin.',
     ].join('\n'),
   },

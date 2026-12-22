@@ -56,6 +56,7 @@ export interface BuildTimesheetExcelParams {
   parsedTemplate: ParsedTimesheetTemplate | null;
   period: TimesheetPeriodRange;
   rows: TimesheetExcelRowInput[];
+  hiddenTemplateRowNumbers?: number[];
 }
 
 const FONT_NAME = 'Times New Roman';
@@ -491,9 +492,23 @@ export async function buildTimesheetExcelCopy(params: BuildTimesheetExcelParams)
   const matchedRows = params.rows.filter((r) => r.rowNumber !== null);
   const appendedRows = params.rows.filter((r) => r.rowNumber === null);
 
-  // Fill matched template rows
+  // Hide deleted / inactive template rows cleanly
+  for (const hiddenRowNum of params.hiddenTemplateRowNumbers ?? []) {
+    ws.getRow(hiddenRowNum).hidden = true;
+  }
+
+  // Fill matched template rows (and keep fullName/position/employeeCode in sync with DB)
   for (const row of matchedRows) {
     const r = row.rowNumber!;
+    if (extractCellText(ws.getCell(r, layout.fullNameCol)) !== row.fullName) {
+      ws.getCell(r, layout.fullNameCol).value = row.fullName;
+    }
+    if (row.position && extractCellText(ws.getCell(r, layout.positionCol)) !== row.position) {
+      ws.getCell(r, layout.positionCol).value = row.position;
+    }
+    if (extractCellText(ws.getCell(r, layout.employeeCodeCol)) !== row.employeeCode) {
+      ws.getCell(r, layout.employeeCodeCol).value = row.employeeCode;
+    }
     row.dayValues.forEach((val, idx) => {
       const cell = ws.getCell(r, visibleStartCol + idx);
       cell.value = val || null;

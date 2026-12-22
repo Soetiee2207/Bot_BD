@@ -177,6 +177,10 @@ function formatLeaveBadgeText(lv: DailyWorkApprovedLeave): string {
   return base;
 }
 
+function exactAccentedNameKey(raw: string | null | undefined): string {
+  return (raw ?? '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 function findLeavesForRow(
   rowDef: DailyPlanTemplateRowDef | null,
   savedItem: DailyWorkPlanItem | null,
@@ -184,20 +188,20 @@ function findLeavesForRow(
 ): DailyWorkApprovedLeave[] {
   const empId = savedItem?.employeeId ?? rowDef?.employeeId;
   if (empId) {
-    const byId = approvedLeaves.filter((l) => l.employeeId === empId);
-    if (byId.length > 0) return byId;
+    // Strict match by employeeId — NEVER fall back to unaccented/substring name matching (prevents Lê vs Lệ collision)
+    return approvedLeaves.filter((l) => l.employeeId === empId);
   }
-  const code = rowDef?.employeeCode;
+  const code = rowDef?.employeeCode?.trim();
   if (code) {
-    const byCode = approvedLeaves.filter((l) => l.employeeCode === code);
-    if (byCode.length > 0) return byCode;
+    const codeLower = code.toLowerCase();
+    return approvedLeaves.filter((l) => l.employeeCode?.trim().toLowerCase() === codeLower);
   }
-  const targetNorm = normalizePlanName(savedItem?.employeeDisplayName ?? rowDef?.employeeDisplayName);
-  if (!targetNorm) return [];
-  return approvedLeaves.filter((l) => {
-    const fullNorm = normalizePlanName(l.fullName);
-    return targetNorm === fullNorm || targetNorm.endsWith(fullNorm) || fullNorm.includes(targetNorm);
-  });
+  // Free-text row without employeeId/code: require exact accented full-name match only
+  const targetKey = exactAccentedNameKey(
+    savedItem?.employeeDisplayName ?? rowDef?.employeeDisplayName,
+  );
+  if (!targetKey) return [];
+  return approvedLeaves.filter((l) => exactAccentedNameKey(l.fullName) === targetKey);
 }
 
 function PlanInlineAddRow({

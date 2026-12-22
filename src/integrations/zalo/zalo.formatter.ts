@@ -234,7 +234,7 @@ export function formatZaloIntroReply(botCtx?: BotFormatterContext): string {
   return finalizeZaloReply([
     '👋 Bot Phòng Bảo Dưỡng xin chào!',
     '• Nhân sự được cấp quyền dk nhắn: dk [Họ và Tên] để định danh.',
-    '• Có thể gõ không dấu hoặc thiếu chữ đệm; nếu trùng tên vui lòng ghi đủ họ tên.',
+    '• Bắt buộc ghi đầy đủ HỌ VÀ TÊN CÓ DẤU (không viết tắt, không bỏ dấu) hoặc Mã NV (vd: Nguyễn Thị Lê, Nguyễn Thị Lệ).',
     '• Sau đó nhắn các lệnh xin nghỉ (xnt, xnp, xnol, xnb, xnl, xnbl, xnbt, xnbh, xnts, xnct), tăng ca (tc) hoặc báo cáo (baocaongay / kehoachngay).',
     '• Gõ "hd" bất kỳ lúc nào để xem hướng dẫn chi tiết từng lệnh & ví dụ soạn tin.',
   ]);

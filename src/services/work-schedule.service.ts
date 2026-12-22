@@ -11,6 +11,7 @@ import {
   buildWeeklyScheduleCopy,
   getEffectiveBaseShiftsForWeek,
   isNewEmployeePlaceholder,
+  mergeEmployeesIntoWorkSchedule,
   normalizeEmployeeCodeKey,
   normalizeEmployeeNameKey,
   parseWorkScheduleTemplate,
@@ -99,6 +100,7 @@ export interface WorkScheduleRowView {
   note: string;
   totalNb: number;
   totalNp: number;
+  isDynamicEmployee?: boolean;
   cells: WorkScheduleDayCellView[];
 }
 
@@ -151,6 +153,15 @@ export class WorkScheduleService {
     }
     this.parsedTemplateCache.set(key, parsed);
     return parsed;
+  }
+
+  private getMergedParsedTemplate(tpl: WorkScheduleTemplate): {
+    merged: ParsedWorkScheduleTemplate;
+    hiddenTemplateRowNumbers: number[];
+  } {
+    const baseParsed = this.getParsedTemplate(tpl);
+    const deptEmployees = this.employees.listAllByDepartmentIncludingDeleted(tpl.department);
+    return mergeEmployeesIntoWorkSchedule(baseParsed, deptEmployees);
   }
 
   constructor(
@@ -425,7 +436,7 @@ export class WorkScheduleService {
       };
     }
 
-    const parsed = this.getParsedTemplate(tpl);
+    const { merged: parsed } = this.getMergedParsedTemplate(tpl);
     const approvedLeaves = this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
     const overtimeRecords = this.getOvertimeForDepartmentWeek(tpl.department, weekRange);
     const { overridesByRowDay, totalsByRow, weeklySwapsByRowDay } = buildLeaveOverridesMap(
@@ -489,6 +500,7 @@ export class WorkScheduleService {
         note: r.defaultNote,
         totalNb: totals.totalNb,
         totalNp: totals.totalNp,
+        ...(r.isDynamicEmployee ? { isDynamicEmployee: true } : {}),
         cells,
       };
     });
@@ -545,7 +557,7 @@ export class WorkScheduleService {
     }
 
     const weekRange = this.resolveWeekRange({ weekKey });
-    const parsed = this.getParsedTemplate(tpl);
+    const { merged: parsed, hiddenTemplateRowNumbers } = this.getMergedParsedTemplate(tpl);
     const approvedLeaves = this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
     const overtimeRecords = this.getOvertimeForDepartmentWeek(tpl.department, weekRange);
 
@@ -555,6 +567,7 @@ export class WorkScheduleService {
       weekRange,
       approvedLeaves,
       overtimeRecords,
+      hiddenTemplateRowNumbers,
     });
 
     const safeDept = sanitizePathSegment(tpl.department);
@@ -676,6 +689,38 @@ export class WorkScheduleService {
     this.pendingSyncs.add(p);
   }
 
+  scheduleSyncCurrentWeekForDepartment(department: string, position?: string | null): void {
+    const cleanDept = department.trim();
+    if (!cleanDept) return;
+    if (position && position.trim()) {
+      try {
+        this.workSchedules.ensureDepartmentPosition(
+          cleanDept,
+          position.trim(),
+          this.clock.now().toISOString(),
+        );
+      } catch {
+        // ignore best-effort position catalog update
+      }
+    }
+    const tpl = this.workSchedules.findActiveTemplateByDepartment(cleanDept);
+    if (!tpl) return;
+    const todayIso = todayIn(this.options.businessTimezone, this.clock.now());
+    const currentWeek = getWorkScheduleWeekRangeForDate(todayIso);
+    const p = this.syncWeekCopy(tpl.department, currentWeek.weekKey, SYSTEM_ACTOR)
+      .then(() => undefined)
+      .catch((err) => {
+        workScheduleLogger.warn(
+          { err, department: tpl.department, weekKey: currentWeek.weekKey },
+          'Failed to auto-sync work schedule for employee change',
+        );
+      })
+      .finally(() => {
+        this.pendingSyncs.delete(p);
+      });
+    this.pendingSyncs.add(p);
+  }
+
   async ensureCurrentWeekSynced(department?: string): Promise<void> {
     const templates = this.workSchedules.listActiveTemplates(department);
     const todayIso = todayIn(this.options.businessTimezone, this.clock.now());
@@ -732,7 +777,7 @@ export class WorkScheduleService {
     const seenEmpIds = new Set<string>();
 
     for (const tpl of templates) {
-      const parsed = this.getParsedTemplate(tpl);
+      const { merged: parsed } = this.getMergedParsedTemplate(tpl);
       const approvedLeaves = this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
       const { overridesByRowDay, weeklySwapsByRowDay } = buildLeaveOverridesMap(
         parsed,

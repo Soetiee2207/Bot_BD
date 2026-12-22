@@ -32,7 +32,10 @@ import {
 } from '../integrations/work-schedules/work-schedule.calendar.js';
 import {
   buildLeaveOverridesMap,
+  getEffectiveBaseShiftsForWeek,
+  mergeEmployeesIntoWorkSchedule,
   type ApprovedLeaveWithEmployee,
+  type DepartmentEmployeeWithDeleted,
   type ParsedWorkScheduleTemplate,
 } from '../integrations/work-schedules/work-schedule.excel.js';
 import type { EmployeeRepository } from '../repositories/employee.repository.js';
@@ -289,6 +292,7 @@ export class TimesheetService {
     department: string,
     period: TimesheetPeriodRange,
     approvedLeaves: ApprovedLeaveWithEmployee[],
+    deptEmployeesIncludingDeleted: DepartmentEmployeeWithDeleted[],
   ): {
     defaultWeeklyOffKeys: Set<string>; // `${empMatchKey}:${isoDate}`
     swappedWorkdayKeys: Set<string>; // `${empMatchKey}:${isoDate}`
@@ -298,7 +302,10 @@ export class TimesheetService {
     const wsTpl = this.workSchedules.findActiveTemplateByDepartment(department);
     if (!wsTpl) return { defaultWeeklyOffKeys, swappedWorkdayKeys };
 
-    const parsedWs = this.getParsedWorkScheduleTemplate(wsTpl);
+    const { merged: parsedWs } = mergeEmployeesIntoWorkSchedule(
+      this.getParsedWorkScheduleTemplate(wsTpl),
+      deptEmployeesIncludingDeleted,
+    );
     const weekKeys = listWeekKeysInRange(period.startDate, period.endDate);
 
     for (const wk of weekKeys) {
@@ -312,10 +319,11 @@ export class TimesheetService {
         }
         keys.push(`name:${normalizeEmployeeNameKey(wsRow.fullName)}`);
 
+        const { shifts: effectiveShifts } = getEffectiveBaseShiftsForWeek(wsRow, weekRange);
         for (let dayIdx = 0; dayIdx < 7; dayIdx += 1) {
           const isoDate = weekRange.dates[dayIdx]!;
           if (isoDate < period.startDate || isoDate > period.endDate) continue;
-          const baseShift = wsRow.defaultShifts[dayIdx];
+          const baseShift = effectiveShifts[dayIdx];
           if (baseShift && isDefaultWeeklyOffCell(baseShift.value)) {
             for (const k of keys) defaultWeeklyOffKeys.add(`${k}:${isoDate}`);
           }
@@ -334,30 +342,25 @@ export class TimesheetService {
     period: TimesheetPeriodRange;
     parsedTemplate: ParsedTimesheetTemplate | null;
     fillFutureWorkdays?: boolean;
-  }): TimesheetRowView[] {
+  }): { rows: TimesheetRowView[]; hiddenTemplateRowNumbers: number[] } {
     const { department, period, parsedTemplate, fillFutureWorkdays = false } = params;
     const today = todayIn(this.options.businessTimezone, this.clock.now());
 
-    const activeEmployees = this.employees.search({
-      department,
-      isActive: true,
-      limit: 5000,
-      offset: 0,
-    }).items;
+    const deptEmployeesInclDeleted =
+      this.employees.listAllByDepartmentIncludingDeleted(department);
+    const activeEmployees = deptEmployeesInclDeleted.filter((e) => !e.isDeleted && e.isActive);
 
-    const allDeptEmployees = this.employees.search({
-      department,
-      limit: 5000,
-      offset: 0,
-    }).items;
-
-    const empById = new Map(allDeptEmployees.map((e) => [e.id, e]));
-    const empByCode = new Map(
-      allDeptEmployees.map((e) => [normalizeEmployeeCodeKey(e.employeeCode), e]),
-    );
-    const empByName = new Map(
-      allDeptEmployees.map((e) => [normalizeEmployeeNameKey(e.fullName), e]),
-    );
+    const empById = new Map(deptEmployeesInclDeleted.map((e) => [e.id, e]));
+    const empByCode = new Map<string, DepartmentEmployeeWithDeleted>();
+    const empByName = new Map<string, DepartmentEmployeeWithDeleted>();
+    for (const e of deptEmployeesInclDeleted) {
+      const ck = normalizeEmployeeCodeKey(e.employeeCode);
+      if (ck && !empByCode.has(ck)) empByCode.set(ck, e);
+      const ock = normalizeEmployeeCodeKey(e.originalEmployeeCode);
+      if (ock && !empByCode.has(ock)) empByCode.set(ock, e);
+      const nk = normalizeEmployeeNameKey(e.fullName);
+      if (nk && !empByName.has(nk)) empByName.set(nk, e);
+    }
 
     // Fetch APPROVED leaves overlapping [startDate, endDate]
     const rawApprovedLeaves = this.leaveRequests.list({
@@ -433,11 +436,12 @@ export class TimesheetService {
       overrides.map((o) => [`${o.employeeId}:${o.workDate}`, o]),
     );
 
-    // Pull default NT + weeklySwap flags from WorkSchedule
+    // Pull default NT + weeklySwap flags from merged WorkSchedule (includes new employees & weekend rotation)
     const { defaultWeeklyOffKeys, swappedWorkdayKeys } = this.buildWorkScheduleWeeklyFlags(
       department,
       period,
       approvedLeavesWithEmp,
+      deptEmployeesInclDeleted,
     );
 
     // Assemble ordered row list: template rows first (preserving exact Excel order), then any extra active employees
@@ -451,6 +455,7 @@ export class TimesheetService {
     }
 
     const rowSeeds: RowSeed[] = [];
+    const hiddenTemplateRowNumbers: number[] = [];
     const seenEmpIds = new Set<string>();
 
     if (parsedTemplate && parsedTemplate.rows.length > 0) {
@@ -459,15 +464,30 @@ export class TimesheetService {
           (!isNewEmployeePlaceholder(tRow.employeeCode)
             ? empByCode.get(normalizeEmployeeCodeKey(tRow.employeeCode))
             : undefined) ?? empByName.get(normalizeEmployeeNameKey(tRow.fullName));
-        if (matchedEmp) seenEmpIds.add(matchedEmp.id);
-        rowSeeds.push({
-          rowNumber: tRow.rowNumber,
-          fullName: tRow.fullName,
-          position: tRow.position || matchedEmp?.position || '',
-          teamName: matchedEmp?.teamName ?? null,
-          employeeCode: tRow.employeeCode || matchedEmp?.employeeCode || '',
-          employeeId: matchedEmp?.id ?? null,
-        });
+        if (matchedEmp) {
+          seenEmpIds.add(matchedEmp.id);
+          if (matchedEmp.isDeleted || !matchedEmp.isActive) {
+            hiddenTemplateRowNumbers.push(tRow.rowNumber);
+            continue;
+          }
+          rowSeeds.push({
+            rowNumber: tRow.rowNumber,
+            fullName: matchedEmp.fullName,
+            position: matchedEmp.position || tRow.position,
+            teamName: matchedEmp.teamName ?? null,
+            employeeCode: matchedEmp.employeeCode,
+            employeeId: matchedEmp.id,
+          });
+        } else {
+          rowSeeds.push({
+            rowNumber: tRow.rowNumber,
+            fullName: tRow.fullName,
+            position: tRow.position,
+            teamName: null,
+            employeeCode: tRow.employeeCode,
+            employeeId: null,
+          });
+        }
       }
     }
 
@@ -484,7 +504,7 @@ export class TimesheetService {
       });
     }
 
-    return rowSeeds.map((seed, rIdx) => {
+    const rows = rowSeeds.map((seed, rIdx) => {
       const matchKeys: string[] = [];
       if (!isNewEmployeePlaceholder(seed.employeeCode)) {
         matchKeys.push(`code:${normalizeEmployeeCodeKey(seed.employeeCode)}`);
@@ -600,6 +620,8 @@ export class TimesheetService {
         },
       };
     });
+
+    return { rows, hiddenTemplateRowNumbers };
   }
 
   async getPeriodView(params: {
@@ -617,7 +639,7 @@ export class TimesheetService {
     const today = todayIn(this.options.businessTimezone, this.clock.now());
     const tpl = this.timesheets.findActiveTemplateByDepartment(params.department);
     const parsed = tpl ? this.getParsedTimesheetTemplate(tpl) : null;
-    const rows = this.computePeriodRows({
+    const { rows } = this.computePeriodRows({
       department: tpl?.department ?? params.department,
       period,
       parsedTemplate: parsed,
@@ -648,7 +670,7 @@ export class TimesheetService {
     const templateFilePath = tpl ? this.resolveTemplateFilePath(tpl) : null;
     const effectiveDept = tpl?.department ?? department;
 
-    const rows = this.computePeriodRows({
+    const { rows, hiddenTemplateRowNumbers } = this.computePeriodRows({
       department: effectiveDept,
       period,
       parsedTemplate: parsed,
@@ -669,6 +691,7 @@ export class TimesheetService {
       parsedTemplate: parsed,
       period,
       rows: excelRows,
+      hiddenTemplateRowNumbers,
     });
 
     const safeDept = sanitizePathSegment(effectiveDept);
@@ -817,6 +840,15 @@ export class TimesheetService {
     const emp = this.employees.findById(employeeId);
     if (!emp || !emp.department) return;
     this.scheduleDateRangeSync(emp.department, fromDate, toDate);
+  }
+
+  scheduleSyncCurrentPeriodForDepartment(department: string): void {
+    const cleanDept = department.trim();
+    if (!cleanDept) return;
+    const tpl = this.timesheets.findActiveTemplateByDepartment(cleanDept);
+    if (!tpl) return;
+    const todayIso = todayIn(this.options.businessTimezone, this.clock.now());
+    this.scheduleDateRangeSync(tpl.department, todayIso, todayIso);
   }
 
   async ensureCurrentPeriodSynced(department = 'BD'): Promise<void> {

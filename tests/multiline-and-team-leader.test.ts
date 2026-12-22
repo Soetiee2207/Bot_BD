@@ -338,37 +338,47 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
 
-    // 1. Name-only `dk` with unaccented/lowercase name for leaderMay
+    // 1. Name-only `dk` with full accented name for leaderMay (unaccented must be rejected)
+    zaloInbox.enqueue({
+      source: 'WEBHOOK',
+      eventName: 'message.text.received',
+      sourceMessageId: 'msg-dk-unaccented-reject',
+      zaloChatId: 'grp-bd-names',
+      zaloUserId: 'z-luu-cong-bad',
+      payload: makeGroupMsg({ messageId: 'msg-dk-unaccented-reject', userId: 'z-luu-cong-bad', groupId: 'grp-bd-names', text: 'dk luu van cong' }),
+      maxAttempts: 5,
+      nowIso: DEFAULT_TEST_NOW,
+    });
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-dk-name-only',
       zaloChatId: 'grp-bd-names',
       zaloUserId: 'z-luu-cong',
-      payload: makeGroupMsg({ messageId: 'msg-dk-name-only', userId: 'z-luu-cong', groupId: 'grp-bd-names', text: 'dk luu van cong' }),
+      payload: makeGroupMsg({ messageId: 'msg-dk-name-only', userId: 'z-luu-cong', groupId: 'grp-bd-names', text: 'dk Lưu Văn Công' }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
-    // 2. Team leader Tổ Phun tưới registers with short name "Lê Hương"
+    // 2. Team leader Tổ Phun tưới registers with full accented name (short name rejected)
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-dk-le-huong',
       zaloChatId: 'grp-bd-names',
       zaloUserId: 'z-le-huong',
-      payload: makeGroupMsg({ messageId: 'msg-dk-le-huong', userId: 'z-le-huong', groupId: 'grp-bd-names', text: 'dk Lê Hương' }),
+      payload: makeGroupMsg({ messageId: 'msg-dk-le-huong', userId: 'z-le-huong', groupId: 'grp-bd-names', text: 'dk Lê Thị Hương' }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
     await zaloWorker.drainAvailable();
     expect(container.services.employees.getById(leaderMay.id).zaloUserId).toBe('z-luu-cong');
     expect(container.services.employees.getById(huongPhunTuoi.id).zaloUserId).toBe('z-le-huong');
+    expect(sentMessages[0]!.text).toContain('HỌ VÀ TÊN CÓ DẤU');
 
-    // 3. Leader Tổ Máy submits:
-    //    - same-team ambiguous short name "Nga" -> AMBIGUOUS alert listing Nguyễn Thị Nga & Trần Thị Nga
-    //    - unambiguous disambiguated "bui huong" -> matches 2028
-    //    - typo "hoag van thiet" -> fuzzy matches 2030
-    //    - unknown "Trần Văn Không Có" -> NOT_FOUND immediate alert
+    // 3. Strict validation:
+    //    - abbreviated "Nga" -> NOT_FOUND with full accented suggestions
+    //    - unknown "Tran Van Khong Co" -> NOT_FOUND
+    //    - batch with full accented names succeeds; unaccented/fuzzy rejected
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -392,41 +402,43 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
-      sourceMessageId: 'msg-batch-fuzzy',
+      sourceMessageId: 'msg-batch-strict',
       zaloChatId: 'grp-bd-names',
       zaloUserId: 'z-luu-cong',
       payload: makeGroupMsg({
-        messageId: 'msg-batch-fuzzy',
+        messageId: 'msg-batch-strict',
         userId: 'z-luu-cong',
         groupId: 'grp-bd-names',
-        text: `@Bot Bảo Dưỡng\nxnt bui huong 23/11\nxnp hoag van thiet 24/11 0,5 sang Ly do: viec nha`,
+        text: `@Bot Bảo Dưỡng\nxnt Bùi Thị Hương 23/11\nxnp Hoàng Văn Thiết 24/11 0,5 sang Ly do: viec nha\nxnt bui huong 25/11`,
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
-    // 4. Leader Tổ Phun tưới submits "xnt Hương 25/11" -> auto resolves Lê Thị Hương (unique in Tổ Phun tưới)
+    // 4. Leader Tổ Phun tưới submits full accented name "xnt Lê Thị Hương 25/11"
     zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-team-huong',
       zaloChatId: 'grp-bd-names',
       zaloUserId: 'z-le-huong',
-      payload: makeGroupMsg({ messageId: 'msg-team-huong', userId: 'z-le-huong', groupId: 'grp-bd-names', text: 'xnt Hương 25/11' }),
+      payload: makeGroupMsg({ messageId: 'msg-team-huong', userId: 'z-le-huong', groupId: 'grp-bd-names', text: 'xnt Lê Thị Hương 25/11' }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
     await zaloWorker.drainAvailable();
 
-    expect(sentMessages[2]!.text).toContain('Không xác định rõ nhân viên "Nga"');
-    expect(sentMessages[2]!.text).toContain('Nguyễn Thị Nga (Tổ Máy)');
-    expect(sentMessages[2]!.text).toContain('Trần Thị Nga (Tổ Máy)');
+    expect(sentMessages[3]!.text).toContain('Không được viết tắt tên "Nga"');
+    expect(sentMessages[3]!.text).toContain('Nguyễn Thị Nga (2021)');
+    expect(sentMessages[3]!.text).toContain('Trần Thị Nga (2022)');
 
-    expect(sentMessages[3]!.text).toContain('Không nhận dạng được nhân viên "Tran Van Khong Co"');
+    expect(sentMessages[4]!.text).toContain('Không nhận dạng được');
+    expect(sentMessages[4]!.text).toContain('Tran Van Khong Co');
 
-    expect(sentMessages[4]!.text).toContain('2028 - Bùi Thị Hương');
-    expect(sentMessages[4]!.text).toContain('2030 - Hoàng Văn Thiết');
+    expect(sentMessages[5]!.text).toContain('2028 - Bùi Thị Hương');
+    expect(sentMessages[5]!.text).toContain('2030 - Hoàng Văn Thiết');
+    expect(sentMessages[5]!.text).toContain('bui huong');
 
-    expect(sentMessages[5]!.text).toContain('2006 - Lê Thị Hương');
+    expect(sentMessages[6]!.text).toContain('2006 - Lê Thị Hương');
     expect(container.services.leaveRequests.list({ employeeId: thiet.id, page: 1, limit: 10 }).items).toHaveLength(1);
     expect(container.services.leaveRequests.list({ employeeId: huongPhunTuoi.id, page: 1, limit: 10 }).items).toHaveLength(1);
   });

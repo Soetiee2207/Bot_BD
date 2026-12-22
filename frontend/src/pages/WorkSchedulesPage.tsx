@@ -665,7 +665,18 @@ export function WorkSchedulesPage() {
                           {row.stt}
                         </td>
                         <td className="sticky left-10 z-10 border-b border-r border-slate-300 bg-white px-2 py-1.5 font-medium whitespace-nowrap">
-                          {row.fullName}
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>{row.fullName}</span>
+                            {row.isDynamicEmployee && (
+                              <Badge
+                                variant="secondary"
+                                className="border-pink-300 bg-pink-100 px-1.5 py-0 text-[10px] font-semibold text-pink-700"
+                                title="Nhân viên mới thêm từ mục Nhân viên — tự động đồng bộ vào lịch với ca mặc định theo chức vụ/tổ"
+                              >
+                                Mới
+                              </Badge>
+                            )}
+                          </span>
                         </td>
                         <td className="sticky left-[216px] z-10 border-b border-r border-slate-300 bg-white px-2 py-1.5 text-center">
                           {row.employeeCode || '—'}

@@ -241,7 +241,7 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
     await enqueueAndDrain(
       'msg-may-kh-1',
       empMay.zaloUserId!,
-      'kehoachngay Tổ Máy 11/12:\nCông: Kiểm tra máy cắt',
+      'kehoachngay Tổ Máy 11/12:\nLưu Văn Công: Kiểm tra máy cắt',
     );
 
     // Replies for Tổ Máy on-time submissions must succeed and NOT mention late
@@ -289,7 +289,7 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
     await enqueueAndDrain(
       'msg-cq-kh-1',
       empCq.zaloUserId!,
-      'kehoachngay Tổ Cảnh quan 11/12:\nCảnh: Cào bunker',
+      'kehoachngay Tổ Cảnh quan 11/12:\nNguyễn Văn Cảnh: Cào bunker',
     );
     expect(sentMessages[4]!.text).toContain('Nộp muộn 12 phút 43 giây');
 
