@@ -55,6 +55,20 @@ export interface SidebarNavProps {
   onCopyPublicLink?: () => void;
 }
 
+const NAV_ICON_COLORS: Record<string, string> = {
+  overview: 'text-pink-500',
+  employees: 'text-fuchsia-500',
+  'leave-requests': 'text-rose-500',
+  'today-leaves': 'text-orange-500',
+  'work-schedules': 'text-emerald-500',
+  timesheets: 'text-sky-500',
+  'work-reports': 'text-violet-500',
+  overtime: 'text-amber-500',
+  reports: 'text-teal-500',
+  'zalo-bots': 'text-indigo-500',
+  'admin-users': 'text-purple-500',
+};
+
 export function SidebarContent({
   collapsed = false,
   onNavigate,
@@ -74,7 +88,7 @@ export function SidebarContent({
     : '';
 
   return (
-    <div className="flex h-full flex-col bg-background">
+    <div className="flex h-full flex-col bg-gradient-to-b from-white via-pink-50/75 to-fuchsia-50/85">
       {/* Brand */}
       <div
         className={cn(
@@ -82,22 +96,23 @@ export function SidebarContent({
           collapsed && 'justify-center px-2'
         )}
       >
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-pink-500 via-rose-500 to-fuchsia-500 text-white shadow-md shadow-pink-300/60">
           <CalendarRange className="h-4 w-4" />
         </div>
         {!collapsed && (
-          <span className="truncate text-sm font-semibold tracking-tight text-foreground">
+          <span className="truncate bg-gradient-to-r from-pink-600 via-rose-500 to-fuchsia-600 bg-clip-text text-sm font-bold tracking-tight text-transparent">
             Bot Bảo Dưỡng
           </span>
         )}
       </div>
 
-      <Separator />
+      <Separator className="bg-pink-200/70" />
 
       {/* Navigation */}
       <nav className="flex-1 space-y-1 p-2.5" aria-label="Điều hướng chính">
         {visibleItems.map((item) => {
           const Icon = item.icon;
+          const iconColorClass = NAV_ICON_COLORS[item.id] ?? 'text-pink-500';
           const link = (
             <NavLink
               key={item.id}
@@ -106,16 +121,25 @@ export function SidebarContent({
               onClick={onNavigate}
               className={({ isActive }) =>
                 cn(
-                  'flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors',
+                  'flex items-center gap-3 rounded-xl px-3 py-2 text-sm transition-all duration-150',
                   isActive
-                    ? 'bg-primary/10 font-medium text-primary'
-                    : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                    ? 'bg-gradient-to-r from-pink-500 via-rose-500 to-fuchsia-500 font-semibold text-white shadow-sm shadow-pink-300/70'
+                    : 'text-rose-950/75 hover:bg-pink-100/80 hover:text-pink-700',
                   collapsed && 'justify-center px-0'
                 )
               }
             >
-              <Icon className="h-4 w-4 shrink-0" />
-              {!collapsed && <span className="truncate">{item.label}</span>}
+              {({ isActive }) => (
+                <>
+                  <Icon
+                    className={cn(
+                      'h-4 w-4 shrink-0 transition-colors',
+                      isActive ? 'text-white' : iconColorClass
+                    )}
+                  />
+                  {!collapsed && <span className="truncate">{item.label}</span>}
+                </>
+              )}
             </NavLink>
           );
 
@@ -132,7 +156,7 @@ export function SidebarContent({
         })}
       </nav>
 
-      <Separator />
+      <Separator className="bg-pink-200/70" />
       <div className="space-y-2 p-2.5">
         {/* Public Link (Cloudflare Tunnel) */}
         {collapsed ? (
@@ -300,7 +324,7 @@ export function Sidebar({
   return (
     <aside
       className={cn(
-        'hidden md:flex shrink-0 flex-col border-r bg-background transition-[width] duration-200 sticky top-0 h-screen',
+        'hidden md:flex shrink-0 flex-col border-r border-pink-200/80 bg-white transition-[width] duration-200 sticky top-0 h-screen shadow-sm shadow-pink-100/60',
         collapsed ? 'w-16' : 'w-60'
       )}
     >

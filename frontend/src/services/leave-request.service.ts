@@ -106,6 +106,14 @@ export const leaveRequestService = {
     return response.data.data;
   },
 
+  async resetExport(ids: string[]): Promise<{ resetCount: number }> {
+    const response = await apiClient.post<{ data: { resetCount: number } }>(
+      '/leave-requests/reset-export',
+      { ids }
+    );
+    return response.data.data;
+  },
+
   async downloadApprovedExcel(params?: {
     leaveType?: LeaveType;
     department?: string;
@@ -113,9 +121,21 @@ export const leaveRequestService = {
     employeeId?: string;
     from?: string;
     to?: string;
-  }): Promise<void> {
+    onlyUnexported?: boolean;
+    markExported?: boolean;
+  }): Promise<{ exportedCount: number }> {
+    const query: Record<string, string | undefined> = {
+      leaveType: params?.leaveType,
+      department: params?.department,
+      position: params?.position,
+      employeeId: params?.employeeId,
+      from: params?.from,
+      to: params?.to,
+      onlyUnexported: params?.onlyUnexported !== undefined ? String(params.onlyUnexported) : undefined,
+      markExported: params?.markExported !== undefined ? String(params.markExported) : undefined,
+    };
     const response = await apiClient.get<Blob>('/leave-requests/export', {
-      params,
+      params: query,
       responseType: 'blob',
     });
     const rangePart =
@@ -132,5 +152,8 @@ export const leaveRequestService = {
       fallbackName
     );
     downloadBlob(response.data, fileName);
+    const countHeader = response.headers['x-exported-count'];
+    const exportedCount = countHeader ? Number(countHeader) : 0;
+    return { exportedCount: Number.isFinite(exportedCount) ? exportedCount : 0 };
   },
 };

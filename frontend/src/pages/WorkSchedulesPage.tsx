@@ -480,7 +480,7 @@ export function WorkSchedulesPage() {
       </div>
 
       {/* Content */}
-      {loading && (
+      {loading && !weekData && (
         <div className="rounded-lg border bg-background p-4">
           <LoadingState rows={8} />
         </div>
@@ -496,7 +496,7 @@ export function WorkSchedulesPage() {
         </div>
       )}
 
-      {!loading && !errorMessage && weekData && !weekData.hasTemplate && (
+      {!errorMessage && weekData && !weekData.hasTemplate && (
         <div className="rounded-lg border bg-background p-6">
           <EmptyState
             className="border-0 py-10"
@@ -523,10 +523,15 @@ export function WorkSchedulesPage() {
         </div>
       )}
 
-      {!loading && !errorMessage && weekData && weekData.hasTemplate && effectiveWeekRange && (
+      {!errorMessage && weekData && weekData.hasTemplate && effectiveWeekRange && (
         <>
           {/* Spreadsheet Card */}
-          <div className="rounded-lg border bg-white text-slate-900 shadow-xs">
+          <div
+            className={cn(
+              'rounded-lg border bg-white text-slate-900 shadow-xs transition-opacity duration-150',
+              loading && 'opacity-60 pointer-events-none'
+            )}
+          >
             {/* Sheet Title Header (mirrors Excel top block) */}
             <div className="flex flex-wrap items-start justify-between gap-2 border-b bg-slate-50/70 px-4 py-3">
               <div>
@@ -675,18 +680,33 @@ export function WorkSchedulesPage() {
                             viewMode === 'actual' &&
                             !showOverride &&
                             Boolean(cell.isWeeklySwapped);
+                          const showWeekendRotated =
+                            viewMode === 'actual' &&
+                            !showOverride &&
+                            !showWeeklySwapped &&
+                            Boolean(cell.isWeekendRotated);
                           const displayVal =
                             viewMode === 'template' ? cell.defaultValue : cell.effectiveValue;
                           const isWeeklyOverride =
                             showOverride && cell.leaves.every((l) => l.leaveType === 'WEEKLY');
+                          const isCompensatoryOverride =
+                            showOverride &&
+                            cell.leaves.every((l) => l.leaveType === 'COMPENSATORY');
+                          const isNtDisplay = displayVal.trim().toUpperCase() === 'NT';
 
                           const bgColor = showOverride
                             ? isWeeklyOverride
-                              ? '#92D050'
-                              : '#FFF2CC'
+                              ? '#A8DFBA'
+                              : isCompensatoryOverride
+                                ? '#FFF2CC'
+                                : '#F5B7C0'
                             : showWeeklySwapped
-                              ? cell.swappedBgColor ?? '#FFFFFF'
-                              : cell.defaultBgColor ?? '#FFFFFF';
+                              ? isNtDisplay
+                                ? '#A8DFBA'
+                                : cell.swappedBgColor ?? '#FFF2CC'
+                              : isNtDisplay
+                                ? '#A8DFBA'
+                                : cell.defaultBgColor ?? '#FFF2CC';
 
                           const showOvertime =
                             viewMode === 'actual' && (cell.overtimeHours ?? 0) > 0;
@@ -697,10 +717,19 @@ export function WorkSchedulesPage() {
                               style={{ backgroundColor: bgColor }}
                               className={cn(
                                 'relative border-b border-r border-slate-300 px-1.5 py-1.5 text-center whitespace-nowrap',
-                                (cell.defaultBold || showOverride || showWeeklySwapped) &&
+                                (cell.defaultBold ||
+                                  showOverride ||
+                                  showWeeklySwapped ||
+                                  showWeekendRotated) &&
                                   'font-bold',
-                                showOverride && 'ring-1 ring-inset ring-amber-500/60',
-                                showWeeklySwapped && 'ring-1 ring-inset ring-sky-500/60'
+                                showOverride &&
+                                  (isWeeklyOverride
+                                    ? 'ring-1 ring-inset ring-emerald-500/60'
+                                    : isCompensatoryOverride
+                                      ? 'ring-1 ring-inset ring-amber-500/60'
+                                      : 'ring-1 ring-inset ring-rose-400/70'),
+                                showWeeklySwapped && 'ring-1 ring-inset ring-sky-500/60',
+                                showWeekendRotated && 'ring-1 ring-inset ring-teal-500/45'
                               )}
                             >
                               <span>{displayVal}</span>
@@ -709,11 +738,15 @@ export function WorkSchedulesPage() {
                                   +{cell.overtimeHours}h
                                 </span>
                               )}
-                              {(showOverride || showWeeklySwapped) && (
+                              {(showOverride || showWeeklySwapped || showWeekendRotated) && (
                                 <span
                                   className={cn(
                                     'absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full',
-                                    showOverride ? 'bg-blue-600' : 'bg-sky-600'
+                                    showOverride
+                                      ? 'bg-pink-600'
+                                      : showWeeklySwapped
+                                        ? 'bg-sky-600'
+                                        : 'bg-teal-600'
                                   )}
                                   aria-hidden="true"
                                 />
@@ -724,6 +757,7 @@ export function WorkSchedulesPage() {
                           if (
                             (!showOverride || cell.leaves.length === 0) &&
                             !showWeeklySwapped &&
+                            !showWeekendRotated &&
                             !showOvertime
                           ) {
                             return cellNode;
@@ -742,6 +776,11 @@ export function WorkSchedulesPage() {
                                     {cell.defaultValue || 'Trống'}
                                   </span>
                                 </div>
+                                {showWeekendRotated && (
+                                  <div className="border-t border-border/50 pt-1 text-teal-700">
+                                    Tự động đảo lịch nghỉ tuần T7 ↔ CN luân phiên theo tuần chẵn/lẻ (mốc chuẩn 21/12–27/12/2026).
+                                  </div>
+                                )}
                                 {showWeeklySwapped ? (
                                   <div className="border-t border-border/50 pt-1">
                                     Đổi sang ca làm bù cuối tuần:{' '}
@@ -848,17 +887,37 @@ export function WorkSchedulesPage() {
                       Ký hiệu nghỉ phép chuẩn tự động đồng bộ (APPROVED)
                     </div>
                     <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                      {STANDARD_LEAVE_CODES.map((item) => (
-                        <div
-                          key={item.code}
-                          className="flex items-center justify-between gap-2 rounded border px-2.5 py-1.5"
+                      {STANDARD_LEAVE_CODES.map((item) => {
+                        const swatchBg =
+                          item.code === 'NT'
+                            ? '#A8DFBA'
+                            : item.code === 'NB'
+                              ? '#FFF2CC'
+                              : '#F5B7C0';
+                        return (
+                          <div
+                            key={item.code}
+                            className="flex items-center justify-between gap-2 rounded border px-2.5 py-1.5"
+                          >
+                            <span className="text-muted-foreground">{item.label}</span>
+                            <span
+                              style={{ backgroundColor: swatchBg }}
+                              className="shrink-0 rounded border border-slate-300 px-1.5 py-0.5 font-bold text-slate-900"
+                            >
+                              {item.code}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      <div className="flex items-center justify-between gap-2 rounded border px-2.5 py-1.5">
+                        <span className="text-muted-foreground">Ca làm việc thường</span>
+                        <span
+                          style={{ backgroundColor: '#FFF2CC' }}
+                          className="shrink-0 rounded border border-slate-300 px-1.5 py-0.5 font-bold text-slate-900"
                         >
-                          <span className="text-muted-foreground">{item.label}</span>
-                          <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 font-bold text-slate-900">
-                            {item.code}
-                          </span>
-                        </div>
-                      ))}
+                          HC / G5
+                        </span>
+                      </div>
                     </div>
                   </div>
                 </div>

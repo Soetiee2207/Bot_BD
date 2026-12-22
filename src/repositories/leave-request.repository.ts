@@ -23,6 +23,8 @@ interface LeaveRequestRow {
   decided_by: string | null;
   decided_at: string | null;
   rejection_reason: string | null;
+  exported_at: string | null;
+  exported_by: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -49,6 +51,8 @@ function map(r: LeaveRequestRow): LeaveRequest {
     decidedBy: r.decided_by,
     decidedAt: r.decided_at,
     rejectionReason: r.rejection_reason,
+    exportedAt: r.exported_at ?? null,
+    exportedBy: r.exported_by ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -63,6 +67,7 @@ export interface LeaveRequestFilter {
   /** Requests overlapping [from, to]. */
   from?: string;
   to?: string;
+  exportStatus?: 'all' | 'unexported' | 'exported';
   limit: number;
   offset: number;
 }
@@ -239,6 +244,7 @@ export class LeaveRequestRepository {
     compHours: number | null;
     weekKey: string | null;
     reason: string | null;
+    resetExport?: boolean;
     updatedAt: string;
   }): void {
     this.db
@@ -253,10 +259,41 @@ export class LeaveRequestRepository {
              comp_hours = @compHours,
              week_key = @weekKey,
              reason = @reason,
+             exported_at = CASE WHEN @resetExport = 1 THEN NULL ELSE exported_at END,
+             exported_by = CASE WHEN @resetExport = 1 THEN NULL ELSE exported_by END,
              updated_at = @updatedAt
          WHERE id = @id`,
       )
-      .run(params);
+      .run({
+        ...params,
+        resetExport: params.resetExport ? 1 : 0,
+      });
+  }
+
+  markExported(ids: string[], exportedAt: string, exportedBy: string | null): number {
+    if (ids.length === 0) return 0;
+    const placeholders = ids.map(() => '?').join(', ');
+    const res = this.db
+      .prepare(
+        `UPDATE leave_requests
+         SET exported_at = ?, exported_by = ?
+         WHERE id IN (${placeholders}) AND status = 'APPROVED' AND is_deleted = 0`,
+      )
+      .run(exportedAt, exportedBy, ...ids);
+    return res.changes;
+  }
+
+  resetExported(ids: string[]): number {
+    if (ids.length === 0) return 0;
+    const placeholders = ids.map(() => '?').join(', ');
+    const res = this.db
+      .prepare(
+        `UPDATE leave_requests
+         SET exported_at = NULL, exported_by = NULL
+         WHERE id IN (${placeholders}) AND is_deleted = 0`,
+      )
+      .run(...ids);
+    return res.changes;
   }
 
   softDelete(id: string, updatedAt: string): void {
@@ -343,6 +380,11 @@ export class LeaveRequestRepository {
     if (f.to) {
       where.push('lr.start_date <= @to');
       params.to = f.to;
+    }
+    if (f.exportStatus === 'unexported') {
+      where.push('lr.exported_at IS NULL');
+    } else if (f.exportStatus === 'exported') {
+      where.push('lr.exported_at IS NOT NULL');
     }
     const joinSql = f.department || f.position ? 'JOIN employees e ON e.id = lr.employee_id' : '';
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';

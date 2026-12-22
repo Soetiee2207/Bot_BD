@@ -9,21 +9,22 @@ const STATUS_CONFIG: Record<
   SUBMITTED: {
     label: 'Đã gửi',
     variant: 'outline',
-    className: 'bg-slate-50 text-slate-700 border-slate-200',
+    className: 'bg-sky-50 text-sky-700 border-sky-200',
   },
   PENDING: {
     label: 'Đang chờ xử lý',
     variant: 'outline',
-    className: 'bg-amber-50 text-amber-800 border-amber-200',
+    className: 'bg-amber-50 text-amber-800 border-amber-300',
   },
   APPROVED: {
     label: 'Được chấp thuận',
     variant: 'outline',
-    className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    className: 'bg-emerald-50 text-emerald-700 border-emerald-300',
   },
   REJECTED: {
     label: 'Bị từ chối',
     variant: 'destructive',
+    className: 'bg-gradient-to-r from-rose-500 to-pink-600 text-white border-0',
   },
 };
 

@@ -15,6 +15,7 @@ function resolveBook1Path(): string {
   const candidates = [
     'C:\\Users\\HRL.IT02\\Downloads\\Book1.xlsx',
     '/mnt/c/Users/HRL.IT02/Downloads/Book1.xlsx',
+    path.resolve(process.cwd(), 'data/schedules/templates/BD/06a5c217-84f0-41be-9b88-bb1a196e4ffd.xlsx'),
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) return p;

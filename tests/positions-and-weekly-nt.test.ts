@@ -13,6 +13,7 @@ function resolveBook1Path(): string {
   const candidates = [
     'C:\\Users\\HRL.IT02\\Downloads\\Book1.xlsx',
     '/mnt/c/Users/HRL.IT02/Downloads/Book1.xlsx',
+    path.resolve(process.cwd(), 'data/schedules/templates/BD/06a5c217-84f0-41be-9b88-bb1a196e4ffd.xlsx'),
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) return p;
@@ -328,14 +329,14 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
 
     // Row 12 is Nguyễn Xuân Thuỷ (F=Mon..L=Sun)
     expect(ws.getCell('H12').value).toBe('NT'); // Wed
-    expect((ws.getCell('H12').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF92D050');
+    expect((ws.getCell('H12').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFA8DFBA');
     expect(ws.getCell('K12').value).toBe('G3'); // Sat swapped to G3
-    expect((ws.getCell('K12').fill as ExcelJS.FillPattern).fgColor?.argb).not.toBe('FF92D050');
+    expect((ws.getCell('K12').fill as ExcelJS.FillPattern).fgColor?.argb).not.toBe('FFA8DFBA');
 
     // Row 10 is Bùi Văn Tiền
     expect(ws.getCell('G10').value).toBe('NT'); // Tue
     expect(ws.getCell('L10').value).toBe('HC'); // Sun swapped to HC
-    expect((ws.getCell('L10').fill as ExcelJS.FillPattern).fgColor?.argb).not.toBe('FF92D050');
+    expect((ws.getCell('L10').fill as ExcelJS.FillPattern).fgColor?.argb).not.toBe('FFA8DFBA');
 
     // 3. Cancel Thuỷ's WEEKLY leave -> Wed back to G4.5, Sat back to NT
     ctx.container.services.leaveRequests.cancelRequest(
@@ -357,5 +358,180 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
     expect(thuyRestored.cells[2]!.effectiveValue).toBe('G4.5');
     expect(thuyRestored.cells[5]!.effectiveValue).toBe('NT');
     expect(thuyRestored.cells[5]!.isWeeklySwapped).toBeUndefined();
+  });
+
+  it('alternates weekend NT (T7 <-> CN) relative to 2026-12-21, excludes Bùi Văn Tiền & Nguyễn Thị Kim Ngân, leaves non-weekend NT unchanged, and applies reference cell colors', async () => {
+    const book1Buffer = fs.readFileSync(resolveBook1Path());
+    const storageDir = makeStorageDir();
+    const clock = fixedClock('2026-12-21T02:00:00.000Z'); // 2026-W52 (anchor week)
+    ctx = await createTestContext({
+      clock,
+      configOverrides: { workSchedule: { storageDir } },
+    });
+    ctx.container = createContainer(ctx.container.db, ctx.container.config, clock);
+
+    await ctx.container.services.workSchedules.uploadTemplate(
+      {
+        department: 'BD',
+        fileName: 'Book1.xlsx',
+        contentBase64: book1Buffer.toString('base64'),
+      },
+      ctx.adminActor,
+    );
+
+    const empThuy = ctx.container.services.employees.create(
+      {
+        employeeCode: '2002',
+        fullName: 'Nguyễn Xuân Thuỷ',
+        department: 'BD',
+        position: 'TT. Phun tưới & BVTV',
+      },
+      ctx.adminActor,
+    );
+    ctx.container.services.balances.postManualTransaction(
+      empThuy.id,
+      2026,
+      { type: 'ADJUSTMENT', amountDays: 10, notes: 'Seed balance' },
+      ctx.adminActor,
+    );
+    const empTue = ctx.container.services.employees.create(
+      {
+        employeeCode: '2005',
+        fullName: 'Đỗ Trọng Tuệ',
+        department: 'BD',
+        position: 'TP. Phun tưới',
+      },
+      ctx.adminActor,
+    );
+    ctx.container.services.balances.postManualTransaction(
+      empTue.id,
+      2026,
+      { type: 'ADJUSTMENT', amountDays: 10, notes: 'Seed balance' },
+      ctx.adminActor,
+    );
+
+    // Anchor week 2026-W52 (21/12 - 27/12): matches template
+    const w52 = await ctx.container.services.workSchedules.getWeekView({
+      department: 'BD',
+      weekKey: '2026-W52',
+    });
+    const thuyW52 = w52.rows.find((r) => r.employeeCode === '2002')!;
+    const tueW52 = w52.rows.find((r) => r.employeeCode === '2005')!;
+    const tienW52 = w52.rows.find((r) => r.fullName === 'Bùi Văn Tiền')!;
+    const nganW52 = w52.rows.find((r) => r.fullName === 'Nguyễn Thị Kim Ngân')!;
+    const chinhW52 = w52.rows.find((r) => r.employeeCode === '2025')!;
+
+    expect(thuyW52.cells[5]!.effectiveValue).toBe('NT');
+    expect(thuyW52.cells[6]!.effectiveValue).toBe('G3');
+    expect(tueW52.cells[5]!.effectiveValue).toBe('G3');
+    expect(tueW52.cells[6]!.effectiveValue).toBe('NT');
+    expect(tienW52.cells[5]!.effectiveValue).toBe('HC');
+    expect(tienW52.cells[6]!.effectiveValue).toBe('NT');
+    expect(nganW52.cells[5]!.effectiveValue).toBe('HC');
+    expect(nganW52.cells[6]!.effectiveValue).toBe('NT');
+    expect(chinhW52.cells[5]!.effectiveValue).toBe('1/2A');
+    expect(chinhW52.cells[6]!.effectiveValue).toBe('1/2A');
+
+    // Odd week 2026-W53 (28/12 - 03/01): weekend NT MUST rotate for Thuỷ & Tuệ, NOT for Tiền, Ngân, or Chinh!
+    const w53 = await ctx.container.services.workSchedules.getWeekView({
+      department: 'BD',
+      weekKey: '2026-W53',
+    });
+    const thuyW53 = w53.rows.find((r) => r.employeeCode === '2002')!;
+    const tueW53 = w53.rows.find((r) => r.employeeCode === '2005')!;
+    const tienW53 = w53.rows.find((r) => r.fullName === 'Bùi Văn Tiền')!;
+    const nganW53 = w53.rows.find((r) => r.fullName === 'Nguyễn Thị Kim Ngân')!;
+    const chinhW53 = w53.rows.find((r) => r.employeeCode === '2025')!;
+
+    expect(thuyW53.cells[5]!.effectiveValue).toBe('G3');
+    expect(thuyW53.cells[6]!.effectiveValue).toBe('NT');
+    expect(thuyW53.cells[5]!.isWeekendRotated).toBe(true);
+    expect(tueW53.cells[5]!.effectiveValue).toBe('NT');
+    expect(tueW53.cells[6]!.effectiveValue).toBe('G3');
+    // Excluded exceptions remain unchanged
+    expect(tienW53.cells[5]!.effectiveValue).toBe('HC');
+    expect(tienW53.cells[6]!.effectiveValue).toBe('NT');
+    expect(tienW53.cells[6]!.isWeekendRotated).toBeUndefined();
+    expect(nganW53.cells[5]!.effectiveValue).toBe('HC');
+    expect(nganW53.cells[6]!.effectiveValue).toBe('NT');
+    expect(nganW53.cells[6]!.isWeekendRotated).toBeUndefined();
+    // Non-weekend NT driver stays 1/2A both days
+    expect(chinhW53.cells[5]!.effectiveValue).toBe('1/2A');
+    expect(chinhW53.cells[6]!.effectiveValue).toBe('1/2A');
+
+    // Even week 2027-W01 (04/01 - 10/01): rotates back to template parity
+    const w01 = await ctx.container.services.workSchedules.getWeekView({
+      department: 'BD',
+      weekKey: '2027-W01',
+    });
+    const thuyW01 = w01.rows.find((r) => r.employeeCode === '2002')!;
+    expect(thuyW01.cells[5]!.effectiveValue).toBe('NT');
+    expect(thuyW01.cells[6]!.effectiveValue).toBe('G3');
+
+    // Combine odd week rotation + approved WEEKLY leave on Wed (2026-12-30) for Thuỷ:
+    // Rotated Sun NT MUST swap to G3 (Sat already G3!)
+    ctx.container.services.leaveRequests.create(
+      {
+        employeeCode: '2002',
+        leaveType: 'WEEKLY',
+        session: 'FULL_DAY',
+        startDate: '2026-12-30',
+      },
+      ctx.adminActor,
+    );
+    // Approve NP (pink #F5B7C0) on Mon (2026-12-28) & NB-5 (cream #FFF2CC) on Tue (2026-12-29) for Tuệ
+    const rNp = ctx.container.services.leaveRequests.create(
+      {
+        employeeCode: '2005',
+        leaveType: 'ANNUAL',
+        session: 'FULL_DAY',
+        startDate: '2026-12-28',
+        reason: 'Nghỉ phép',
+      },
+      ctx.adminActor,
+    );
+    ctx.container.services.approvals.approve(rNp.request.id, ctx.adminActor);
+
+    const rNb = ctx.container.services.leaveRequests.create(
+      {
+        employeeCode: '2005',
+        leaveType: 'COMPENSATORY',
+        session: 'FULL_DAY',
+        startDate: '2026-12-29',
+        compHours: 5,
+        reason: 'Nghỉ bù',
+      },
+      ctx.adminActor,
+    );
+    ctx.container.services.approvals.approve(rNb.request.id, ctx.adminActor);
+
+    const exported = await ctx.container.services.workSchedules.exportWeekExcel({
+      department: 'BD',
+      weekKey: '2026-W53',
+    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(exported.buffer as unknown as ExcelJS.Buffer);
+    const ws = wb.worksheets[0]!;
+
+    // Row 12 = Nguyễn Xuân Thuỷ (H=Wed, K=Sat, L=Sun)
+    expect(ws.getCell('H12').value).toBe('NT');
+    expect((ws.getCell('H12').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFA8DFBA');
+    expect(ws.getCell('K12').value).toBe('G3');
+    expect(ws.getCell('L12').value).toBe('G3');
+    expect((ws.getCell('L12').fill as ExcelJS.FillPattern).fgColor?.argb).not.toBe('FFA8DFBA');
+
+    // Row 13 = Đỗ Trọng Tuệ (F=Mon NP, G=Tue NB-5, K=Sat rotated NT, L=Sun rotated G3)
+    expect(ws.getCell('F13').value).toBe('NP');
+    expect((ws.getCell('F13').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFF5B7C0');
+    expect(ws.getCell('G13').value).toBe('NB-5');
+    expect((ws.getCell('G13').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFFFF2CC');
+    expect(ws.getCell('K13').value).toBe('NT');
+    expect((ws.getCell('K13').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFA8DFBA');
+    expect(ws.getCell('L13').value).toBe('G3');
+
+    // Row 10 = Bùi Văn Tiền (exception - NOT rotated on odd week)
+    expect(ws.getCell('K10').value).toBe('HC');
+    expect(ws.getCell('L10').value).toBe('NT');
+    expect((ws.getCell('L10').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFA8DFBA');
   });
 });

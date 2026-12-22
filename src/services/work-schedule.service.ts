@@ -5,9 +5,11 @@ import { todayIn } from '../domain/calendar.js';
 import type { LeaveRequest, WorkScheduleTemplate } from '../domain/entities.js';
 import type { LeaveSession, LeaveType } from '../domain/leave.js';
 import {
+  WORK_SCHEDULE_COLORS,
   buildLeaveOverridesMap,
   buildOvertimeByRowDayMap,
   buildWeeklyScheduleCopy,
+  getEffectiveBaseShiftsForWeek,
   isNewEmployeePlaceholder,
   normalizeEmployeeCodeKey,
   normalizeEmployeeNameKey,
@@ -67,6 +69,7 @@ export interface WorkScheduleDayCellView {
   effectiveValue: string;
   isOverridden: boolean;
   isWeeklySwapped?: boolean;
+  isWeekendRotated?: boolean;
   swappedBgColor?: string | null;
   overtimeHours: number;
   overtimeEntries: Array<{
@@ -134,8 +137,21 @@ function extractDistinctPositions(rows: ParsedWorkScheduleTemplate['rows']): str
 
 export class WorkScheduleService {
   private readonly pendingSyncs = new Set<Promise<void>>();
+  private readonly parsedTemplateCache = new Map<string, ParsedWorkScheduleTemplate>();
   private onLeaveChangedHook: ((req: LeaveRequest) => void) | null = null;
   private onTemplateUploadedHook: ((department: string) => void) | null = null;
+
+  private getParsedTemplate(tpl: WorkScheduleTemplate): ParsedWorkScheduleTemplate {
+    const key = `${tpl.id}:${tpl.updatedAt}`;
+    const cached = this.parsedTemplateCache.get(key);
+    if (cached) return cached;
+    const parsed = JSON.parse(tpl.parsedGridJson) as ParsedWorkScheduleTemplate;
+    if (this.parsedTemplateCache.size > 20) {
+      this.parsedTemplateCache.clear();
+    }
+    this.parsedTemplateCache.set(key, parsed);
+    return parsed;
+  }
 
   constructor(
     private readonly db: Db,
@@ -169,7 +185,7 @@ export class WorkScheduleService {
   }
 
   private summarizeTemplate(tpl: WorkScheduleTemplate): WorkScheduleTemplateSummary {
-    const parsed = JSON.parse(tpl.parsedGridJson) as ParsedWorkScheduleTemplate;
+    const parsed = this.getParsedTemplate(tpl);
     return {
       id: tpl.id,
       department: tpl.department,
@@ -392,7 +408,6 @@ export class WorkScheduleService {
     weekKey?: string;
     date?: string;
   }): Promise<WorkScheduleWeekViewResponse> {
-    await this.flushPendingSyncs();
     const weekRange = this.resolveWeekRange({ weekKey: params.weekKey, date: params.date });
     const tpl = this.workSchedules.findActiveTemplateByDepartment(params.department);
 
@@ -410,7 +425,7 @@ export class WorkScheduleService {
       };
     }
 
-    const parsed = JSON.parse(tpl.parsedGridJson) as ParsedWorkScheduleTemplate;
+    const parsed = this.getParsedTemplate(tpl);
     const approvedLeaves = this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
     const overtimeRecords = this.getOvertimeForDepartmentWeek(tpl.department, weekRange);
     const { overridesByRowDay, totalsByRow, weeklySwapsByRowDay } = buildLeaveOverridesMap(
@@ -422,21 +437,28 @@ export class WorkScheduleService {
 
     const rows: WorkScheduleRowView[] = parsed.rows.map((r) => {
       const totals = totalsByRow.get(r.rowNumber) ?? { totalNb: 0, totalNp: 0 };
+      const { shifts: effectiveBaseShifts, isWeekendRotated } = getEffectiveBaseShiftsForWeek(
+        r,
+        weekRange,
+      );
       const cells: WorkScheduleDayCellView[] = weekRange.dates.map((date, dayIdx) => {
-        const base = r.defaultShifts[dayIdx] ?? {
+        const base = effectiveBaseShifts[dayIdx] ?? {
           value: '',
           bgColor: null,
           textColor: null,
           bold: false,
         };
+        const isCellRotated = isWeekendRotated && (dayIdx === 5 || dayIdx === 6);
         const cellKey = `${r.rowNumber}:${dayIdx}`;
         const override = overridesByRowDay.get(cellKey);
         const weeklySwap = weeklySwapsByRowDay.get(cellKey);
         const ot = overtimeByRowDay.get(cellKey);
+        const baseIsNt = base.value.trim().toUpperCase() === 'NT';
+        const resolvedBaseBg = baseIsNt ? WORK_SCHEDULE_COLORS.NT.hex : base.bgColor;
         return {
           date,
           defaultValue: base.value,
-          defaultBgColor: base.bgColor,
+          defaultBgColor: resolvedBaseBg,
           defaultTextColor: base.textColor,
           defaultBold: base.bold,
           effectiveValue: override
@@ -445,6 +467,7 @@ export class WorkScheduleService {
               ? weeklySwap.shift.value
               : base.value,
           isOverridden: Boolean(override),
+          ...(isCellRotated ? { isWeekendRotated: true } : {}),
           ...(weeklySwap
             ? {
                 isWeeklySwapped: true,
@@ -522,7 +545,7 @@ export class WorkScheduleService {
     }
 
     const weekRange = this.resolveWeekRange({ weekKey });
-    const parsed = JSON.parse(tpl.parsedGridJson) as ParsedWorkScheduleTemplate;
+    const parsed = this.getParsedTemplate(tpl);
     const approvedLeaves = this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
     const overtimeRecords = this.getOvertimeForDepartmentWeek(tpl.department, weekRange);
 
@@ -709,7 +732,7 @@ export class WorkScheduleService {
     const seenEmpIds = new Set<string>();
 
     for (const tpl of templates) {
-      const parsed = JSON.parse(tpl.parsedGridJson) as ParsedWorkScheduleTemplate;
+      const parsed = this.getParsedTemplate(tpl);
       const approvedLeaves = this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
       const { overridesByRowDay, weeklySwapsByRowDay } = buildLeaveOverridesMap(
         parsed,
@@ -718,7 +741,8 @@ export class WorkScheduleService {
       );
 
       for (const r of parsed.rows) {
-        const base = r.defaultShifts[dayIdx];
+        const { shifts: effectiveBaseShifts } = getEffectiveBaseShiftsForWeek(r, weekRange);
+        const base = effectiveBaseShifts[dayIdx];
         const normShift = base
           ? stripVietnameseDiacritics(base.value).replace(/\s+/g, ' ').trim().toUpperCase()
           : '';

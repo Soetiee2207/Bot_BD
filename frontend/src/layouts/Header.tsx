@@ -72,13 +72,13 @@ export function Header({
   };
 
   return (
-    <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between border-b bg-background px-4 md:px-6">
+    <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between border-b border-pink-200/80 bg-white/95 px-4 shadow-xs shadow-pink-100/50 md:px-6">
       <div className="flex items-center gap-3">
         {/* Mobile sheet trigger */}
         <Button
           variant="ghost"
           size="icon"
-          className="md:hidden"
+          className="md:hidden text-pink-600 hover:bg-pink-100"
           onClick={onOpenMobileSidebar}
           aria-label="Mở menu điều hướng"
         >
@@ -89,20 +89,27 @@ export function Header({
         <Button
           variant="ghost"
           size="icon"
-          className="hidden md:inline-flex text-muted-foreground"
+          className="hidden md:inline-flex text-pink-600 hover:bg-pink-100"
           onClick={onToggleDesktopSidebar}
           aria-label="Thu gọn hoặc mở rộng thanh bên"
         >
           <PanelLeft className="h-4 w-4" />
         </Button>
 
-        <Separator orientation="vertical" className="h-5" />
+        <Separator orientation="vertical" className="h-5 bg-pink-200" />
 
-        <h1 className="text-base font-semibold tracking-tight text-foreground">
+        <h1 className="bg-gradient-to-r from-pink-600 via-rose-500 to-fuchsia-600 bg-clip-text text-base font-bold tracking-tight text-transparent">
           {pageTitle}
         </h1>
         {user && (
-          <Badge variant={user.role === 'SUPER_ADMIN' ? 'default' : 'secondary'} className="hidden sm:inline-flex">
+          <Badge
+            variant={user.role === 'SUPER_ADMIN' ? 'default' : 'secondary'}
+            className={
+              user.role === 'SUPER_ADMIN'
+                ? 'hidden sm:inline-flex bg-gradient-to-r from-pink-500 to-fuchsia-500 text-white border-0 shadow-xs'
+                : 'hidden sm:inline-flex bg-pink-100 text-pink-800 border-pink-200'
+            }
+          >
             {user.role === 'SUPER_ADMIN'
               ? 'Admin chính'
               : `Trưởng phòng${user.department ? ` • ${user.department}` : ''}`}
@@ -112,30 +119,30 @@ export function Header({
 
       <div className="flex items-center gap-2">
         {driveFolderUrl && (
-          <Button variant="outline" size="sm" asChild className="h-8 gap-1.5 text-xs">
+          <Button variant="outline" size="sm" asChild className="h-8 gap-1.5 text-xs border-pink-200 bg-pink-50/70 hover:bg-pink-100 text-pink-700">
             <a
               href={driveFolderUrl}
               target="_blank"
               rel="noopener noreferrer"
               title="Mở thư mục Google Drive chứa toàn bộ dữ liệu sao lưu"
             >
-              <Cloud className="h-3.5 w-3.5 text-primary" />
+              <Cloud className="h-3.5 w-3.5 text-pink-500" />
               <span className="hidden sm:inline">Google Drive</span>
-              <ExternalLink className="h-3 w-3 text-muted-foreground" />
+              <ExternalLink className="h-3 w-3 text-pink-400" />
             </a>
           </Button>
         )}
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" className="h-9 gap-2 px-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
+          <Button variant="ghost" className="h-9 gap-2 rounded-full px-2 hover:bg-pink-100/80">
+            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-pink-500 via-rose-500 to-orange-400 text-xs font-bold text-white shadow-sm shadow-pink-300/60">
               {initials}
             </span>
             <span className="hidden sm:inline-block text-sm font-medium text-foreground">
               {displayName}
             </span>
-            <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+            <ChevronDown className="h-3.5 w-3.5 text-pink-500" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-48">

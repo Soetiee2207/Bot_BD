@@ -456,30 +456,89 @@ export interface WeeklySwapReplacement {
   sourceDayIdx: number;
 }
 
-function isDefaultWeeklyOffCell(value: string): boolean {
+export const WORK_SCHEDULE_COLORS = {
+  NT: { argb: 'FFA8DFBA', hex: '#A8DFBA' }, // xanh lá bạc hà dịu đúng ảnh chuẩn
+  NP: { argb: 'FFF5B7C0', hex: '#F5B7C0' }, // hồng phấn đúng ảnh chuẩn
+  NB: { argb: 'FFFFF2CC', hex: '#FFF2CC' }, // vàng kem đúng ảnh chuẩn
+  WORK: { argb: 'FFFFF2CC', hex: '#FFF2CC' }, // vàng kem cho ca làm việc thường (fallback)
+  OTHER_LEAVE: { argb: 'FFF5B7C0', hex: '#F5B7C0' }, // hồng phấn cho các loại nghỉ khác
+} as const;
+
+// Tuần chuẩn 21/12/2026 (Thứ 2) -> 27/12/2026 (Chủ nhật) = ISO week 2026-W52
+export const WEEKLY_NT_ROTATION_ANCHOR_MONDAY = '2026-12-21';
+
+// Danh sách nhân viên ngoại trừ, luôn giữ nguyên lịch mẫu (không đảo T7/CN)
+const EXCLUDED_WEEKEND_ROTATION_NAMES = new Set([
+  'bui van tien',
+  'nguyen thi kim ngan',
+]);
+
+function normalizePersonNameForExclusion(name: string): string {
+  return stripVietnameseDiacritics(name).replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function parseIsoUtcMs(isoDate: string): number {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return Date.UTC(y!, m! - 1, d!);
+}
+
+export function isOddRotationWeek(weekStartIso: string): boolean {
+  const targetUtcMs = parseIsoUtcMs(weekStartIso);
+  const anchorUtcMs = parseIsoUtcMs(WEEKLY_NT_ROTATION_ANCHOR_MONDAY);
+  const weekDiff = Math.round((targetUtcMs - anchorUtcMs) / (7 * 24 * 60 * 60 * 1000));
+  return Math.abs(weekDiff) % 2 === 1;
+}
+
+export function isDefaultWeeklyOffCell(value: string): boolean {
   return value.trim().toUpperCase() === 'NT';
 }
 
-function resolveWeekendReplacementShift(
+export function isEligibleForWeekendNtRotation(row: ParsedWorkScheduleRow): boolean {
+  if (EXCLUDED_WEEKEND_ROTATION_NAMES.has(normalizePersonNameForExclusion(row.fullName))) {
+    return false;
+  }
+  const sat = row.defaultShifts[5];
+  const sun = row.defaultShifts[6];
+  const satIsNt = Boolean(sat && isDefaultWeeklyOffCell(sat.value));
+  const sunIsNt = Boolean(sun && isDefaultWeeklyOffCell(sun.value));
+  return satIsNt !== sunIsNt;
+}
+
+export function getEffectiveBaseShiftsForWeek(
   row: ParsedWorkScheduleRow,
+  weekRange: WorkScheduleWeekRange,
+): { shifts: ParsedShiftCell[]; isWeekendRotated: boolean } {
+  if (isOddRotationWeek(weekRange.weekStart) && isEligibleForWeekendNtRotation(row)) {
+    const rotated = [...row.defaultShifts];
+    const sat = row.defaultShifts[5]!;
+    const sun = row.defaultShifts[6]!;
+    rotated[5] = sun;
+    rotated[6] = sat;
+    return { shifts: rotated, isWeekendRotated: true };
+  }
+  return { shifts: row.defaultShifts, isWeekendRotated: false };
+}
+
+function resolveWeekendReplacementShift(
+  effectiveShifts: ParsedShiftCell[],
   defaultNtDayIdx: number,
 ): WeeklySwapReplacement | null {
   if (defaultNtDayIdx === 5) {
-    const sunday = row.defaultShifts[6];
+    const sunday = effectiveShifts[6];
     if (sunday && sunday.value.trim() && !isDefaultWeeklyOffCell(sunday.value)) {
       return { shift: sunday, sourceDayIdx: 6 };
     }
   } else if (defaultNtDayIdx === 6) {
-    const saturday = row.defaultShifts[5];
+    const saturday = effectiveShifts[5];
     if (saturday && saturday.value.trim() && !isDefaultWeeklyOffCell(saturday.value)) {
       return { shift: saturday, sourceDayIdx: 5 };
     }
   }
 
-  // Fallback: most frequent working shift (non-empty, non-NT) in the employee's template week
+  // Fallback: most frequent working shift (non-empty, non-NT) in the employee's effective week
   const counts = new Map<string, { count: number; shift: ParsedShiftCell; sourceDayIdx: number }>();
-  for (let idx = 0; idx < row.defaultShifts.length; idx += 1) {
-    const s = row.defaultShifts[idx]!;
+  for (let idx = 0; idx < effectiveShifts.length; idx += 1) {
+    const s = effectiveShifts[idx]!;
     const val = s.value.trim();
     if (!val || isDefaultWeeklyOffCell(val)) continue;
     const prev = counts.get(val);
@@ -622,14 +681,15 @@ export function buildLeaveOverridesMap(
     const approvedWeeklyDays = approvedWeeklyDayIndicesByRow.get(row.rowNumber);
     if (!approvedWeeklyDays || approvedWeeklyDays.size === 0) continue;
 
-    for (let dayIdx = 0; dayIdx < row.defaultShifts.length; dayIdx += 1) {
-      const baseShift = row.defaultShifts[dayIdx];
+    const { shifts: effectiveShifts } = getEffectiveBaseShiftsForWeek(row, weekRange);
+    for (let dayIdx = 0; dayIdx < effectiveShifts.length; dayIdx += 1) {
+      const baseShift = effectiveShifts[dayIdx];
       if (!baseShift || !isDefaultWeeklyOffCell(baseShift.value)) continue;
       if (approvedWeeklyDays.has(dayIdx)) continue;
       const cellKey = `${row.rowNumber}:${dayIdx}`;
       if (overridesByRowDay.has(cellKey)) continue;
 
-      const replacement = resolveWeekendReplacementShift(row, dayIdx);
+      const replacement = resolveWeekendReplacementShift(effectiveShifts, dayIdx);
       if (replacement) {
         weeklySwapsByRowDay.set(cellKey, replacement);
       }
@@ -744,6 +804,14 @@ async function repairExportedXlsxBuffer(
   }
 }
 
+function setCellFill(cell: ExcelJS.Cell, fill: ExcelJS.Fill): void {
+  // Clone style object so ExcelJS never mutates sibling cells sharing the same style reference
+  cell.style = {
+    ...(cell.style ?? {}),
+    fill: JSON.parse(JSON.stringify(fill)) as ExcelJS.Fill,
+  };
+}
+
 export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Promise<Buffer> {
   const { templateFilePath, parsedTemplate, weekRange, approvedLeaves, overtimeRecords = [] } = params;
 
@@ -825,6 +893,60 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
     }
   }
 
+  // Step 0: Apply automatic alternating weekend NT rotation (T7 <-> CN) on odd weeks relative to 2026-12-21
+  for (const row of parsedTemplate.rows) {
+    const { isWeekendRotated } = getEffectiveBaseShiftsForWeek(row, weekRange);
+    if (!isWeekendRotated) continue;
+
+    const satCell = ws.getCell(row.rowNumber, layout.dayCols[5]!);
+    const sunCell = ws.getCell(row.rowNumber, layout.dayCols[6]!);
+    const satVal = satCell.value;
+    const sunVal = sunCell.value;
+    const satFill = satCell.fill ? (JSON.parse(JSON.stringify(satCell.fill)) as ExcelJS.Fill) : null;
+    const sunFill = sunCell.fill ? (JSON.parse(JSON.stringify(sunCell.fill)) as ExcelJS.Fill) : null;
+
+    satCell.value = sunVal;
+    sunCell.value = satVal;
+
+    const applyRotatedFill = (cell: ExcelJS.Cell, originalSourceFill: ExcelJS.Fill | null) => {
+      const text = extractCellText(cell);
+      if (isDefaultWeeklyOffCell(text)) {
+        setCellFill(cell, {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: WORK_SCHEDULE_COLORS.NT.argb },
+        });
+      } else {
+        setCellFill(
+          cell,
+          originalSourceFill ?? {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: WORK_SCHEDULE_COLORS.WORK.argb },
+          },
+        );
+      }
+    };
+
+    applyRotatedFill(satCell, sunFill);
+    applyRotatedFill(sunCell, satFill);
+  }
+
+  // Normalize default NT cell fills to standard mint green (#A8DFBA) so both even and odd weeks match reference sheet
+  for (const row of parsedTemplate.rows) {
+    const { shifts: effectiveShifts } = getEffectiveBaseShiftsForWeek(row, weekRange);
+    for (let dayIdx = 0; dayIdx < effectiveShifts.length; dayIdx += 1) {
+      const cell = ws.getCell(row.rowNumber, layout.dayCols[dayIdx]!);
+      if (isDefaultWeeklyOffCell(extractCellText(cell))) {
+        setCellFill(cell, {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: WORK_SCHEDULE_COLORS.NT.argb },
+        });
+      }
+    }
+  }
+
   // Apply APPROVED leave overrides while keeping font/border/alignment/width intact
   const { overridesByRowDay, totalsByRow, weeklySwapsByRowDay } = buildLeaveOverridesMap(
     parsedTemplate,
@@ -840,9 +962,16 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
     const cell = ws.getCell(rowNum, layout.dayCols[dayIdx]!);
     const sourceCell = ws.getCell(rowNum, layout.dayCols[replacement.sourceDayIdx]!);
     cell.value = replacement.shift.value;
-    cell.fill = sourceCell.fill
-      ? (JSON.parse(JSON.stringify(sourceCell.fill)) as ExcelJS.Fill)
-      : { type: 'pattern', pattern: 'none' };
+    setCellFill(
+      cell,
+      sourceCell.fill
+        ? (sourceCell.fill as ExcelJS.Fill)
+        : {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: WORK_SCHEDULE_COLORS.WORK.argb },
+          },
+    );
   }
 
   for (const [key, summary] of overridesByRowDay) {
@@ -854,11 +983,17 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
     cell.value = summary.symbol;
 
     const isWeeklyOnly = summary.leaves.every((l) => l.leaveType === 'WEEKLY');
-    cell.fill = {
+    const isCompensatoryOnly = summary.leaves.every((l) => l.leaveType === 'COMPENSATORY');
+    const fillArgb = isWeeklyOnly
+      ? WORK_SCHEDULE_COLORS.NT.argb
+      : isCompensatoryOnly
+        ? WORK_SCHEDULE_COLORS.NB.argb
+        : WORK_SCHEDULE_COLORS.NP.argb;
+    setCellFill(cell, {
       type: 'pattern',
       pattern: 'solid',
-      fgColor: { argb: isWeeklyOnly ? 'FF92D050' : 'FFFFF2CC' },
-    };
+      fgColor: { argb: fillArgb },
+    });
   }
 
   // Append overtime hours (+Xh) to cells with overtime records on that date

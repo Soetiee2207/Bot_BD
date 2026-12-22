@@ -40,6 +40,7 @@ export interface WorkScheduleDayCell {
   effectiveValue: string;
   isOverridden: boolean;
   isWeeklySwapped?: boolean;
+  isWeekendRotated?: boolean;
   swappedBgColor?: string | null;
   overtimeHours?: number;
   overtimeEntries?: Array<{

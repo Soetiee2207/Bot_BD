@@ -23,6 +23,9 @@ export interface OvertimeRecordItem {
   decidedByName?: string | null;
   decidedAt: string | null;
   rejectionReason: string | null;
+  exportedAt?: string | null;
+  exportedBy?: string | null;
+  exportedByName?: string | null;
   recordedByEmployeeId?: string | null;
   source: 'ZALO' | 'ADMIN';
   createdAt: string;
@@ -45,6 +48,7 @@ export interface OvertimeListParams {
   search?: string;
   from?: string;
   to?: string;
+  exportStatus?: 'all' | 'unexported' | 'exported';
   sortBy?: OvertimeSortBy;
   sortDir?: OvertimeSortDir;
   page?: number;

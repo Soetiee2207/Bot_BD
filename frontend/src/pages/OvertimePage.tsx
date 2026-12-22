@@ -5,6 +5,7 @@ import {
   ArrowUpDown,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -30,6 +31,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -183,6 +190,7 @@ export function OvertimePage() {
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [exportStatusFilter, setExportStatusFilter] = useState<'all' | 'unexported' | 'exported'>('all');
   const [teamFilter, setTeamFilter] = useState('all');
   const [positionFilter, setPositionFilter] = useState('all');
   const [employeeFilter, setEmployeeFilter] = useState('all');
@@ -195,6 +203,7 @@ export function OvertimePage() {
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [resettingExportId, setResettingExportId] = useState<string | null>(null);
   const loadSeqRef = useRef(0);
 
   // Selection & approval state
@@ -319,6 +328,9 @@ export function OvertimePage() {
       if (sourceFilter !== 'all') params.source = sourceFilter;
       if (fromDate) params.from = fromDate;
       if (toDate) params.to = toDate;
+      if (activeTab === 'processed' && exportStatusFilter !== 'all') {
+        params.exportStatus = exportStatusFilter;
+      }
 
       const otRes = await overtimeService.list(params);
       if (seq !== loadSeqRef.current) return;
@@ -358,6 +370,7 @@ export function OvertimePage() {
     sourceFilter,
     fromDate,
     toDate,
+    exportStatusFilter,
   ]);
 
   useEffect(() => {
@@ -366,6 +379,7 @@ export function OvertimePage() {
 
   const hasActiveFilters =
     (activeTab === 'processed' && processedStatusFilter !== 'APPROVED') ||
+    (activeTab === 'processed' && exportStatusFilter !== 'all') ||
     searchInput.trim() !== '' ||
     teamFilter !== 'all' ||
     positionFilter !== 'all' ||
@@ -376,6 +390,7 @@ export function OvertimePage() {
 
   const handleClearFilters = () => {
     setProcessedStatusFilter('APPROVED');
+    setExportStatusFilter('all');
     setSearchInput('');
     setDebouncedSearch('');
     setTeamFilter('all');
@@ -654,14 +669,14 @@ export function OvertimePage() {
     }
   };
 
-  const handleExportExcel = async () => {
+  const handleExportExcel = async (onlyUnexported: boolean) => {
     if (fromDate && toDate && fromDate > toDate) {
       toast.error('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
       return;
     }
     setExporting(true);
     try {
-      await overtimeService.downloadExcel({
+      const { exportedCount } = await overtimeService.downloadExcel({
         search: debouncedSearch || undefined,
         teamName: teamFilter !== 'all' ? teamFilter : undefined,
         position: positionFilter !== 'all' ? positionFilter : undefined,
@@ -669,12 +684,31 @@ export function OvertimePage() {
         source: sourceFilter !== 'all' ? sourceFilter : undefined,
         from: fromDate || undefined,
         to: toDate || undefined,
+        onlyUnexported,
       });
-      toast.success('Đã xuất file Excel bảng tăng ca (các bản ghi đã duyệt).');
+      toast.success(
+        onlyUnexported
+          ? `Đã xuất ${exportedCount} lượt tăng ca mới và đánh dấu đã xuất.`
+          : `Đã xuất tất cả ${exportedCount} lượt tăng ca đã duyệt.`,
+      );
+      await loadData();
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleResetExportStatus = async (rec: OvertimeRecordItem) => {
+    setResettingExportId(rec.id);
+    try {
+      await overtimeService.resetExport([rec.id]);
+      toast.success('Đã đặt lại trạng thái "Chưa xuất" cho lượt tăng ca.');
+      await loadData();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setResettingExportId(null);
     }
   };
 
@@ -720,19 +754,45 @@ export function OvertimePage() {
             </div>
           )}
 
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void handleExportExcel()}
-            disabled={exporting || loading}
-          >
-            {exporting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Download className="h-3.5 w-3.5" />
-            )}
-            {exporting ? 'Đang xuất...' : 'Xuất Excel tăng ca'}
-          </Button>
+          <div className="inline-flex items-center">
+            <Button
+              variant="outline"
+              size="sm"
+              className="rounded-r-none border-r-0"
+              onClick={() => void handleExportExcel(true)}
+              disabled={exporting || loading}
+            >
+              {exporting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {exporting ? 'Đang xuất...' : 'Xuất đơn mới (chưa xuất)'}
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="rounded-l-none px-2"
+                  disabled={exporting || loading}
+                  aria-label="Tùy chọn xuất Excel tăng ca"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => void handleExportExcel(true)}>
+                  <Download className="h-4 w-4" />
+                  Xuất đơn mới (chưa xuất)
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void handleExportExcel(false)}>
+                  <Download className="h-4 w-4" />
+                  Xuất tất cả (kể cả đã xuất)
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
           <Button
             variant="outline"
             size="sm"
@@ -753,14 +813,14 @@ export function OvertimePage() {
 
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Card>
+        <Card className="border-t-4 border-t-pink-500 bg-gradient-to-br from-white to-pink-50/70">
           <CardContent className="p-4">
-            <div className="text-xs text-muted-foreground">Tổng số bản ghi</div>
-            <div className="mt-1 text-2xl font-semibold tracking-tight">{summary.totalRecords}</div>
+            <div className="text-xs font-medium text-muted-foreground">Tổng số bản ghi</div>
+            <div className="mt-1 text-2xl font-bold tracking-tight text-pink-700">{summary.totalRecords}</div>
           </CardContent>
         </Card>
         <Card
-          className="cursor-pointer transition-colors hover:border-amber-300"
+          className="cursor-pointer border-t-4 border-t-amber-500 bg-gradient-to-br from-white to-amber-50/70 transition-all hover:shadow-md hover:shadow-amber-200/50"
           onClick={() => handleTabChange('pending')}
           role="button"
           tabIndex={0}
@@ -769,24 +829,24 @@ export function OvertimePage() {
           }}
         >
           <CardContent className="p-4">
-            <div className="text-xs text-muted-foreground">Giờ chờ duyệt</div>
-            <div className="mt-1 text-2xl font-semibold tracking-tight text-amber-700">
+            <div className="text-xs font-medium text-muted-foreground">Giờ chờ duyệt</div>
+            <div className="mt-1 text-2xl font-bold tracking-tight text-amber-700">
               {summary.pendingHours}h
             </div>
           </CardContent>
         </Card>
-        <Card>
+        <Card className="border-t-4 border-t-emerald-500 bg-gradient-to-br from-white to-emerald-50/70">
           <CardContent className="p-4">
-            <div className="text-xs text-muted-foreground">Giờ đã duyệt</div>
-            <div className="mt-1 text-2xl font-semibold tracking-tight text-emerald-700">
+            <div className="text-xs font-medium text-muted-foreground">Giờ đã duyệt</div>
+            <div className="mt-1 text-2xl font-bold tracking-tight text-emerald-700">
               {summary.approvedHours}h
             </div>
           </CardContent>
         </Card>
-        <Card>
+        <Card className="border-t-4 border-t-fuchsia-500 bg-gradient-to-br from-white to-fuchsia-50/70">
           <CardContent className="p-4">
-            <div className="text-xs text-muted-foreground">Nhân sự tăng ca</div>
-            <div className="mt-1 text-2xl font-semibold tracking-tight">
+            <div className="text-xs font-medium text-muted-foreground">Nhân sự tăng ca</div>
+            <div className="mt-1 text-2xl font-bold tracking-tight text-fuchsia-700">
               {summary.employeeCount} người
             </div>
           </CardContent>
@@ -808,24 +868,43 @@ export function OvertimePage() {
           </div>
 
           {activeTab === 'processed' && (
-            <Select
-              value={processedStatusFilter}
-              onValueChange={(val: 'PROCESSED' | 'APPROVED' | 'REJECTED') => {
-                setProcessedStatusFilter(val);
-                setPage(1);
-              }}
-            >
-              <SelectTrigger className="w-44 bg-background" aria-label="Lọc trạng thái">
-                <SelectValue placeholder="Trạng thái" />
-              </SelectTrigger>
-              <SelectContent>
-                {OVERTIME_PROCESSED_STATUS_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <>
+              <Select
+                value={processedStatusFilter}
+                onValueChange={(val: 'PROCESSED' | 'APPROVED' | 'REJECTED') => {
+                  setProcessedStatusFilter(val);
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger className="w-44 bg-background" aria-label="Lọc trạng thái">
+                  <SelectValue placeholder="Trạng thái" />
+                </SelectTrigger>
+                <SelectContent>
+                  {OVERTIME_PROCESSED_STATUS_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select
+                value={exportStatusFilter}
+                onValueChange={(val: 'all' | 'unexported' | 'exported') => {
+                  setExportStatusFilter(val);
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger className="w-44 bg-background" aria-label="Lọc trạng thái xuất Excel">
+                  <SelectValue placeholder="Trạng thái xuất" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Tất cả trạng thái xuất</SelectItem>
+                  <SelectItem value="unexported">Chưa xuất Excel</SelectItem>
+                  <SelectItem value="exported">Đã xuất Excel</SelectItem>
+                </SelectContent>
+              </Select>
+            </>
           )}
 
           <Select
@@ -1118,7 +1197,43 @@ export function OvertimePage() {
                         {formatShortDateTimeVn(rec.createdAt)}
                       </TableCell>
                       <TableCell>
-                        <OvertimeStatusBadge status={rec.status} />
+                        <div className="flex flex-col items-start gap-1">
+                          <OvertimeStatusBadge status={rec.status} />
+                          {rec.status === 'APPROVED' && (
+                            rec.exportedAt ? (
+                              <div className="flex items-center gap-1">
+                                <Badge
+                                  variant="outline"
+                                  className="border-emerald-300 bg-emerald-50 px-1.5 py-0 text-[10px] font-medium text-emerald-700"
+                                  title={`Đã xuất lúc ${formatShortDateTimeVn(rec.exportedAt)}${rec.exportedByName ? ` bởi ${rec.exportedByName}` : ''}`}
+                                >
+                                  Đã xuất
+                                </Badge>
+                                <button
+                                  type="button"
+                                  disabled={resettingExportId === rec.id}
+                                  onClick={() => void handleResetExportStatus(rec)}
+                                  className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-pink-100 hover:text-pink-700 disabled:opacity-50"
+                                  title="Đặt lại chưa xuất"
+                                  aria-label={`Đặt lại chưa xuất cho bản ghi ${rec.id}`}
+                                >
+                                  {resettingExportId === rec.id ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <RotateCcw className="h-3 w-3" />
+                                  )}
+                                </button>
+                              </div>
+                            ) : (
+                              <Badge
+                                variant="outline"
+                                className="border-rose-300 bg-rose-50 px-1.5 py-0 text-[10px] font-medium text-rose-700"
+                              >
+                                Chưa xuất
+                              </Badge>
+                            )
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="inline-flex items-center gap-1">

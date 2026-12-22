@@ -124,7 +124,7 @@ export function MainLayout() {
             onOpenMobileSidebar={() => setMobileOpen(true)}
             driveFolderUrl={driveFolderUrl}
           />
-          <main className="flex-1 bg-muted/40 p-4 md:p-6">
+          <main className="flex-1 bg-gradient-to-br from-pink-50/90 via-rose-50/40 to-fuchsia-50/60 p-4 md:p-6">
             <div className="mx-auto max-w-7xl">
               <Outlet />
             </div>

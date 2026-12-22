@@ -18,6 +18,7 @@ export function registerLeaveRequestRoutes(app: FastifyInstance, container: AppC
     scope.put('/api/leave-requests/:id', controller.update);
     scope.delete('/api/leave-requests/:id', controller.remove);
     scope.post('/api/leave-requests/batch-approve', controller.batchApprove);
+    scope.post('/api/leave-requests/reset-export', controller.resetExport);
 
     // Support both POST and PATCH for approve/reject
     scope.post('/api/leave-requests/:id/approve', controller.approve);

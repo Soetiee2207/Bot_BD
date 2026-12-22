@@ -134,6 +134,28 @@ export interface TimesheetPeriodViewResponse {
 
 export class TimesheetService {
   private readonly pendingSyncs = new Set<Promise<void>>();
+  private readonly parsedTemplateCache = new Map<string, ParsedTimesheetTemplate>();
+  private readonly parsedScheduleCache = new Map<string, ParsedWorkScheduleTemplate>();
+
+  private getParsedTimesheetTemplate(tpl: TimesheetTemplate): ParsedTimesheetTemplate {
+    const key = `${tpl.id}:${tpl.updatedAt}`;
+    const cached = this.parsedTemplateCache.get(key);
+    if (cached) return cached;
+    const parsed = JSON.parse(tpl.parsedLayoutJson) as ParsedTimesheetTemplate;
+    if (this.parsedTemplateCache.size > 20) this.parsedTemplateCache.clear();
+    this.parsedTemplateCache.set(key, parsed);
+    return parsed;
+  }
+
+  private getParsedWorkScheduleTemplate(wsTpl: { id: string; updatedAt: string; parsedGridJson: string }): ParsedWorkScheduleTemplate {
+    const key = `${wsTpl.id}:${wsTpl.updatedAt}`;
+    const cached = this.parsedScheduleCache.get(key);
+    if (cached) return cached;
+    const parsed = JSON.parse(wsTpl.parsedGridJson) as ParsedWorkScheduleTemplate;
+    if (this.parsedScheduleCache.size > 20) this.parsedScheduleCache.clear();
+    this.parsedScheduleCache.set(key, parsed);
+    return parsed;
+  }
 
   constructor(
     private readonly db: Db,
@@ -276,7 +298,7 @@ export class TimesheetService {
     const wsTpl = this.workSchedules.findActiveTemplateByDepartment(department);
     if (!wsTpl) return { defaultWeeklyOffKeys, swappedWorkdayKeys };
 
-    const parsedWs = JSON.parse(wsTpl.parsedGridJson) as ParsedWorkScheduleTemplate;
+    const parsedWs = this.getParsedWorkScheduleTemplate(wsTpl);
     const weekKeys = listWeekKeysInRange(period.startDate, period.endDate);
 
     for (const wk of weekKeys) {
@@ -587,7 +609,6 @@ export class TimesheetService {
     month?: number;
     fillFutureWorkdays?: boolean;
   }): Promise<TimesheetPeriodViewResponse> {
-    await this.flushPendingSyncs();
     const period = this.resolvePeriod({
       periodKey: params.periodKey,
       year: params.year,
@@ -595,7 +616,7 @@ export class TimesheetService {
     });
     const today = todayIn(this.options.businessTimezone, this.clock.now());
     const tpl = this.timesheets.findActiveTemplateByDepartment(params.department);
-    const parsed = tpl ? (JSON.parse(tpl.parsedLayoutJson) as ParsedTimesheetTemplate) : null;
+    const parsed = tpl ? this.getParsedTimesheetTemplate(tpl) : null;
     const rows = this.computePeriodRows({
       department: tpl?.department ?? params.department,
       period,
@@ -623,7 +644,7 @@ export class TimesheetService {
   ): Promise<{ filePath: string; fileName: string; lastSyncedAt: string; buffer: Buffer }> {
     const period = this.resolvePeriod({ periodKey });
     const tpl = this.timesheets.findActiveTemplateByDepartment(department);
-    const parsed = tpl ? (JSON.parse(tpl.parsedLayoutJson) as ParsedTimesheetTemplate) : null;
+    const parsed = tpl ? this.getParsedTimesheetTemplate(tpl) : null;
     const templateFilePath = tpl ? this.resolveTemplateFilePath(tpl) : null;
     const effectiveDept = tpl?.department ?? department;
 

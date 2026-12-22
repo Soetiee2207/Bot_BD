@@ -5,7 +5,7 @@ import { formatApprovalDecisionMessage } from '../integrations/zalo/zalo.formatt
 import { assertDepartmentAccess, getDepartmentScope } from '../security/http-auth.js';
 import { AppError } from '../shared/errors.js';
 import { idParamSchema, parseOrThrow } from '../validators/common.js';
-import { leaveBatchApproveSchema } from '../validators/leave.validators.js';
+import { leaveBatchApproveSchema, leaveResetExportSchema } from '../validators/leave.validators.js';
 import { presentLeaveRequest, presentTransaction } from './presenters.js';
 
 const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -23,9 +23,16 @@ export class LeaveRequestController {
           : request.query;
 
     const { items, total, page, limit } = this.container.services.leaveRequests.list(rawQuery);
-    const data = items.map((r) =>
-      presentLeaveRequest(r, this.container.repositories.employees.findById(r.employeeId)),
+    const adminNamesById = new Map(
+      this.container.repositories.admins.list().map((a) => [a.id, a.fullName]),
     );
+    const empCache = new Map<string, Employee | null>();
+    const data = items.map((r) => {
+      if (!empCache.has(r.employeeId)) {
+        empCache.set(r.employeeId, this.container.repositories.employees.findById(r.employeeId));
+      }
+      return presentLeaveRequest(r, empCache.get(r.employeeId) ?? null, adminNamesById);
+    });
     return reply.code(200).send({
       data,
       meta: { total, page, limit },
@@ -40,14 +47,34 @@ export class LeaveRequestController {
     const file = await this.container.services.leaveRequests.exportApprovedExcel(request.query, {
       departmentScope: scope,
       adminNamesById,
+      actorId: request.actor?.adminId ?? null,
     });
 
     return reply
       .code(200)
       .header('Content-Type', XLSX_MIME_TYPE)
       .header('Content-Disposition', `attachment; filename="${file.fileName}"`)
+      .header('X-Exported-Count', String(file.rowCount))
+      .header('Access-Control-Expose-Headers', 'Content-Disposition, X-Exported-Count')
       .header('Content-Length', String(file.buffer.length))
       .send(file.buffer);
+  };
+
+  resetExport = async (request: FastifyRequest, reply: FastifyReply) => {
+    const { ids } = parseOrThrow(leaveResetExportSchema, request.body);
+    const uniqueIds = Array.from(new Set(ids));
+    for (const id of uniqueIds) {
+      const current = this.container.services.leaveRequests.getById(id);
+      const currentEmp = this.container.repositories.employees.findById(current.employeeId);
+      assertDepartmentAccess(request, currentEmp?.department);
+    }
+    const resetCount = this.container.services.leaveRequests.resetExportStatus(
+      uniqueIds,
+      request.actor!,
+    );
+    return reply.code(200).send({
+      data: { resetCount },
+    });
   };
 
   detail = async (request: FastifyRequest, reply: FastifyReply) => {

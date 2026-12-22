@@ -315,4 +315,164 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
     expect(ws.getCell(8, 1).value).toBe('TỔNG CỘNG');
     expect(ws.getCell(8, 10).value).toBe('1 ngày');
   });
+
+  it('tracks exported leave requests so subsequent exports include only newly approved records, supports reset-export, and resets on edit', async () => {
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
+      DATABASE_PATH: ':memory:',
+      ZALO_MODE: 'disabled',
+    });
+    const db = openDatabase(':memory:');
+    runMigrations(db);
+    dbClose = () => db.close();
+
+    const container = createContainer(db, config, fixedClock(DEFAULT_TEST_NOW));
+    const superAdmin = await container.services.auth.initializeAdmin({
+      username: 'hcns_admin',
+      password: 'StrongPassword123',
+      fullName: 'Trưởng phòng HCNS',
+    });
+    const superActor = {
+      actorType: 'ADMIN' as const,
+      adminId: superAdmin.id,
+      ipAddress: '127.0.0.1',
+    };
+
+    const emp = container.services.employees.create(
+      {
+        employeeCode: '2026',
+        fullName: 'Lưu Văn Công',
+        department: 'BD',
+        position: 'TP.Lái máy',
+        teamName: 'Tổ Máy',
+      },
+      superActor,
+    );
+    container.services.balances.postManualTransaction(
+      emp.id,
+      2026,
+      { type: 'ADJUSTMENT', amountDays: 12, notes: 'Seed balance' },
+      superActor,
+    );
+
+    const server = await buildApp(container);
+    app = server;
+
+    const loginRes = await server.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'hcns_admin', password: 'StrongPassword123' },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    const sessionCookie = loginRes.cookies.find((c) => c.name === SESSION_COOKIE_NAME)!.value;
+    const csrfCookie = loginRes.cookies.find((c) => c.name === 'hrmb_csrf')!.value;
+    const cookies = { [SESSION_COOKIE_NAME]: sessionCookie, hrmb_csrf: csrfCookie };
+
+    // 1. Approve request on 25/12
+    const r25 = container.services.leaveRequests.create(
+      {
+        employeeCode: '2026',
+        leaveType: 'ANNUAL',
+        session: 'FULL_DAY',
+        startDate: '2026-12-25',
+        reason: 'Nghỉ ngày 25/12',
+        source: 'ADMIN',
+      },
+      superActor,
+    );
+    container.services.approvals.approve(r25.request.id, superActor);
+
+    // Export onlyUnexported=true -> contains 25/12 only and marks exported_at
+    const exp1 = await server.inject({
+      method: 'GET',
+      url: '/api/leave-requests/export?onlyUnexported=true',
+      cookies,
+    });
+    expect(exp1.statusCode).toBe(200);
+    expect(exp1.headers['x-exported-count']).toBe('1');
+    const wb1 = new ExcelJS.Workbook();
+    await wb1.xlsx.load(exp1.rawPayload as unknown as ExcelJS.Buffer);
+    const ws1 = wb1.worksheets[0]!;
+    expect(ws1.getCell(6, 7).value).toBe('25/12/2026');
+    expect(ws1.getCell(7, 1).value).toBe('TỔNG CỘNG');
+    expect(container.services.leaveRequests.getById(r25.request.id).exportedAt).toBeTruthy();
+
+    // 2. Approve another request on 22/12
+    const r22 = container.services.leaveRequests.create(
+      {
+        employeeCode: '2026',
+        leaveType: 'ANNUAL',
+        session: 'FULL_DAY',
+        startDate: '2026-12-22',
+        reason: 'Nghỉ ngày 22/12',
+        source: 'ADMIN',
+      },
+      superActor,
+    );
+    container.services.approvals.approve(r22.request.id, superActor);
+
+    // Export onlyUnexported=true -> MUST contain ONLY 22/12 (no duplicate 25/12!)
+    const exp2 = await server.inject({
+      method: 'GET',
+      url: '/api/leave-requests/export?onlyUnexported=true',
+      cookies,
+    });
+    expect(exp2.statusCode).toBe(200);
+    expect(exp2.headers['x-exported-count']).toBe('1');
+    const wb2 = new ExcelJS.Workbook();
+    await wb2.xlsx.load(exp2.rawPayload as unknown as ExcelJS.Buffer);
+    const ws2 = wb2.worksheets[0]!;
+    expect(ws2.getCell(6, 7).value).toBe('22/12/2026');
+    expect(ws2.getCell(7, 1).value).toBe('TỔNG CỘNG');
+
+    // 3. Export again with onlyUnexported=true -> HTTP 400 NO_UNEXPORTED_RECORDS
+    const expEmpty = await server.inject({
+      method: 'GET',
+      url: '/api/leave-requests/export?onlyUnexported=true',
+      cookies,
+    });
+    expect(expEmpty.statusCode).toBe(400);
+    expect(expEmpty.json().error.code).toBe('NO_UNEXPORTED_RECORDS');
+
+    // 4. Export all (onlyUnexported=false) -> returns both 22/12 and 25/12
+    const expAll = await server.inject({
+      method: 'GET',
+      url: '/api/leave-requests/export?onlyUnexported=false',
+      cookies,
+    });
+    expect(expAll.statusCode).toBe(200);
+    expect(expAll.headers['x-exported-count']).toBe('2');
+
+    // 5. Reset export status for 25/12 -> exportedAt becomes null, next unexported export includes 25/12
+    const resetRes = await server.inject({
+      method: 'POST',
+      url: '/api/leave-requests/reset-export',
+      cookies,
+      headers: { 'x-csrf-token': csrfCookie },
+      payload: { ids: [r25.request.id] },
+    });
+    expect(resetRes.statusCode).toBe(200);
+    expect(resetRes.json().data.resetCount).toBe(1);
+    expect(container.services.leaveRequests.getById(r25.request.id).exportedAt).toBeNull();
+
+    const expAfterReset = await server.inject({
+      method: 'GET',
+      url: '/api/leave-requests/export?onlyUnexported=true',
+      cookies,
+    });
+    expect(expAfterReset.statusCode).toBe(200);
+    expect(expAfterReset.headers['x-exported-count']).toBe('1');
+    const wbReset = new ExcelJS.Workbook();
+    await wbReset.xlsx.load(expAfterReset.rawPayload as unknown as ExcelJS.Buffer);
+    expect(wbReset.worksheets[0]!.getCell(6, 7).value).toBe('25/12/2026');
+
+    // 6. Editing an approved & exported leave request automatically resets exportedAt
+    container.services.leaveRequests.updateByAdmin(
+      r22.request.id,
+      { reason: 'Cập nhật lý do nghỉ 22/12' },
+      superActor,
+    );
+    expect(container.services.leaveRequests.getById(r22.request.id).exportedAt).toBeNull();
+  });
 });

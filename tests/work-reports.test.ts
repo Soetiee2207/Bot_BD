@@ -1368,7 +1368,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
             employeeCode: 'NV mới',
             position: 'Lái máy',
             defaultNote: '',
-            defaultShifts: ['G4.5', 'G4.5', 'G4.5', 'G4.5', 'G4.5', 'NT', 'G3'].map((value) => ({
+            defaultShifts: ['G4.5', 'G4.5', 'G4.5', 'G4.5', 'G4.5', 'G3', 'NT'].map((value) => ({
               value, bgColor: null, textColor: null, bold: false,
             })),
           },
@@ -1379,7 +1379,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
             employeeCode: '2010',
             position: 'Phun tưới, BVTV',
             defaultNote: '',
-            defaultShifts: ['G4.5', 'G4.5', 'G4.5', 'G4.5', 'G4.5', 'NT', 'G3'].map((value) => ({
+            defaultShifts: ['G4.5', 'G4.5', 'G4.5', 'G4.5', 'G4.5', 'G3', 'NT'].map((value) => ({
               value, bgColor: null, textColor: null, bold: false,
             })),
           },
@@ -1390,7 +1390,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
             employeeCode: '2012',
             position: 'Phun tưới, BVTV',
             defaultNote: '',
-            defaultShifts: ['G4.5', 'G4.5', 'G4.5', 'G4.5', 'G4.5', 'NT', 'G3'].map((value) => ({
+            defaultShifts: ['G4.5', 'G4.5', 'G4.5', 'G4.5', 'G4.5', 'G3', 'NT'].map((value) => ({
               value, bgColor: null, textColor: null, bold: false,
             })),
           },
@@ -1401,7 +1401,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
             employeeCode: '2013',
             position: 'Phun tưới, BVTV',
             defaultNote: '',
-            defaultShifts: ['G5-9', 'G5-9', 'G5-9', 'G5-9', 'G5-9', 'G3', 'NT'].map((value) => ({
+            defaultShifts: ['G5-9', 'G5-9', 'G5-9', 'G5-9', 'G5-9', 'NT', 'G3'].map((value) => ({
               value, bgColor: null, textColor: null, bold: false,
             })),
           },

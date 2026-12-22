@@ -86,7 +86,11 @@ export function presentEmployee(
   };
 }
 
-export function presentLeaveRequest(r: LeaveRequest, employee?: Employee | null) {
+export function presentLeaveRequest(
+  r: LeaveRequest,
+  employee?: Employee | null,
+  adminNamesById?: Map<string, string>,
+) {
   return {
     id: r.id,
     employeeId: r.employeeId,
@@ -129,6 +133,9 @@ export function presentLeaveRequest(r: LeaveRequest, employee?: Employee | null)
     decidedBy: r.decidedBy,
     decidedAt: r.decidedAt,
     rejectionReason: r.rejectionReason,
+    exportedAt: r.exportedAt ?? null,
+    exportedBy: r.exportedBy ?? null,
+    exportedByName: r.exportedBy ? (adminNamesById?.get(r.exportedBy) ?? null) : null,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   };

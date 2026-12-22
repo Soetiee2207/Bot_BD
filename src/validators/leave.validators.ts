@@ -70,6 +70,15 @@ export const leaveBatchApproveSchema = z.object({
     .max(100, 'Chỉ có thể duyệt tối đa 100 đơn mỗi lần.'),
 });
 
+export const leaveResetExportSchema = z.object({
+  ids: z
+    .array(z.string().trim().min(1, 'ID đơn nghỉ không hợp lệ.'))
+    .min(1, 'Vui lòng chọn ít nhất một đơn nghỉ.')
+    .max(200, 'Chỉ có thể đặt lại tối đa 200 đơn mỗi lần.'),
+});
+
+export const leaveExportStatusSchema = z.enum(['all', 'unexported', 'exported']);
+
 export const leaveListQuerySchema = paginationSchema.extend({
   status: leaveStatusSchema.optional(),
   leaveType: leaveTypeSchema.optional(),
@@ -78,6 +87,7 @@ export const leaveListQuerySchema = paginationSchema.extend({
   position: z.string().trim().max(150).optional(),
   from: isoDateSchema.optional(),
   to: isoDateSchema.optional(),
+  exportStatus: leaveExportStatusSchema.optional(),
 });
 
 export const leaveExportQuerySchema = z.object({
@@ -87,4 +97,6 @@ export const leaveExportQuerySchema = z.object({
   position: z.string().trim().max(150).optional(),
   from: isoDateSchema.optional(),
   to: isoDateSchema.optional(),
+  onlyUnexported: z.enum(['true', 'false']).optional(),
+  markExported: z.enum(['true', 'false']).optional(),
 });

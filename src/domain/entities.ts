@@ -84,6 +84,8 @@ export interface LeaveRequest {
   decidedBy: string | null;
   decidedAt: string | null;
   rejectionReason: string | null;
+  exportedAt?: string | null;
+  exportedBy?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -242,6 +244,8 @@ export interface OvertimeRecord {
   sourceMessageId: string | null;
   zaloGroupId: string | null;
   zaloBotId: string | null;
+  exportedAt?: string | null;
+  exportedBy?: string | null;
   createdAt: string;
 }
 

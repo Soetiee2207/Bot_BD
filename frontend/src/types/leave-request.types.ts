@@ -41,6 +41,9 @@ export interface LeaveRequest {
   decidedBy: string | null;
   decidedAt: string | null;
   rejectionReason: string | null;
+  exportedAt?: string | null;
+  exportedBy?: string | null;
+  exportedByName?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -57,6 +60,7 @@ export interface LeaveRequestListParams {
   position?: string;
   from?: string;
   to?: string;
+  exportStatus?: 'all' | 'unexported' | 'exported';
   page?: number;
   limit?: number;
 }

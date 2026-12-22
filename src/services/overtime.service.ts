@@ -60,6 +60,7 @@ const overtimeBatchCreateSchema = z.object({
 
 const overtimeStatusFilterSchema = z.enum(['PENDING', 'APPROVED', 'REJECTED', 'PROCESSED']);
 const overtimeSourceSchema = z.enum(['ZALO', 'ADMIN']);
+const overtimeExportStatusSchema = z.enum(['all', 'unexported', 'exported']);
 const overtimeSortBySchema = z.enum(['workDate', 'hours', 'createdAt', 'employeeName']);
 const overtimeSortDirSchema = z.enum(['asc', 'desc']);
 
@@ -72,6 +73,7 @@ const overtimeListQuerySchema = paginationSchema.extend({
   search: z.string().trim().max(200).optional(),
   from: isoDateSchema.optional(),
   to: isoDateSchema.optional(),
+  exportStatus: overtimeExportStatusSchema.optional(),
   sortBy: overtimeSortBySchema.optional(),
   sortDir: overtimeSortDirSchema.optional(),
 });
@@ -84,6 +86,15 @@ const overtimeExportQuerySchema = z.object({
   search: z.string().trim().max(200).optional(),
   from: isoDateSchema.optional(),
   to: isoDateSchema.optional(),
+  onlyUnexported: z.enum(['true', 'false']).optional(),
+  markExported: z.enum(['true', 'false']).optional(),
+});
+
+const overtimeResetExportSchema = z.object({
+  ids: z
+    .array(z.string().trim().min(1, 'ID bản ghi tăng ca không hợp lệ.').max(64))
+    .min(1, 'Vui lòng chọn ít nhất một bản ghi tăng ca.')
+    .max(200, 'Chỉ có thể đặt lại tối đa 200 bản ghi mỗi lần.'),
 });
 
 const overtimeRejectSchema = z.object({
@@ -198,6 +209,7 @@ export class OvertimeService {
       search: q.search?.trim() || undefined,
       from: q.from,
       to: q.to,
+      exportStatus: q.exportStatus,
     };
 
     const { items, total } = this.overtimeRepo.listRecords({
@@ -229,12 +241,16 @@ export class OvertimeService {
     options?: {
       departmentScope?: string | null;
       businessTimezone?: string;
+      actorId?: string | null;
     },
   ): Promise<{ buffer: Buffer; fileName: string; rowCount: number }> {
     const q = parseOrThrow(overtimeExportQuerySchema, rawQuery ?? {});
     if (q.from && q.to && q.from > q.to) {
       throw new ValidationError('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
     }
+
+    const onlyUnexported = q.onlyUnexported === 'true';
+    const shouldMarkExported = q.markExported !== 'false';
 
     const department = options?.departmentScope?.trim() || undefined;
     const { items } = this.overtimeRepo.listRecords({
@@ -247,9 +263,18 @@ export class OvertimeService {
       search: q.search?.trim() || undefined,
       from: q.from,
       to: q.to,
+      exportStatus: onlyUnexported ? 'unexported' : 'all',
       limit: 5000,
       offset: 0,
     });
+
+    if (onlyUnexported && items.length === 0) {
+      throw new ValidationError(
+        'Không có dữ liệu đã duyệt nào chưa xuất Excel trong bộ lọc hiện tại.',
+        undefined,
+        'NO_UNEXPORTED_RECORDS',
+      );
+    }
 
     const empCache = new Map<string, Employee | null>();
     const enriched = items
@@ -294,6 +319,18 @@ export class OvertimeService {
       })),
     });
 
+    if (shouldMarkExported && enriched.length > 0) {
+      const idsToMark = enriched
+        .filter(({ rec }) => !rec.exportedAt)
+        .map(({ rec }) => rec.id);
+      if (idsToMark.length > 0) {
+        const nowIso = this.clock.now().toISOString();
+        inImmediateTransaction(this.db, () => {
+          this.overtimeRepo.markExported(idsToMark, nowIso, options?.actorId ?? null);
+        });
+      }
+    }
+
     const rangePart =
       q.from && q.to
         ? `${q.from}_den_${q.to}`
@@ -305,6 +342,37 @@ export class OvertimeService {
     const fileName = `Bang_Tang_Ca_BD_${rangePart}.xlsx`;
 
     return { buffer, fileName, rowCount: enriched.length };
+  }
+
+  resetExportStatus(rawInput: unknown, ctx: ActorContext, options?: { departmentScope?: string | null }): number {
+    const { ids } = parseOrThrow(overtimeResetExportSchema, rawInput);
+    const uniqueIds = Array.from(new Set(ids));
+    const scope = options?.departmentScope?.trim() || null;
+
+    return inImmediateTransaction(this.db, () => {
+      if (scope) {
+        for (const id of uniqueIds) {
+          const rec = this.overtimeRepo.findById(id);
+          if (!rec) {
+            throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
+          }
+          const emp = this.employees.findById(rec.employeeId);
+          if (!sameDepartment(emp?.department, scope)) {
+            throw new ForbiddenError('Bạn không có quyền thao tác bản ghi thuộc phòng ban khác.');
+          }
+        }
+      }
+      const resetCount = this.overtimeRepo.resetExported(uniqueIds);
+      if (resetCount > 0) {
+        this.audit.record(
+          ctx,
+          AUDIT_ACTIONS.OVERTIME_EXPORT_RESET,
+          { type: 'overtime_record', id: uniqueIds.length === 1 ? uniqueIds[0]! : 'batch' },
+          { ids: uniqueIds, resetCount },
+        );
+      }
+      return resetCount;
+    });
   }
 
   recordBatch(
@@ -797,6 +865,7 @@ export class OvertimeService {
         endTime: nextEndTime,
         hours: nextHours,
         workDescription: nextDesc,
+        resetExport: isApproved,
       });
 
       if (isApproved && Math.abs(deltaHours) >= 0.001) {

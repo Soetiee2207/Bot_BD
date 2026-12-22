@@ -25,6 +25,8 @@ interface OvertimeRow {
   source_message_id: string | null;
   zalo_group_id: string | null;
   zalo_bot_id: string | null;
+  exported_at: string | null;
+  exported_by: string | null;
   created_at: string;
 }
 
@@ -46,6 +48,7 @@ export interface OvertimeRecordFilter {
   search?: string;
   from?: string;
   to?: string;
+  exportStatus?: 'all' | 'unexported' | 'exported';
   sortBy?: OvertimeSortBy;
   sortDir?: OvertimeSortDir;
   limit: number;
@@ -102,6 +105,11 @@ function buildWhereClause(
   if (filter.to) {
     where.push('o.work_date <= @to');
     params.to = filter.to;
+  }
+  if (filter.exportStatus === 'unexported') {
+    where.push('o.exported_at IS NULL');
+  } else if (filter.exportStatus === 'exported') {
+    where.push('o.exported_at IS NOT NULL');
   }
 
   return {
@@ -173,6 +181,8 @@ function mapOvertime(r: OvertimeRow): OvertimeRecord {
     sourceMessageId: r.source_message_id,
     zaloGroupId: r.zalo_group_id ?? null,
     zaloBotId: r.zalo_bot_id ?? null,
+    exportedAt: r.exported_at ?? null,
+    exportedBy: r.exported_by ?? null,
     createdAt: r.created_at,
   };
 }
@@ -245,6 +255,7 @@ export class OvertimeRepository {
     endTime: string | null;
     hours: number;
     workDescription: string;
+    resetExport?: boolean;
   }): void {
     this.db
       .prepare(
@@ -253,10 +264,41 @@ export class OvertimeRepository {
              start_time = @startTime,
              end_time = @endTime,
              hours = @hours,
-             work_description = @workDescription
+             work_description = @workDescription,
+             exported_at = CASE WHEN @resetExport = 1 THEN NULL ELSE exported_at END,
+             exported_by = CASE WHEN @resetExport = 1 THEN NULL ELSE exported_by END
          WHERE id = @id AND is_deleted = 0`,
       )
-      .run(params);
+      .run({
+        ...params,
+        resetExport: params.resetExport ? 1 : 0,
+      });
+  }
+
+  markExported(ids: string[], exportedAt: string, exportedBy: string | null): number {
+    if (ids.length === 0) return 0;
+    const placeholders = ids.map(() => '?').join(', ');
+    const res = this.db
+      .prepare(
+        `UPDATE overtime_records
+         SET exported_at = ?, exported_by = ?
+         WHERE id IN (${placeholders}) AND status = 'APPROVED' AND is_deleted = 0`,
+      )
+      .run(exportedAt, exportedBy, ...ids);
+    return res.changes;
+  }
+
+  resetExported(ids: string[]): number {
+    if (ids.length === 0) return 0;
+    const placeholders = ids.map(() => '?').join(', ');
+    const res = this.db
+      .prepare(
+        `UPDATE overtime_records
+         SET exported_at = NULL, exported_by = NULL
+         WHERE id IN (${placeholders}) AND is_deleted = 0`,
+      )
+      .run(...ids);
+    return res.changes;
   }
 
   transitionStatus(params: {

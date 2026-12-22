@@ -291,6 +291,7 @@ export class LeaveRequestService {
       position: q.position || undefined,
       from: q.from,
       to: q.to,
+      exportStatus: q.exportStatus,
       limit: q.limit,
       offset: (q.page - 1) * q.limit,
     });
@@ -302,12 +303,16 @@ export class LeaveRequestService {
     options?: {
       departmentScope?: string | null;
       adminNamesById?: Map<string, string>;
+      actorId?: string | null;
     },
   ): Promise<{ buffer: Buffer; fileName: string; rowCount: number }> {
     const q = parseOrThrow(leaveExportQuerySchema, rawQuery ?? {});
     if (q.from && q.to && q.from > q.to) {
       throw new ValidationError('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
     }
+
+    const onlyUnexported = q.onlyUnexported === 'true';
+    const shouldMarkExported = q.markExported !== 'false';
 
     const effectiveDepartment = options?.departmentScope?.trim() || q.department || undefined;
     const { items } = this.requests.list({
@@ -318,9 +323,18 @@ export class LeaveRequestService {
       position: q.position || undefined,
       from: q.from,
       to: q.to,
+      exportStatus: onlyUnexported ? 'unexported' : 'all',
       limit: 5000,
       offset: 0,
     });
+
+    if (onlyUnexported && items.length === 0) {
+      throw new ValidationError(
+        'Không có dữ liệu đã duyệt nào chưa xuất Excel trong bộ lọc hiện tại.',
+        undefined,
+        'NO_UNEXPORTED_RECORDS',
+      );
+    }
 
     const empCache = new Map<string, Employee | null>();
     const resolveEmp = (employeeId: string): Employee | null => {
@@ -385,6 +399,18 @@ export class LeaveRequestService {
       })),
     });
 
+    if (shouldMarkExported && enriched.length > 0) {
+      const idsToMark = enriched
+        .filter(({ req }) => !req.exportedAt)
+        .map(({ req }) => req.id);
+      if (idsToMark.length > 0) {
+        const nowIso = this.clock.now().toISOString();
+        inImmediateTransaction(this.db, () => {
+          this.requests.markExported(idsToMark, nowIso, options?.actorId ?? null);
+        });
+      }
+    }
+
     const rangePart =
       q.from && q.to
         ? `${q.from}_den_${q.to}`
@@ -399,6 +425,23 @@ export class LeaveRequestService {
       fileName: `Don_Xin_Nghi_Da_Duyet_${rangePart}.xlsx`,
       rowCount: enriched.length,
     };
+  }
+
+  resetExportStatus(ids: string[], ctx: ActorContext): number {
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length === 0) return 0;
+    return inImmediateTransaction(this.db, () => {
+      const resetCount = this.requests.resetExported(uniqueIds);
+      if (resetCount > 0) {
+        this.audit.record(
+          ctx,
+          AUDIT_ACTIONS.LEAVE_REQUEST_EXPORT_RESET,
+          { type: 'leave_request', id: uniqueIds.length === 1 ? uniqueIds[0]! : 'batch' },
+          { ids: uniqueIds, resetCount },
+        );
+      }
+      return resetCount;
+    });
   }
 
   getWeeklyUsedUnits(employeeId: string, weekKey: string): number {
@@ -829,6 +872,7 @@ export class LeaveRequestService {
         compHours: nextCompHours,
         weekKey: nextWeekKey,
         reason: nextReason,
+        resetExport: current.status === 'APPROVED',
         updatedAt: now,
       });
 

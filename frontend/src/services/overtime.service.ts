@@ -105,6 +105,14 @@ export const overtimeService = {
     return res.data.data;
   },
 
+  async resetExport(ids: string[]): Promise<{ resetCount: number }> {
+    const res = await apiClient.post<{ data: { resetCount: number } }>(
+      '/overtime/reset-export',
+      { ids },
+    );
+    return res.data.data;
+  },
+
   async downloadExcel(params?: {
     employeeId?: string;
     teamName?: string;
@@ -113,9 +121,22 @@ export const overtimeService = {
     search?: string;
     from?: string;
     to?: string;
-  }): Promise<void> {
+    onlyUnexported?: boolean;
+    markExported?: boolean;
+  }): Promise<{ exportedCount: number }> {
+    const query: Record<string, string | undefined> = {
+      employeeId: params?.employeeId,
+      teamName: params?.teamName,
+      position: params?.position,
+      source: params?.source,
+      search: params?.search,
+      from: params?.from,
+      to: params?.to,
+      onlyUnexported: params?.onlyUnexported !== undefined ? String(params.onlyUnexported) : undefined,
+      markExported: params?.markExported !== undefined ? String(params.markExported) : undefined,
+    };
     const response = await apiClient.get<Blob>('/overtime/export', {
-      params,
+      params: query,
       responseType: 'blob',
     });
     const rangePart =
@@ -132,5 +153,8 @@ export const overtimeService = {
       fallbackName,
     );
     downloadBlob(response.data, fileName);
+    const countHeader = response.headers['x-exported-count'];
+    const exportedCount = countHeader ? Number(countHeader) : 0;
+    return { exportedCount: Number.isFinite(exportedCount) ? exportedCount : 0 };
   },
 };

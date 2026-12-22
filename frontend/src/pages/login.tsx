@@ -45,13 +45,18 @@ export function LoginPage() {
   const displayError = errorMessage || sessionError;
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-muted/40 px-4">
-      <Card className="w-full max-w-sm">
+    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-gradient-to-br from-pink-200 via-rose-100 to-fuchsia-200 px-4">
+      {/* Decorative blurred vibrant blobs */}
+      <div className="pointer-events-none absolute -left-20 -top-20 h-72 w-72 rounded-full bg-pink-400/40 blur-3xl" />
+      <div className="pointer-events-none absolute -bottom-24 -right-16 h-80 w-80 rounded-full bg-fuchsia-400/40 blur-3xl" />
+      <div className="pointer-events-none absolute right-1/4 top-1/4 h-52 w-52 rounded-full bg-rose-300/45 blur-3xl" />
+
+      <Card className="relative z-10 w-full max-w-sm rounded-2xl border-pink-200/90 bg-white/95 shadow-xl shadow-pink-300/50 backdrop-blur-sm">
         <CardHeader className="space-y-3 text-center">
-          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-md bg-primary text-primary-foreground">
-            <CalendarRange className="h-5 w-5" />
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-pink-500 via-rose-500 to-fuchsia-500 text-white shadow-lg shadow-pink-300/70">
+            <CalendarRange className="h-6 w-6" />
           </div>
-          <CardTitle className="text-lg font-semibold tracking-tight">
+          <CardTitle className="bg-gradient-to-r from-pink-600 via-rose-500 to-fuchsia-600 bg-clip-text text-xl font-bold tracking-tight text-transparent">
             Quản Lý Phòng Bảo Dưỡng
           </CardTitle>
         </CardHeader>

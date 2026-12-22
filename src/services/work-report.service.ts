@@ -176,6 +176,72 @@ export function inferTeamKeyFromText(rawTeamName: string | null | undefined): Wo
 
 export class WorkReportService {
   private readonly pendingSyncs = new Set<Promise<void>>();
+  private readonly layoutCache = new Map<
+    string,
+    Awaited<ReturnType<typeof extractDailyPlanLayout>>
+  >();
+  private readonly pendingReportSyncTimers = new Map<string, NodeJS.Timeout>();
+  private readonly pendingPlanSyncTimers = new Map<string, NodeJS.Timeout>();
+
+  private async getCachedDailyPlanLayout(
+    tplPath: string | null,
+    allEmployees: Employee[],
+  ): Promise<Awaited<ReturnType<typeof extractDailyPlanLayout>>> {
+    let statKey = 'none';
+    if (tplPath) {
+      try {
+        const st = fs.statSync(tplPath);
+        statKey = `${tplPath}|${st.mtimeMs}|${st.size}`;
+      } catch {
+        statKey = `${tplPath}|missing`;
+      }
+    }
+    let maxEmpUpdated = '';
+    for (const e of allEmployees) {
+      if (e.updatedAt > maxEmpUpdated) maxEmpUpdated = e.updatedAt;
+    }
+    const cacheKey = `${statKey}|${allEmployees.length}|${maxEmpUpdated}`;
+    const cached = this.layoutCache.get(cacheKey);
+    if (cached) return cached;
+    const layout = await extractDailyPlanLayout(tplPath, allEmployees);
+    if (this.layoutCache.size > 10) this.layoutCache.clear();
+    this.layoutCache.set(cacheKey, layout);
+    return layout;
+  }
+
+  private scheduleDailyReportExcelSync(reportDate: string): void {
+    const existing = this.pendingReportSyncTimers.get(reportDate);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      this.pendingReportSyncTimers.delete(reportDate);
+      const p = this.syncDailyReportExcel(reportDate)
+        .then(() => undefined)
+        .catch(() => undefined)
+        .finally(() => {
+          this.pendingSyncs.delete(p);
+        });
+      this.pendingSyncs.add(p);
+    }, 300);
+    timer.unref?.();
+    this.pendingReportSyncTimers.set(reportDate, timer);
+  }
+
+  private scheduleDailyPlanExcelSync(planDate: string): void {
+    const existing = this.pendingPlanSyncTimers.get(planDate);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      this.pendingPlanSyncTimers.delete(planDate);
+      const p = this.syncDailyPlanExcel(planDate)
+        .then(() => undefined)
+        .catch(() => undefined)
+        .finally(() => {
+          this.pendingSyncs.delete(p);
+        });
+      this.pendingSyncs.add(p);
+    }, 300);
+    timer.unref?.();
+    this.pendingPlanSyncTimers.set(planDate, timer);
+  }
 
   constructor(
     private readonly db: Db,
@@ -280,7 +346,7 @@ export class WorkReportService {
     const tplPath = this.resolveTemplateFilePath(activePlanTpl?.filePath);
     if (!tplPath) return new Map();
     const allEmps = employees ?? this.employees.search({ limit: 5000, offset: 0 }).items;
-    const layout = await extractDailyPlanLayout(tplPath, allEmps);
+    const layout = await this.getCachedDailyPlanLayout(tplPath, allEmps);
     return this.buildPlanTeamMapFromLayout(layout);
   }
 
@@ -1194,7 +1260,7 @@ export class WorkReportService {
 
     const allEmployees = this.employees.search({ limit: 5000, offset: 0 }).items;
     const activePlanTpl = this.repo.findActiveTemplate('DAILY_PLAN');
-    const planLayout = await extractDailyPlanLayout(
+    const planLayout = await this.getCachedDailyPlanLayout(
       this.resolveTemplateFilePath(activePlanTpl?.filePath),
       allEmployees,
     );
@@ -1280,7 +1346,7 @@ export class WorkReportService {
       return entry;
     });
 
-    await this.syncDailyReportExcel(input.reportDate);
+    this.scheduleDailyReportExcelSync(input.reportDate);
     return created;
   }
 
@@ -1313,7 +1379,7 @@ export class WorkReportService {
       return { updated: this.repo.findEntryById(id)!, reportDate: report.reportDate };
     });
 
-    await this.syncDailyReportExcel(reportDate);
+    this.scheduleDailyReportExcelSync(reportDate);
     return updated;
   }
 
@@ -1334,7 +1400,7 @@ export class WorkReportService {
       return report.reportDate;
     });
 
-    await this.syncDailyReportExcel(reportDate);
+    this.scheduleDailyReportExcelSync(reportDate);
   }
 
   async createPlanItem(rawInput: unknown, ctx: ActorContext): Promise<DailyWorkPlanItem> {
@@ -1374,7 +1440,7 @@ export class WorkReportService {
       return item;
     });
 
-    await this.syncDailyPlanExcel(input.planDate);
+    this.scheduleDailyPlanExcelSync(input.planDate);
     return created;
   }
 
@@ -1409,7 +1475,7 @@ export class WorkReportService {
       return this.repo.findPlanItemById(id)!;
     });
 
-    await this.syncDailyPlanExcel(updated.planDate);
+    this.scheduleDailyPlanExcelSync(updated.planDate);
     return updated;
   }
 
@@ -1429,7 +1495,7 @@ export class WorkReportService {
       return current.planDate;
     });
 
-    await this.syncDailyPlanExcel(planDate);
+    this.scheduleDailyPlanExcelSync(planDate);
   }
 
   async getDownloadFile(dateRaw: string, kind: WorkReportTemplateKind): Promise<{

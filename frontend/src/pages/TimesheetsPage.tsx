@@ -603,7 +603,7 @@ export function TimesheetsPage() {
       </div>
 
       {/* Main Grid */}
-      {loading && (
+      {loading && !data && (
         <div className="rounded-lg border bg-background p-4">
           <LoadingState rows={8} />
         </div>
@@ -619,8 +619,13 @@ export function TimesheetsPage() {
         </div>
       )}
 
-      {!loading && !errorMessage && data && (
-        <div className="overflow-hidden rounded-lg border bg-background shadow-sm">
+      {!errorMessage && data && (
+        <div
+          className={cn(
+            'overflow-hidden rounded-lg border bg-background shadow-sm transition-opacity duration-150',
+            loading && 'opacity-60 pointer-events-none'
+          )}
+        >
           <div className="overflow-x-auto">
             <table className="w-max min-w-full border-collapse text-[11px] text-slate-900">
               <thead>

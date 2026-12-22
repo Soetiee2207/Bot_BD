@@ -579,7 +579,7 @@ export function WorkReportsPage() {
 
         {/* TAB 1: DAILY WORK REPORT (Excel Spreadsheet View) */}
         <TabsContent value="report" className="space-y-4">
-          {loading ? (
+          {loading && !data ? (
             <LoadingState rows={6} />
           ) : errorMessage ? (
             <ErrorState
@@ -588,6 +588,7 @@ export function WorkReportsPage() {
               onRetry={() => void fetchData()}
             />
           ) : data ? (
+            <div className={loading ? 'opacity-65 transition-opacity duration-150' : 'transition-opacity duration-150'}>
             <DailyReportSpreadsheet
               data={data}
               onAddEntry={openCreateEntry}
@@ -618,12 +619,13 @@ export function WorkReportsPage() {
               }}
               onDeleteEntry={(id) => void handleDeleteEntry(id)}
             />
+            </div>
           ) : null}
         </TabsContent>
 
         {/* TAB 2: DAILY WORK PLAN (Tomorrow D+1 Excel Spreadsheet View) */}
         <TabsContent value="plan" className="space-y-4">
-          {loading ? (
+          {loading && !data ? (
             <LoadingState rows={6} />
           ) : errorMessage ? (
             <ErrorState
@@ -632,6 +634,7 @@ export function WorkReportsPage() {
               onRetry={() => void fetchData()}
             />
           ) : data ? (
+            <div className={loading ? 'opacity-65 transition-opacity duration-150' : 'transition-opacity duration-150'}>
             <DailyPlanSpreadsheet
               reportDate={data.date}
               planDate={data.nextDayPlan?.date ?? data.nextDate}
@@ -660,6 +663,7 @@ export function WorkReportsPage() {
               }}
               onDeletePlan={(id) => void handleDeletePlan(id)}
             />
+            </div>
           ) : null}
         </TabsContent>
 

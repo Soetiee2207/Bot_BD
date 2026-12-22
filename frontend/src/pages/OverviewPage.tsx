@@ -97,10 +97,38 @@ export function OverviewPage() {
   }, [loadOverview]);
 
   const stats = [
-    { label: 'Nhân sự đang làm việc', value: loading ? '—' : String(totalEmployees), icon: Users },
-    { label: 'Đơn chờ duyệt', value: loading ? '—' : String(pendingCount), icon: Clock },
-    { label: 'Nghỉ hôm nay', value: loading ? '—' : String(todayCount), icon: CalendarCheck },
-    { label: 'Đã duyệt tháng này', value: loading ? '—' : String(approvedMonthCount), icon: CheckCircle2 },
+    {
+      label: 'Nhân sự đang làm việc',
+      value: loading ? '—' : String(totalEmployees),
+      icon: Users,
+      cardClass: 'border-t-4 border-t-pink-500 bg-gradient-to-br from-white to-pink-50/70',
+      iconWrapClass: 'bg-pink-100 text-pink-600',
+      valueClass: 'text-pink-700',
+    },
+    {
+      label: 'Đơn chờ duyệt',
+      value: loading ? '—' : String(pendingCount),
+      icon: Clock,
+      cardClass: 'border-t-4 border-t-amber-500 bg-gradient-to-br from-white to-amber-50/70',
+      iconWrapClass: 'bg-amber-100 text-amber-600',
+      valueClass: 'text-amber-700',
+    },
+    {
+      label: 'Nghỉ hôm nay',
+      value: loading ? '—' : String(todayCount),
+      icon: CalendarCheck,
+      cardClass: 'border-t-4 border-t-fuchsia-500 bg-gradient-to-br from-white to-fuchsia-50/70',
+      iconWrapClass: 'bg-fuchsia-100 text-fuchsia-600',
+      valueClass: 'text-fuchsia-700',
+    },
+    {
+      label: 'Đã duyệt tháng này',
+      value: loading ? '—' : String(approvedMonthCount),
+      icon: CheckCircle2,
+      cardClass: 'border-t-4 border-t-emerald-500 bg-gradient-to-br from-white to-emerald-50/70',
+      iconWrapClass: 'bg-emerald-100 text-emerald-600',
+      valueClass: 'text-emerald-700',
+    },
   ];
 
   return (
@@ -146,15 +174,17 @@ export function OverviewPage() {
         {stats.map((stat) => {
           const Icon = stat.icon;
           return (
-            <Card key={stat.label}>
+            <Card key={stat.label} className={stat.cardClass}>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                 <CardTitle className="text-xs font-medium text-muted-foreground">
                   {stat.label}
                 </CardTitle>
-                <Icon className="h-4 w-4 text-muted-foreground" />
+                <div className={`flex h-8 w-8 items-center justify-center rounded-xl ${stat.iconWrapClass}`}>
+                  <Icon className="h-4 w-4" />
+                </div>
               </CardHeader>
               <CardContent>
-                <div className="text-2xl font-semibold tracking-tight">{stat.value}</div>
+                <div className={`text-2xl font-bold tracking-tight ${stat.valueClass}`}>{stat.value}</div>
               </CardContent>
             </Card>
           );

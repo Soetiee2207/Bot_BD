@@ -24,6 +24,7 @@ import { MIGRATION_021_SQL } from './021_overtime_time_range.js';
 import { MIGRATION_022_SQL } from './022_overtime_approval.js';
 import { MIGRATION_023_SQL } from './023_work_report_deadline_settings.js';
 import { MIGRATION_024_SQL } from './024_drop_comp_hour_deduct_unique_index.js';
+import { MIGRATION_025_SQL } from './025_export_tracking.js';
 
 export interface Migration {
   version: number;
@@ -58,6 +59,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 22, name: 'overtime_approval', sql: MIGRATION_022_SQL },
   { version: 23, name: 'work_report_deadline_settings', sql: MIGRATION_023_SQL },
   { version: 24, name: 'drop_comp_hour_deduct_unique_index', sql: MIGRATION_024_SQL },
+  { version: 25, name: 'export_tracking', sql: MIGRATION_025_SQL },
 ];
 
 export interface MigrationResult {

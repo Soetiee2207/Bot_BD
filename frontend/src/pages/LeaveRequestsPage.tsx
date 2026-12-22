@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -15,6 +16,12 @@ import {
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -75,6 +82,7 @@ export function LeaveRequestsPage() {
   const [page, setPage] = useState(1);
 
   const [processedStatusFilter, setProcessedStatusFilter] = useState<LeaveStatus>('APPROVED');
+  const [exportStatusFilter, setExportStatusFilter] = useState<'all' | 'unexported' | 'exported'>('all');
   const [typeFilter, setTypeFilter] = useState<LeaveType | 'all'>('all');
   const [departmentFilter, setDepartmentFilter] = useState<string>('all');
   const [positionFilter, setPositionFilter] = useState<string>('all');
@@ -86,6 +94,7 @@ export function LeaveRequestsPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchApproving, setBatchApproving] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [resettingExportId, setResettingExportId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -147,6 +156,9 @@ export function LeaveRequestsPage() {
       if (employeeFilter !== 'all') params.employeeId = employeeFilter;
       if (fromDate) params.from = fromDate;
       if (toDate) params.to = toDate;
+      if (activeTab === 'approved' && exportStatusFilter !== 'all') {
+        params.exportStatus = exportStatusFilter;
+      }
 
       const res = await leaveRequestService.list(params);
       if (seq !== fetchSeqRef.current) return;
@@ -193,6 +205,7 @@ export function LeaveRequestsPage() {
     employeeFilter,
     fromDate,
     toDate,
+    exportStatusFilter,
   ]);
 
   useEffect(() => {
@@ -201,6 +214,7 @@ export function LeaveRequestsPage() {
 
   const hasActiveFilters =
     (activeTab === 'approved' && processedStatusFilter !== 'APPROVED') ||
+    (activeTab === 'approved' && exportStatusFilter !== 'all') ||
     typeFilter !== 'all' ||
     departmentFilter !== 'all' ||
     positionFilter !== 'all' ||
@@ -210,6 +224,7 @@ export function LeaveRequestsPage() {
 
   const handleClearFilters = () => {
     setProcessedStatusFilter('APPROVED');
+    setExportStatusFilter('all');
     setTypeFilter('all');
     setDepartmentFilter('all');
     setPositionFilter('all');
@@ -297,7 +312,7 @@ export function LeaveRequestsPage() {
     }
   };
 
-  const handleExportApprovedExcel = async () => {
+  const handleExportApprovedExcel = async (onlyUnexported: boolean) => {
     if (exporting) return;
     if (fromDate && toDate && fromDate > toDate) {
       toast.error('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
@@ -305,19 +320,38 @@ export function LeaveRequestsPage() {
     }
     setExporting(true);
     try {
-      await leaveRequestService.downloadApprovedExcel({
+      const { exportedCount } = await leaveRequestService.downloadApprovedExcel({
         leaveType: typeFilter !== 'all' ? typeFilter : undefined,
         department: isSuperAdmin && departmentFilter !== 'all' ? departmentFilter : undefined,
         position: positionFilter !== 'all' ? positionFilter : undefined,
         employeeId: employeeFilter !== 'all' ? employeeFilter : undefined,
         from: fromDate || undefined,
         to: toDate || undefined,
+        onlyUnexported,
       });
-      toast.success('Đã xuất file Excel đơn xin nghỉ đã duyệt.');
+      toast.success(
+        onlyUnexported
+          ? `Đã xuất ${exportedCount} đơn mới và đánh dấu đã xuất.`
+          : `Đã xuất tất cả ${exportedCount} đơn xin nghỉ đã duyệt.`,
+      );
+      await fetchRequests();
     } catch (error) {
       toast.error(normalizeApiError(error).message);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleResetExportStatus = async (req: LeaveRequest) => {
+    setResettingExportId(req.id);
+    try {
+      await leaveRequestService.resetExport([req.id]);
+      toast.success('Đã đặt lại trạng thái "Chưa xuất" cho đơn nghỉ.');
+      await fetchRequests();
+    } catch (error) {
+      toast.error(normalizeApiError(error).message);
+    } finally {
+      setResettingExportId(null);
     }
   };
 
@@ -367,19 +401,45 @@ export function LeaveRequestsPage() {
             </div>
           )}
           {activeTab === 'approved' && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={exporting || loading}
-              onClick={() => void handleExportApprovedExcel()}
-            >
-              {exporting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Download className="h-4 w-4" />
-              )}
-              {exporting ? 'Đang xuất...' : 'Xuất Excel đã duyệt'}
-            </Button>
+            <div className="inline-flex items-center">
+              <Button
+                variant="outline"
+                size="sm"
+                className="rounded-r-none border-r-0"
+                disabled={exporting || loading}
+                onClick={() => void handleExportApprovedExcel(true)}
+              >
+                {exporting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                {exporting ? 'Đang xuất...' : 'Xuất đơn mới (chưa xuất)'}
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="rounded-l-none px-2"
+                    disabled={exporting || loading}
+                    aria-label="Tùy chọn xuất Excel"
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => void handleExportApprovedExcel(true)}>
+                    <Download className="h-4 w-4" />
+                    Xuất đơn mới (chưa xuất)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void handleExportApprovedExcel(false)}>
+                    <Download className="h-4 w-4" />
+                    Xuất tất cả (kể cả đã xuất)
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           )}
           <Button size="sm" onClick={handleOpenCreate}>
             <Plus className="h-4 w-4" />
@@ -391,24 +451,43 @@ export function LeaveRequestsPage() {
       {/* Filters Bar */}
       <div className="flex flex-wrap items-center gap-2">
         {activeTab === 'approved' && (
-          <Select
-            value={processedStatusFilter}
-            onValueChange={(val: LeaveStatus) => {
-              setProcessedStatusFilter(val);
-              setPage(1);
-            }}
-          >
-            <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo trạng thái">
-              <SelectValue placeholder="Trạng thái" />
-            </SelectTrigger>
-            <SelectContent>
-              {PROCESSED_STATUS_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <>
+            <Select
+              value={processedStatusFilter}
+              onValueChange={(val: LeaveStatus) => {
+                setProcessedStatusFilter(val);
+                setPage(1);
+              }}
+            >
+              <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo trạng thái">
+                <SelectValue placeholder="Trạng thái" />
+              </SelectTrigger>
+              <SelectContent>
+                {PROCESSED_STATUS_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select
+              value={exportStatusFilter}
+              onValueChange={(val: 'all' | 'unexported' | 'exported') => {
+                setExportStatusFilter(val);
+                setPage(1);
+              }}
+            >
+              <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo trạng thái xuất Excel">
+                <SelectValue placeholder="Trạng thái xuất" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Tất cả trạng thái xuất</SelectItem>
+                <SelectItem value="unexported">Chưa xuất Excel</SelectItem>
+                <SelectItem value="exported">Đã xuất Excel</SelectItem>
+              </SelectContent>
+            </Select>
+          </>
         )}
 
         <Select
@@ -646,7 +725,43 @@ export function LeaveRequestsPage() {
                       {formatShortDateTime(req.createdAt)}
                     </TableCell>
                     <TableCell>
-                      <LeaveRequestStatusBadge status={req.status} />
+                      <div className="flex flex-col items-start gap-1">
+                        <LeaveRequestStatusBadge status={req.status} />
+                        {req.status === 'APPROVED' && (
+                          req.exportedAt ? (
+                            <div className="flex items-center gap-1">
+                              <Badge
+                                variant="outline"
+                                className="border-emerald-300 bg-emerald-50 px-1.5 py-0 text-[10px] font-medium text-emerald-700"
+                                title={`Đã xuất lúc ${formatShortDateTime(req.exportedAt)}${req.exportedByName ? ` bởi ${req.exportedByName}` : ''}`}
+                              >
+                                Đã xuất
+                              </Badge>
+                              <button
+                                type="button"
+                                disabled={resettingExportId === req.id}
+                                onClick={() => void handleResetExportStatus(req)}
+                                className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-pink-100 hover:text-pink-700 disabled:opacity-50"
+                                title="Đặt lại chưa xuất"
+                                aria-label={`Đặt lại chưa xuất cho đơn ${req.id}`}
+                              >
+                                {resettingExportId === req.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <RotateCcw className="h-3 w-3" />
+                                )}
+                              </button>
+                            </div>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className="border-rose-300 bg-rose-50 px-1.5 py-0 text-[10px] font-medium text-rose-700"
+                            >
+                              Chưa xuất
+                            </Badge>
+                          )
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="inline-flex items-center gap-1">

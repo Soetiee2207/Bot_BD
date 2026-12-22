@@ -35,6 +35,9 @@ function presentOvertimeItem(
     decidedByName: item.decidedBy ? (adminNamesById?.get(item.decidedBy) ?? null) : null,
     decidedAt: item.decidedAt,
     rejectionReason: item.rejectionReason,
+    exportedAt: item.exportedAt ?? null,
+    exportedBy: item.exportedBy ?? null,
+    exportedByName: item.exportedBy ? (adminNamesById?.get(item.exportedBy) ?? null) : null,
     recordedByEmployeeId: item.recordedByEmployeeId,
     source: item.source,
     createdAt: item.createdAt,
@@ -214,14 +217,29 @@ export class OvertimeController {
     const file = await this.container.services.overtime.exportExcel(request.query, {
       departmentScope: scope,
       businessTimezone: this.container.config.businessTimezone,
+      actorId: request.actor?.adminId ?? null,
     });
 
     return reply
       .code(200)
       .header('Content-Type', XLSX_MIME_TYPE)
       .header('Content-Disposition', `attachment; filename="${file.fileName}"`)
+      .header('X-Exported-Count', String(file.rowCount))
+      .header('Access-Control-Expose-Headers', 'Content-Disposition, X-Exported-Count')
       .header('Content-Length', String(file.buffer.length))
       .send(file.buffer);
+  };
+
+  resetExport = async (request: FastifyRequest, reply: FastifyReply) => {
+    const scope = getDepartmentScope(request);
+    const resetCount = this.container.services.overtime.resetExportStatus(
+      request.body,
+      request.actor!,
+      { departmentScope: scope },
+    );
+    return reply.code(200).send({
+      data: { resetCount },
+    });
   };
 
   private async notifyZaloOvertimeDecisionIfApplicable(

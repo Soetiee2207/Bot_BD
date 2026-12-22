@@ -180,4 +180,124 @@ describe('Overtime Excel Export (buildOvertimeExcelBuffer & GET /api/overtime/ex
     expect(ws.getCell(7, 2).value).toBe('Nguyễn Văn Tùng');
     expect(ws.getCell(8, 7).value).toEqual({ formula: 'SUM(G6:G7)', result: 6 });
   });
+
+  it('tracks exported overtime records, prevents duplicates on subsequent exports, and supports reset-export & edit auto-reset', async () => {
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
+      DATABASE_PATH: ':memory:',
+      ZALO_MODE: 'disabled',
+    });
+    const db = openDatabase(':memory:');
+    runMigrations(db);
+    dbClose = () => db.close();
+
+    const container = createContainer(db, config, fixedClock(DEFAULT_TEST_NOW));
+    const admin = await container.services.auth.initializeAdmin({
+      username: 'admin',
+      password: 'StrongPassword123',
+      fullName: 'Admin BD',
+    });
+    const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
+
+    container.services.employees.create(
+      {
+        employeeCode: '2026',
+        fullName: 'Lưu Văn Công',
+        department: 'BD',
+        position: 'TP.Lái máy',
+        teamName: 'Tổ Máy',
+      },
+      adminActor,
+    );
+
+    const server = await buildApp(container);
+    app = server;
+    const loginRes = await server.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'admin', password: 'StrongPassword123' },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    const sessionCookie = loginRes.cookies.find((c) => c.name === SESSION_COOKIE_NAME)!.value;
+    const csrfCookie = loginRes.cookies.find((c) => c.name === 'hrmb_csrf')!.value;
+    const cookies = { [SESSION_COOKIE_NAME]: sessionCookie, hrmb_csrf: csrfCookie };
+
+    // Record 1: 25/12
+    const ot1 = container.services.overtime.recordBatch(
+      {
+        employeeCodes: ['2026'],
+        workDate: '2026-12-25',
+        startTime: '17:00',
+        endTime: '20:00',
+        workDescription: 'Tăng ca 25/12',
+        source: 'ADMIN',
+      },
+      adminActor,
+    ).succeeded[0]!.record;
+
+    const exp1 = await server.inject({
+      method: 'GET',
+      url: '/api/overtime/export?onlyUnexported=true',
+      cookies,
+    });
+    expect(exp1.statusCode).toBe(200);
+    expect(exp1.headers['x-exported-count']).toBe('1');
+    expect(container.services.overtime.getById(ot1.id).exportedAt).toBeTruthy();
+
+    // Record 2: 22/12
+    const ot2 = container.services.overtime.recordBatch(
+      {
+        employeeCodes: ['2026'],
+        workDate: '2026-12-22',
+        startTime: '17:00',
+        endTime: '19:00',
+        workDescription: 'Tăng ca 22/12',
+        source: 'ADMIN',
+      },
+      adminActor,
+    ).succeeded[0]!.record;
+
+    // Next unexported export MUST only contain 22/12
+    const exp2 = await server.inject({
+      method: 'GET',
+      url: '/api/overtime/export?onlyUnexported=true',
+      cookies,
+    });
+    expect(exp2.statusCode).toBe(200);
+    expect(exp2.headers['x-exported-count']).toBe('1');
+    const wb2 = new ExcelJS.Workbook();
+    await wb2.xlsx.load(exp2.rawPayload as unknown as ExcelJS.Buffer);
+    expect(wb2.worksheets[0]!.getCell(6, 5).value).toBe('22/12/2026');
+    expect(wb2.worksheets[0]!.getCell(7, 1).value).toBe('TỔNG CỘNG');
+
+    // No unexported left -> 400 NO_UNEXPORTED_RECORDS
+    const expEmpty = await server.inject({
+      method: 'GET',
+      url: '/api/overtime/export?onlyUnexported=true',
+      cookies,
+    });
+    expect(expEmpty.statusCode).toBe(400);
+    expect(expEmpty.json().error.code).toBe('NO_UNEXPORTED_RECORDS');
+
+    // Reset export for ot1 -> exported again
+    const resetRes = await server.inject({
+      method: 'POST',
+      url: '/api/overtime/reset-export',
+      cookies,
+      headers: { 'x-csrf-token': csrfCookie },
+      payload: { ids: [ot1.id] },
+    });
+    expect(resetRes.statusCode).toBe(200);
+    expect(resetRes.json().data.resetCount).toBe(1);
+    expect(container.services.overtime.getById(ot1.id).exportedAt).toBeNull();
+
+    // Editing approved overtime ot2 resets exportedAt
+    container.services.overtime.updateRecord(
+      ot2.id,
+      { workDescription: 'Tăng ca 22/12 (cập nhật)' },
+      adminActor,
+    );
+    expect(container.services.overtime.getById(ot2.id).exportedAt).toBeNull();
+  });
 });
