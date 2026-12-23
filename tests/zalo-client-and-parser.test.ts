@@ -1334,4 +1334,159 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     );
     expect(emptyReason.kind).toBe('INVALID_SYNTAX');
   });
+
+  it('strips trailing punctuation from session tokens in huy and dc commands (e.g. "cả ngày.")', () => {
+    expect(
+      parseZaloLeaveCommand('huy Nguyễn Thị Thung xnp 29/12 cả ngày.', parserOpts),
+    ).toEqual({
+      kind: 'CANCEL',
+      command: 'huy',
+      employeeRef: 'Nguyễn Thị Thung',
+      leaveType: 'ANNUAL',
+      startDate: '2026-12-29',
+      endDate: '2026-12-29',
+      session: 'FULL_DAY',
+    });
+
+    expect(
+      parseZaloLeaveCommand('huy Nguyễn Thị Thung xnp 29/12 0,5 sáng!', parserOpts),
+    ).toMatchObject({
+      kind: 'CANCEL',
+      session: 'MORNING',
+    });
+
+    expect(
+      parseZaloLeaveCommand('dc Nguyễn Thị Thung xnp 29/12 cả ngày. - 30/12 0,5 chiều.', parserOpts),
+    ).toMatchObject({
+      kind: 'AMEND',
+      oldStartDate: '2026-12-29',
+      oldSession: 'FULL_DAY',
+      newStartDate: '2026-12-30',
+      newSession: 'AFTERNOON',
+    });
+  });
+
+  it('handles trailing punctuation, Unicode dashes/arrows, missing spaces, and colons across all commands', () => {
+    // 1. Mention with period + hd/intro/tracuu with trailing punctuation
+    expect(
+      parseZaloLeaveCommand('@Bot Nghỉ phép. hd?', { ...parserOpts, botNames: ['Bot Nghỉ phép'] }),
+    ).toEqual({ kind: 'HELP', command: 'hd' });
+    expect(parseZaloLeaveCommand('hd!', parserOpts)).toEqual({ kind: 'HELP', command: 'hd' });
+    expect(parseZaloLeaveCommand('intro.', parserOpts)).toEqual({ kind: 'INTRO', command: 'intro' });
+    expect(parseZaloLeaveCommand('tracuu Nguyễn Nhật Minh.', parserOpts)).toEqual({
+      kind: 'LOOKUP',
+      command: 'tracuu',
+      employeeRef: 'Nguyễn Nhật Minh',
+    });
+    expect(parseZaloLeaveCommand('tracuu: Nguyễn Nhật Minh?', parserOpts)).toEqual({
+      kind: 'LOOKUP',
+      command: 'tracuu',
+      employeeRef: 'Nguyễn Nhật Minh',
+    });
+
+    // 2. Comma/colon after employee name, en-dash in date range, no space after dot before Lý do, missing space in 0,5sáng / 1/2 chiều
+    expect(
+      parseZaloLeaveCommand('xnp Nguyễn Thị Thung, 29/12–30/12 0,5sáng.Lý do – bận việc nhà.', parserOpts),
+    ).toEqual({
+      kind: 'PARSED',
+      command: 'xnp',
+      leaveType: 'ANNUAL',
+      employeeRef: 'Nguyễn Thị Thung',
+      startDate: '2026-12-29',
+      endDate: '2026-12-30',
+      session: 'MORNING',
+      reason: 'bận việc nhà.',
+    });
+    expect(
+      parseZaloLeaveCommand('xnol Nguyễn Thị Thung: (29/12) 1/2 chiều;Lý do: việc riêng', parserOpts),
+    ).toMatchObject({
+      kind: 'PARSED',
+      employeeRef: 'Nguyễn Thị Thung',
+      startDate: '2026-12-29',
+      session: 'AFTERNOON',
+      reason: 'việc riêng',
+    });
+
+    // 3. huy with comma after name, colon after type, trailing reason, exclamation mark
+    expect(
+      parseZaloLeaveCommand('huy Nguyễn Thị Thung, xnp: 29/12 cả ngày Lý do: đổi lịch', parserOpts),
+    ).toEqual({
+      kind: 'CANCEL',
+      command: 'huy',
+      employeeRef: 'Nguyễn Thị Thung',
+      leaveType: 'ANNUAL',
+      startDate: '2026-12-29',
+      endDate: '2026-12-29',
+      session: 'FULL_DAY',
+    });
+    expect(
+      parseZaloLeaveCommand('huy Nguyễn Thị Thung xnp 29/12!', parserOpts),
+    ).toMatchObject({
+      kind: 'CANCEL',
+      employeeRef: 'Nguyễn Thị Thung',
+      startDate: '2026-12-29',
+      session: null,
+    });
+
+    // 4. dc with Unicode en-dash / arrow and colon after type
+    expect(
+      parseZaloLeaveCommand('dc Nguyễn Thị Thung, xnp: 29/12 0,5sáng → 30/12 1/2 chiều!', parserOpts),
+    ).toMatchObject({
+      kind: 'AMEND',
+      employeeRef: 'Nguyễn Thị Thung',
+      oldStartDate: '2026-12-29',
+      oldSession: 'MORNING',
+      newStartDate: '2026-12-30',
+      newSession: 'AFTERNOON',
+    });
+    expect(
+      parseZaloLeaveCommand('dc Nguyễn Thị Thung xnp 29/12 – 30/12', parserOpts),
+    ).toMatchObject({
+      kind: 'AMEND',
+      oldStartDate: '2026-12-29',
+      newStartDate: '2026-12-30',
+    });
+
+    // 5. xnb with comma right after hours, comma after session before note
+    expect(
+      parseZaloLeaveCommand('xnb Nguyễn Thị Lê 4h, 29/12 sáng, việc gia đình', parserOpts),
+    ).toMatchObject({
+      kind: 'COMP_LEAVE',
+      employeeRefs: ['Nguyễn Thị Lê'],
+      compHours: 4,
+      startDate: '2026-12-29',
+      session: 'MORNING',
+      reason: 'việc gia đình',
+    });
+
+    // 6. tc with colon after name, trailing exclamation on date, hyphen before work description
+    expect(
+      parseZaloLeaveCommand('tc Lưu Văn Công: 29/12! 17:00-20:00 - Sửa máy cắt', parserOpts),
+    ).toMatchObject({
+      kind: 'OVERTIME',
+      employeeRefs: ['Lưu Văn Công'],
+      workDate: '2026-12-29',
+      startTime: '17:00',
+      endTime: '20:00',
+      hours: 3,
+      workDescription: 'Sửa máy cắt',
+    });
+
+    // 7. baocaongay trailing period after percentage and exclamation in header
+    expect(
+      parseZaloLeaveCommand(
+        'baocaongay Tổ Lái Máy 2/12!\n- Cắt green 18 hố, 90%.\n- Cào mép bunker, 80.\n- Vệ sinh | 95%.',
+        parserOpts,
+      ),
+    ).toMatchObject({
+      kind: 'WORK_REPORT',
+      teamHint: 'Tổ Lái Máy',
+      reportDate: '2026-12-02',
+      doneItems: [
+        { content: 'Cắt green 18 hố', completionPct: '90%' },
+        { content: 'Cào mép bunker', completionPct: '80%' },
+        { content: 'Vệ sinh', completionPct: '95%' },
+      ],
+    });
+  });
 });

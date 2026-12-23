@@ -184,7 +184,7 @@ const GENERAL_TASK_PREFIX_RE = /^vi[ệe]c\s*chung\s*:\s*/i;
 const BY_PERSON_PREFIX_RE = /^theo\s*ng[ươu][ờo]i\s*:?\s*/i;
 
 function normalizeCompletionPct(raw: string | null): string | null {
-  const s = (raw ?? '').trim();
+  const s = (raw ?? '').trim().replace(/[.;!?]+$/, '').trim();
   if (!s) return null;
   if (/^\d+(?:[.,]\d+)?$/.test(s)) {
     return `${s.replace(',', '.')}%`;
@@ -223,7 +223,7 @@ function parseDoneWorkReportLine(
 
   // Standard syntax: "[Công việc], [bao nhiêu phần trăm]" (default 100% if omitted)
   if (!completionPct) {
-    const explicitPctComma = /^(.+?)\s*,\s*(\d{1,3}(?:[.,]\d+)?)\s*%\s*$/.exec(body);
+    const explicitPctComma = /^(.+?)\s*,\s*(\d{1,3}(?:[.,]\d+)?)\s*%[.;!?]*\s*$/.exec(body);
     if (explicitPctComma) {
       const left = explicitPctComma[1]!.trim();
       const numVal = Number(explicitPctComma[2]!.replace(',', '.'));
@@ -232,7 +232,7 @@ function parseDoneWorkReportLine(
         completionPct = normalizeCompletionPct(explicitPctComma[2]!);
       }
     } else {
-      const barePctComma = /^(.+?)\s*,\s*(\d{1,3}(?:[.,]\d+)?)\s*$/.exec(body);
+      const barePctComma = /^(.+?)\s*,\s*(\d{1,3}(?:[.,]\d+)?)[.;!?]*\s*$/.exec(body);
       if (barePctComma) {
         const left = barePctComma[1]!.trim();
         const numVal = Number(barePctComma[2]!.replace(',', '.'));
@@ -266,8 +266,8 @@ function extractHeaderTeamAndDate(
   parseSingleDate: WorkReportParserHelpers['parseSingleDate'],
 ): { teamHint: string | null; isoDate: string | null; invalidRaw?: string } {
   const headerRest = rawHeaderRest
-    .replace(/^\s*[:.]+\s*/, '')
-    .replace(/\s*[:.]+\s*$/, '')
+    .replace(/^\s*[:.,;!?]+\s*/, '')
+    .replace(/\s*[:.,;!?]+\s*$/, '')
     .trim();
   if (!headerRest) return { teamHint: null, isoDate: null };
 

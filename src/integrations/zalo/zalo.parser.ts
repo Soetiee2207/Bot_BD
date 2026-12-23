@@ -305,9 +305,9 @@ export function stripBotMentionPrefix(text: string, botNames: string[] = []): st
   for (let pass = 0; pass < 5 && current.startsWith('@'); pass++) {
     let matchedConfigured = false;
     for (const name of cleanNames) {
-      const re = new RegExp(`^@${escapeRegex(name)}(?=[\\s,:;]|$)`, 'i');
+      const re = new RegExp(`^@${escapeRegex(name)}(?=[\\s,.:;!?]|$)`, 'i');
       if (re.test(current)) {
-        current = current.replace(re, '').replace(/^[,:;]+\s*/, '').trim();
+        current = current.replace(re, '').replace(/^[,.:;!?]+\s*/, '').trim();
         matchedConfigured = true;
         break;
       }
@@ -323,6 +323,19 @@ export function stripBotMentionPrefix(text: string, botNames: string[] = []): st
   return current;
 }
 
+function cleanEmployeeRef(raw: string): string {
+  let s = raw
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/^[,.:;!?]+\s*/, '')
+    .replace(/\s*[,:;!?]+$/, '');
+  // Strip trailing sentence period only when not a single-letter initial (e.g. "C." or "A.")
+  if (/(?:^|\s)\p{L}{2,}\.$/u.test(s)) {
+    s = s.slice(0, -1).trim();
+  }
+  return s;
+}
+
 function normalizeDateSlashes(text: string): string {
   return text.replace(
     /(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*\/\s*(\d{4}|\d{2}))?/g,
@@ -331,7 +344,9 @@ function normalizeDateSlashes(text: string): string {
 }
 
 function parseSingleDate(raw: string, defaultYear: number): { iso: string; explicitYear: boolean } | null {
-  const s = normalizeDateSlashes(raw.trim()).replace(/[.,:;]+$/, '');
+  const s = normalizeDateSlashes(raw.trim())
+    .replace(/^[([{<]+/, '')
+    .replace(/[.,:;!?)\]}>]+$/, '');
   const dmyFull = /^(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})$/.exec(s);
   if (dmyFull) {
     const dd = dmyFull[1]!.padStart(2, '0');
@@ -356,7 +371,7 @@ function parseDateOrRange(
   raw: string,
   defaultYear: number,
 ): { startDate: string; endDate: string } | null {
-  const s = raw.trim();
+  const s = raw.trim().replace(/[–—]/g, '-');
   if (s.includes('-')) {
     const parts = s.split('-').map((p) => p.trim());
     if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
@@ -386,38 +401,42 @@ function parseDateOrRange(
 }
 
 function parseSessionToken(raw: string): LeaveSession | null {
-  const normalized = raw.trim().toLowerCase().replace(/\s+/g, ' ');
-  if (/^(?:0[.,]5\s+)?(?:sáng|sang)$/.test(normalized)) return 'MORNING';
-  if (/^(?:0[.,]5\s+)?(?:chiều|chieu)$/.test(normalized)) return 'AFTERNOON';
+  const normalized = raw
+    .trim()
+    .replace(/^[\s.,:;!?()[\]]+|[\s.,:;!?()[\]]+$/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  if (/^(?:(?:0[.,]5|1\/2)\s*)?(?:sáng|sang)$/.test(normalized)) return 'MORNING';
+  if (/^(?:(?:0[.,]5|1\/2)\s*)?(?:chiều|chieu)$/.test(normalized)) return 'AFTERNOON';
   if (/^(?:cả\s*ngày|ca\s*ngay|1\s*ngày|1\s*ngay)$/.test(normalized)) return 'FULL_DAY';
   return null;
 }
 
-const REASON_SECTION_RE = /(?:^|\s)l[ýyíi]\s*do(?:\s*[:\-,;.]+\s*|\s+)([\s\S]*)$/i;
+const REASON_SECTION_RE = /(?:^|[\s.,:;!?])l[ýyíi]\s*do(?:\s*[:\-,;.–—]+\s*|\s+)([\s\S]*)$/i;
 
 const LEAVE_TYPE_ALIAS_MATCHERS: ReadonlyArray<{ type: LeaveType; pattern: RegExp }> = [
-  { type: 'WEEKLY', pattern: /^(\/?x?nt|ngh[ỉi]\s*tu[ầa]n|nghi\s*tuan)(?=\s|$)/i },
+  { type: 'WEEKLY', pattern: /^(\/?x?nt|ngh[ỉi]\s*tu[ầa]n|nghi\s*tuan)(?=[\s,:;.]|$)/i },
   {
     type: 'ANNUAL',
-    pattern: /^(\/?x?np|ngh[ỉi]\s*ph[eé]p(?:\s*n[ăa]m)?|nghi\s*phep(?:\s*nam)?)(?=\s|$)/i,
+    pattern: /^(\/?x?np|ngh[ỉi]\s*ph[eé]p(?:\s*n[ăa]m)?|nghi\s*phep(?:\s*nam)?)(?=[\s,:;.]|$)/i,
   },
   {
     type: 'UNPAID',
-    pattern: /^(\/?xnol|\/?ol|ngh[ỉi]\s*kh[ôo]ng\s*l[ươu][ơo]ng|nghi\s*khong\s*luong)(?=\s|$)/i,
+    pattern: /^(\/?xnol|\/?ol|ngh[ỉi]\s*kh[ôo]ng\s*l[ươu][ơo]ng|nghi\s*khong\s*luong)(?=[\s,:;.]|$)/i,
   },
-  { type: 'HOLIDAY_COMP', pattern: /^(\/?(?:xn|x)?bl|ngh[ỉi]\s*b[ùu]\s*l[ễe]|nghi\s*bu\s*le)(?=\s|$)/i },
-  { type: 'WEEKLY_COMP', pattern: /^(\/?(?:xn|x)?bt|b[ùu]\s*tu[ầa]n|bu\s*tuan)(?=\s|$)/i },
-  { type: 'COMPENSATORY', pattern: /^(\/?x?nb|ngh[ỉi]\s*b[ùu]|nghi\s*bu)(?=\s|$)/i },
+  { type: 'HOLIDAY_COMP', pattern: /^(\/?(?:xn|x)?bl|ngh[ỉi]\s*b[ùu]\s*l[ễe]|nghi\s*bu\s*le)(?=[\s,:;.]|$)/i },
+  { type: 'WEEKLY_COMP', pattern: /^(\/?(?:xn|x)?bt|b[ùu]\s*tu[ầa]n|bu\s*tuan)(?=[\s,:;.]|$)/i },
+  { type: 'COMPENSATORY', pattern: /^(\/?x?nb|ngh[ỉi]\s*b[ùu]|nghi\s*bu)(?=[\s,:;.]|$)/i },
   {
     type: 'INSURANCE',
-    pattern: /^(\/?(?:xn|x)?bh|ngh[ỉi]\s*b[ảa]o\s*hi[ểe]m|nghi\s*bao\s*hiem)(?=\s|$)/i,
+    pattern: /^(\/?(?:xn|x)?bh|ngh[ỉi]\s*b[ảa]o\s*hi[ểe]m|nghi\s*bao\s*hiem)(?=[\s,:;.]|$)/i,
   },
   {
     type: 'MATERNITY',
-    pattern: /^(\/?(?:xn|x)?ts|ngh[ỉi]\s*thai\s*s[ảa]n|nghi\s*thai\s*san)(?=\s|$)/i,
+    pattern: /^(\/?(?:xn|x)?ts|ngh[ỉi]\s*thai\s*s[ảa]n|nghi\s*thai\s*san)(?=[\s,:;.]|$)/i,
   },
-  { type: 'BUSINESS_TRIP', pattern: /^(\/?(?:xn|x)?ct|c[ôo]ng\s*t[áa]c|cong\s*tac)(?=\s|$)/i },
-  { type: 'HOLIDAY', pattern: /^(\/?(?:xn|x)?l|ngh[ỉi]\s*l[ễe]|nghi\s*le)(?=\s|$)/i },
+  { type: 'BUSINESS_TRIP', pattern: /^(\/?(?:xn|x)?ct|c[ôo]ng\s*t[áa]c|cong\s*tac)(?=[\s,:;.]|$)/i },
+  { type: 'HOLIDAY', pattern: /^(\/?(?:xn|x)?l|ngh[ỉi]\s*l[ễe]|nghi\s*le)(?=[\s,:;.]|$)/i },
 ];
 
 function extractLeaveTypePrefix(input: string): { leaveType: LeaveType; rest: string } | null {
@@ -427,7 +446,7 @@ function extractLeaveTypePrefix(input: string): { leaveType: LeaveType; rest: st
     if (match) {
       return {
         leaveType: matcher.type,
-        rest: trimmed.slice(match[0].length).trim(),
+        rest: trimmed.slice(match[0].length).replace(/^[\s,:;]+/, '').trim(),
       };
     }
   }
@@ -439,7 +458,7 @@ function parseDateAndOptionalSession(
   defaultYear: number,
 ): { startDate: string; endDate: string; session: LeaveSession } | { error: string } {
   const normalized = normalizeDateSlashes(rawSide.trim()).replace(
-    /(\d{1,2}\/\d{1,2}(?:\/(?:\d{4}|\d{2}))?)\s*-\s*(\d{1,2}\/\d{1,2}(?:\/(?:\d{4}|\d{2}))?)/,
+    /(\d{1,2}\/\d{1,2}(?:\/(?:\d{4}|\d{2}))?)\s*[-–—]\s*(\d{1,2}\/\d{1,2}(?:\/(?:\d{4}|\d{2}))?)/,
     '$1-$2',
   );
   const tokens = normalized.split(/\s+/).filter(Boolean);
@@ -465,13 +484,13 @@ const EXPLICIT_CODE_TOKEN_RE =
   /^(?:\d{2,10}|[A-Za-z]{1,6}\d+[A-Za-z0-9._-]*|[A-Za-z0-9]+_[A-Za-z0-9_]+)$/;
 
 const LEAVE_TYPE_ANCHOR_RE =
-  /(?:^|\s)(\/?(?:xnt|xnp|xnol|xnb|xnl|xnbl|xnbt|xnbh|xnts|xnct|xbl|xbt|xbh|xts|xct|xl|nt|np|ol|nb|bl|bt|bh|ts|ct)|ngh[ỉi]\s+(?:tu[ầa]n|ph[eé]p(?:\s+n[ăa]m)?|kh[ôo]ng\s+l[ươu][ơo]ng|b[ùu]\s+l[ễe]|b[ùu]|b[ảa]o\s+hi[ểe]m|thai\s+s[ảa]n|l[ễe])|nghi\s+(?:tuan|phep(?:\s+nam)?|khong\s+luong|bu\s+le|bu|bao\s+hiem|thai\s+san|le)|b[ùu]\s+tu[ầa]n|bu\s+tuan|c[ôo]ng\s+t[áa]c|cong\s+tac)(?=\s|$)/i;
+  /(?:^|[\s,:;])(\/?(?:xnt|xnp|xnol|xnb|xnl|xnbl|xnbt|xnbh|xnts|xnct|xbl|xbt|xbh|xts|xct|xl|nt|np|ol|nb|bl|bt|bh|ts|ct)|ngh[ỉi]\s+(?:tu[ầa]n|ph[eé]p(?:\s+n[ăa]m)?|kh[ôo]ng\s+l[ươu][ơo]ng|b[ùu]\s+l[ễe]|b[ùu]|b[ảa]o\s+hi[ểe]m|thai\s+s[ảa]n|l[ễe])|nghi\s+(?:tuan|phep(?:\s+nam)?|khong\s+luong|bu\s+le|bu|bao\s+hiem|thai\s+san|le)|b[ùu]\s+tu[ầa]n|bu\s+tuan|c[ôo]ng\s+t[áa]c|cong\s+tac)(?=[\s,:;.]|$)/i;
 
 function splitBeforeLeaveTypeAnchor(rest: string): { employeeRef: string; afterEmp: string } | null {
   const m = LEAVE_TYPE_ANCHOR_RE.exec(rest);
   if (!m) return null;
-  const anchorStart = m.index + (m[0].startsWith(' ') || m[0].startsWith('\t') ? 1 : 0);
-  const employeeRef = rest.slice(0, anchorStart).trim().replace(/\s+/g, ' ');
+  const anchorStart = m.index + (m[0].length - m[1]!.length);
+  const employeeRef = cleanEmployeeRef(rest.slice(0, anchorStart));
   const afterEmp = rest.slice(anchorStart).trim();
   return { employeeRef, afterEmp };
 }
@@ -525,12 +544,12 @@ function parseZaloAmendCommand(
   }
 
   let sides: string[];
-  if (datePart.includes('->')) {
-    sides = datePart.split('->');
-  } else if (/\s+-\s+|\s+-|-\s+/.test(datePart)) {
-    sides = datePart.split(/\s+-\s+|\s+-|-\s+/);
+  if (/->|→|⇒/.test(datePart)) {
+    sides = datePart.split(/\s*(?:->|→|⇒)\s*/);
+  } else if (/\s+[-–—]\s+|\s+[-–—]|[-–—]\s+/.test(datePart)) {
+    sides = datePart.split(/\s+[-–—]\s+|\s+[-–—]|[-–—]\s+/);
   } else {
-    sides = datePart.split('-');
+    sides = datePart.split(/[-–—]/);
   }
 
   if (sides.length !== 2 || !sides[0]?.trim() || !sides[1]?.trim()) {
@@ -632,7 +651,9 @@ function parseZaloCancelCommand(
     };
   }
 
-  const { leaveType, rest: datePart } = typeExtracted;
+  const { leaveType, rest: rawDatePart } = typeExtracted;
+  const reasonMatch = REASON_SECTION_RE.exec(rawDatePart);
+  const datePart = (reasonMatch ? rawDatePart.slice(0, reasonMatch.index) : rawDatePart).trim();
   if (!datePart) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -642,7 +663,7 @@ function parseZaloCancelCommand(
   }
 
   const normalized = normalizeDateSlashes(datePart).replace(
-    /(\d{1,2}\/\d{1,2}(?:\/(?:\d{4}|\d{2}))?)\s*-\s*(\d{1,2}\/\d{1,2}(?:\/(?:\d{4}|\d{2}))?)/,
+    /(\d{1,2}\/\d{1,2}(?:\/(?:\d{4}|\d{2}))?)\s*[-–—]\s*(\d{1,2}\/\d{1,2}(?:\/(?:\d{4}|\d{2}))?)/,
     '$1-$2',
   );
   const tokens = normalized.split(/\s+/).filter(Boolean);
@@ -688,7 +709,7 @@ function parseEmployeeRefList(rawRefs: string): string[] | { error: string } {
   }
   const chunks = trimmed
     .split(/[,;]+/)
-    .map((s) => s.trim().replace(/\s+/g, ' '))
+    .map((s) => cleanEmployeeRef(s))
     .filter(Boolean);
   if (chunks.length === 0) {
     return { error: 'Thiếu họ và tên nhân viên.' };
@@ -751,9 +772,9 @@ function parseZaloOvertimeCommand(
     };
   }
 
-  // Locate first date token (D/M, DD/MM, or DD/MM/YYYY, tolerant of accidental spaces around '/')
+  // Locate first date token (D/M, DD/MM, or DD/MM/YYYY, tolerant of accidental spaces around '/' and trailing punctuation)
   const dateMatch =
-    /(?:^|\s)(\d{1,2}\s*\/\s*\d{1,2}(?:\s*\/\s*(?:\d{4}|\d{2}))?)[.,:;]?(?=\s|$)/.exec(rest);
+    /(?:^|\s)(\d{1,2}\s*\/\s*\d{1,2}(?:\s*\/\s*(?:\d{4}|\d{2}))?)[.,:;!?()[\]]*(?=\s|$)/.exec(rest);
   if (!dateMatch) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -795,7 +816,10 @@ function parseZaloOvertimeCommand(
     };
   }
 
-  const workDescription = parsedRange.rest.trim().replace(/\s+/g, ' ');
+  const workDescription = parsedRange.rest
+    .replace(/^[-–—:;,.\s]+/, '')
+    .trim()
+    .replace(/\s+/g, ' ');
   if (!workDescription) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -825,7 +849,9 @@ function splitLeadingSessionAndNote(raw: string): {
   const whole = parseSessionToken(trimmed);
   if (whole) return { session: whole, note: '' };
   const leading =
-    /^((?:0[.,]5\s+)?(?:sáng|sang|chiều|chieu)|cả\s*ngày|ca\s*ngay)\s+([\s\S]+)$/i.exec(trimmed);
+    /^((?:(?:0[.,]5|1\/2)\s*)?(?:sáng|sang|chiều|chieu)|cả\s*ngày|ca\s*ngay|1\s*ngày|1\s*ngay)[\s.,:;!?]+([\s\S]+)$/i.exec(
+      trimmed,
+    );
   if (leading) {
     return { session: parseSessionToken(leading[1]!), note: leading[2]!.trim() };
   }
@@ -849,7 +875,7 @@ function parseZaloCompLeaveCommand(
   const explicitReason = reasonMatch ? reasonMatch[1]!.trim() : '';
 
   const dateRe =
-    /(?:^|[\s,;+])(\d{1,2}\s*\/\s*\d{1,2}(?:\s*\/\s*(?:\d{4}|\d{2}))?)(?=[.,:;]?(?:[\s,;+]|$))/g;
+    /(?:^|[\s,;+(])(\d{1,2}\s*\/\s*\d{1,2}(?:\s*\/\s*(?:\d{4}|\d{2}))?)(?=[.,:;!?)\]]*(?:[\s,;+]|$))/g;
   const dateMatches: Array<{ rawDate: string; startIdx: number; endIdx: number }> = [];
   let dm: RegExpExecArray | null;
   while ((dm = dateRe.exec(beforeReason)) !== null) {
@@ -870,7 +896,7 @@ function parseZaloCompLeaveCommand(
   const firstMatch = dateMatches[0]!;
   const beforeFirstDate = beforeReason
     .slice(0, firstMatch.startIdx)
-    .replace(/[\s,;+-]+$/, '')
+    .replace(/[\s,;+(–—-]+$/, '')
     .trim();
 
   if (!beforeFirstDate) {
@@ -885,9 +911,10 @@ function parseZaloCompLeaveCommand(
   // - Order A (cũ): xnb [Tên] [Giờ] [Ngày], [Giờ] [Ngày]...
   // - Order B (mới): xnb [Tên] [Ngày] [Giờ], [Ngày] [Giờ]...
   const trailingHoursCandidate = /^([\s\S]+?)\s+(\S+(?:\s+gi[ờo])?)$/i.exec(beforeFirstDate);
+  const candidateHoursClean = trailingHoursCandidate?.[2]?.replace(/[,;:.!?]+$/, '').trim() ?? '';
   const hasHoursBeforeFirstDate = Boolean(
     trailingHoursCandidate &&
-      COMP_HOURS_TOKEN_LIKE_RE.test(trailingHoursCandidate[2]!.trim()) &&
+      COMP_HOURS_TOKEN_LIKE_RE.test(candidateHoursClean) &&
       !/[,;+]\s*$/.test(trailingHoursCandidate[1]!),
   );
 
@@ -896,7 +923,7 @@ function parseZaloCompLeaveCommand(
 
   if (hasHoursBeforeFirstDate && trailingHoursCandidate) {
     namesRaw = trailingHoursCandidate[1]!.replace(/[\s,;+-]+$/, '').trim();
-    const firstRawHours = trailingHoursCandidate[2]!.trim();
+    const firstRawHours = candidateHoursClean;
     const firstHours = parseCompHoursToken(firstRawHours);
     if (firstHours === null) {
       return {
@@ -1102,7 +1129,7 @@ export function parseZaloLeaveCommand(
     return parseZaloDailyPlanBlock(stripped, opts, { parseSingleDate, parseEmployeeRefList });
   }
   const cmdMatch =
-    /^\/?(xnt|xnp|xnol|xnb|xnl|xnbl|xnbt|xnbh|xnts|xnct|xbl|xbt|xbh|xts|xct|xl|dk|hd|intro|dc|huy|tracuu|tc)(?:\s+([\s\S]*))?$/i.exec(
+    /^\/?(xnt|xnp|xnol|xnb|xnl|xnbl|xnbt|xnbh|xnts|xnct|xbl|xbt|xbh|xts|xct|xl|dk|hd|intro|dc|huy|tracuu|tc)(?:[:.,;!?]+\s*([\s\S]*)|\s+([\s\S]*)|$)$/i.exec(
       stripped,
     );
   if (!cmdMatch) {
@@ -1113,7 +1140,7 @@ export function parseZaloLeaveCommand(
     ZaloCommandCode,
     'bc' | 'kh' | 'khbs' | 'baocaongay' | 'baocaongaybs' | 'kehoachngay' | 'kehoachngaybs'
   >;
-  const rest = (cmdMatch[2] ?? '').trim();
+  const rest = (cmdMatch[2] ?? cmdMatch[3] ?? '').trim();
 
   if (command === 'hd') {
     return { kind: 'HELP', command: 'hd' };
@@ -1127,7 +1154,10 @@ export function parseZaloLeaveCommand(
     if (!rest) {
       return { kind: 'LOOKUP', command: 'tracuu', employeeRef: null };
     }
-    const employeeRef = rest.replace(/\s+/g, ' ').trim();
+    const employeeRef = cleanEmployeeRef(rest);
+    if (!employeeRef) {
+      return { kind: 'LOOKUP', command: 'tracuu', employeeRef: null };
+    }
     if (employeeRef.length > 80) {
       return {
         kind: 'INVALID_SYNTAX',
@@ -1162,7 +1192,7 @@ export function parseZaloLeaveCommand(
         message: `Thiếu họ và tên nhân viên.\n${USAGE_HINTS['dk']}`,
       };
     }
-    const cleanRest = rest.replace(/\s+/g, ' ').trim();
+    const cleanRest = cleanEmployeeRef(rest);
     if (EXPLICIT_CODE_TOKEN_RE.test(cleanRest)) {
       return {
         kind: 'INVALID_SYNTAX',
@@ -1215,9 +1245,9 @@ export function parseZaloLeaveCommand(
   // Anchor on date/range tokens (supports shared session like "11/12, 13/12 0,5 sáng"
   // as well as per-date sessions like "11/12 0,5 chiều, 12/12 0,5 sáng").
   const singleDatePattern = '\\d{1,2}\\s*\\/\\s*\\d{1,2}(?:\\s*\\/\\s*(?:\\d{4}|\\d{2}))?';
-  const dateOrRangePattern = `${singleDatePattern}(?:\\s*-\\s*${singleDatePattern})?`;
+  const dateOrRangePattern = `${singleDatePattern}(?:\\s*[-–—]\\s*${singleDatePattern})?`;
   const segmentDateRe = new RegExp(
-    `(?:^|[\\s,;+])(${dateOrRangePattern})(?=(?:[.,:;](?=[\\s,;+]|$))|[\\s,;+]|$)`,
+    `(?:^|[\\s,;+(])(${dateOrRangePattern})(?=(?:[.,:;!?\\])]+(?=[\\s,;+]|$))|[\\s,;+]|$)`,
     'g',
   );
   const dateMatches: Array<{ rawDate: string; startIdx: number; endIdx: number }> = [];
@@ -1238,7 +1268,9 @@ export function parseZaloLeaveCommand(
   }
 
   const firstMatch = dateMatches[0]!;
-  const employeeRef = beforeReason.slice(0, firstMatch.startIdx).trim().replace(/\s+/g, ' ');
+  const employeeRef = cleanEmployeeRef(
+    beforeReason.slice(0, firstMatch.startIdx).replace(/\s*\(\s*$/, ''),
+  );
   if (!employeeRef) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -1253,7 +1285,7 @@ export function parseZaloLeaveCommand(
   const rawEntries: Array<{ startDate: string; endDate: string; explicitSession: LeaveSession | null }> = [];
   for (let i = 0; i < dateMatches.length; i += 1) {
     const cur = dateMatches[i]!;
-    const normalizedDate = cur.rawDate.replace(/\s*-\s*/, '-').trim();
+    const normalizedDate = cur.rawDate.replace(/\s*[-–—]\s*/, '-').trim();
     const parsedRange = parseDateOrRange(normalizedDate, defaultYear);
     if (!parsedRange) {
       return {
@@ -1266,8 +1298,8 @@ export function parseZaloLeaveCommand(
     const nextStart = i + 1 < dateMatches.length ? dateMatches[i + 1]!.startIdx : beforeReason.length;
     const sessionRaw = beforeReason
       .slice(cur.endIdx, nextStart)
-      .replace(/^[\s.,:;+]+/, '')
-      .replace(/[\s.,:;+]+$/, '')
+      .replace(/^[\s.,:;!?+()[\]]+/, '')
+      .replace(/[\s.,:;!?+()[\]]+$/, '')
       .replace(/\s+/g, ' ')
       .trim();
 
