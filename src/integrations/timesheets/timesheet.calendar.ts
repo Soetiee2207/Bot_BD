@@ -29,7 +29,10 @@ export interface TimesheetPeriodRange {
   prevYear: number;
   prevMonth: number;
   startDate: string; // YYYY-MM-DD (21st of previous month)
-  endDate: string; // YYYY-MM-DD (21st of current month)
+  endDate: string; // YYYY-MM-DD (20th of current month)
+  totalDays: number;
+  sundayCount: number;
+  standardWorkDays: number;
   headerRangeLabel: string; // e.g. "THỨ, NGÀY TRONG THÁNG 11-12"
   days: TimesheetDayMeta[];
   monthGroups: TimesheetMonthGroup[];
@@ -44,11 +47,11 @@ export function buildPeriodKey(year: number, month: number): string {
 }
 
 /**
- * Resolves a payroll timesheet period following the fixed Heron Lake rule:
- * **21st of previous month → 21st of current month** (29..32 days).
+ * Resolves a payroll timesheet period following the fixed Heron Lake / HRM_System rule:
+ * **21st of previous month → 20th of current month** (28..31 days).
  *
- * Example: period `2026-12` covers `2026-11-21` .. `2026-12-21` (31 days).
- * Example: period `2027-01` covers `2026-12-21` .. `2027-01-21` (32 days).
+ * Example: period `2026-12` covers `2026-11-21` .. `2026-12-20` (30 days).
+ * Example: period `2027-01` covers `2026-12-21` .. `2027-01-20` (31 days, 4 Sundays -> 27 standard work days).
  */
 export function resolveTimesheetPeriod(params?: {
   periodKey?: string;
@@ -78,8 +81,8 @@ export function resolveTimesheetPeriod(params?: {
   } else {
     const ref = params?.referenceDate ?? new Date().toISOString().slice(0, 10);
     const [ry, rm, rd] = ref.split('-').map(Number) as [number, number, number];
-    // Day 1..21 belongs to period (ry, rm); day 22..31 moves into next month's payroll cycle
-    if (rd <= 21) {
+    // Day 1..20 belongs to period (ry, rm); day 21..31 moves into next month's payroll cycle
+    if (rd <= 20) {
       year = ry;
       month = rm;
     } else if (rm === 12) {
@@ -95,7 +98,7 @@ export function resolveTimesheetPeriod(params?: {
   const prevMonth = month === 1 ? 12 : month - 1;
 
   const startDate = `${prevYear}-${pad2(prevMonth)}-21`;
-  const endDate = `${year}-${pad2(month)}-21`;
+  const endDate = `${year}-${pad2(month)}-20`;
 
   const days: TimesheetDayMeta[] = [];
   let cursor = startDate;
@@ -115,8 +118,12 @@ export function resolveTimesheetPeriod(params?: {
     cursor = addDaysIso(cursor, 1);
   }
 
+  const totalDays = days.length;
+  const sundayCount = days.filter((d) => d.isSunday).length;
+  const standardWorkDays = totalDays - sundayCount;
+
   const prevCount = days.filter((d) => d.year === prevYear && d.month === prevMonth).length;
-  const currCount = days.length - prevCount;
+  const currCount = totalDays - prevCount;
   const monthGroups: TimesheetMonthGroup[] = [
     {
       year: prevYear,
@@ -142,6 +149,9 @@ export function resolveTimesheetPeriod(params?: {
     prevMonth,
     startDate,
     endDate,
+    totalDays,
+    sundayCount,
+    standardWorkDays,
     headerRangeLabel: `THỨ, NGÀY TRONG THÁNG ${prevMonth}-${month}`,
     days,
     monthGroups,
@@ -150,8 +160,9 @@ export function resolveTimesheetPeriod(params?: {
 
 /**
  * Returns every `YYYY-MM` timesheet period key touched by `[fromDate, toDate]`.
- * Because day 21 is the boundary shared by both month `M` (`21/(M-1)..21/M`) and
- * month `M+1` (`21/M..21/(M+1)`), day 21 maps to BOTH periods.
+ * Each date belongs to EXACTLY one period (no overlap on the 21st):
+ * - days 1..20 -> month `M` (`21/(M-1) .. 20/M`)
+ * - days 21..end -> month `M+1` (`21/M .. 20/(M+1)`)
  */
 export function listTimesheetPeriodKeysForRange(fromDate: string, toDate: string): string[] {
   const keys = new Set<string>();
@@ -161,10 +172,9 @@ export function listTimesheetPeriodKeysForRange(fromDate: string, toDate: string
 
   while (cursor <= end) {
     const [y, m, d] = cursor.split('-').map(Number) as [number, number, number];
-    if (d <= 21) {
+    if (d <= 20) {
       keys.add(buildPeriodKey(y, m));
-    }
-    if (d >= 21) {
+    } else {
       const nextY = m === 12 ? y + 1 : y;
       const nextM = m === 12 ? 1 : m + 1;
       keys.add(buildPeriodKey(nextY, nextM));

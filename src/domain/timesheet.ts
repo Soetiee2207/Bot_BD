@@ -1,0 +1,512 @@
+import { formatCompHoursNumber, type LeaveSession, type LeaveType } from './leave.js';
+
+export type TimesheetSymbol =
+  | ''
+  | '+'
+  | '1/2'
+  | 'P'
+  | '1/2P'
+  | 'O'
+  | 'L'
+  | 'BL'
+  | 'BT'
+  | 'B'
+  | '1/2P/O'
+  | '1/2P/B'
+  | '1/2L';
+
+export type TimesheetMismatchStatus = 'MATCH' | 'UNDER' | 'OVER';
+
+export interface TimesheetCellComputed {
+  symbol: string;
+  sourceCode: string | null;
+  workValue: number;
+  leaveValue: number;
+  holidayValue: number;
+}
+
+export interface TimesheetCellComputeInput {
+  isPastOrToday: boolean;
+  fillFutureWorkdays?: boolean;
+  defaultIsWeeklyOff?: boolean;
+  isSwappedWorkday?: boolean;
+  approvedLeaves: ReadonlyArray<{
+    leaveType: LeaveType;
+    session: LeaveSession;
+    compHours?: number | null;
+  }>;
+  overtimeHours?: number;
+  manualOverride?: string | null;
+  manualSourceCode?: string | null;
+}
+
+export interface TimesheetRowSummary {
+  standardWorkDays: number;
+  workedDays: number;
+  paidLeaveDays: number;
+  holidayDays: number;
+  unpaidOffDays: number;
+  ntDays: number;
+  otherOffDays: number;
+  actualWorkDays: number;
+  variance: number;
+  mismatchStatus: TimesheetMismatchStatus;
+  overtimeHours: number;
+  compLeaveHours: number;
+  // Backward-compatible aliases
+  workDays: number;
+  npDays: number;
+  otherLeaveDays: number;
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+const UNPAID_O_CODES = new Set([
+  'NT',
+  'NBH',
+  'BH',
+  'NỐ',
+  'Ố',
+  'NO',
+  'NCỐ',
+  'CỐ',
+  'NCO',
+  'NTS',
+  'TS',
+  'NKL',
+  'KL',
+  'OL',
+  'O',
+  '0',
+]);
+
+const UNPAID_LEAVE_TYPE_CODES: Partial<Record<LeaveType, string>> = {
+  WEEKLY: 'NT',
+  UNPAID: 'OL',
+  INSURANCE: 'BH',
+  MATERNITY: 'TS',
+};
+
+/**
+ * Evaluates a manual override symbol (or legacy symbol already stored in SQLite)
+ * into the canonical HRM_System timesheet cell values.
+ *
+ * Accepted standard symbols: `+`, `1/2`, `P`, `1/2P`, `O`, `L`, `BL`, `BT`, `B`.
+ * Legacy aliases supported for backward compatibility:
+ * `NP`, `1/2NP`, `P1/2`, `NT`, `OL`, `NKL`, `KL`, `BH`, `NBH`, `TS`, `NTS`,
+ * `NỐ`, `Ố`, `NO`, `NCỐ`, `CỐ`, `NCO`, `CT`, `NL`, `NBL`, `NBT`, `NBG`, `NB`,
+ * `NB-<h>`, `-<h>`, `+<h>`, `1/2HC`, `1/2A`, `1/2B`, `1/2NP +<h>`, `1/2P/O`, `1/2P/B`, `1/2L`.
+ */
+export function evaluateManualTimesheetSymbol(
+  rawSymbol: string,
+  sourceCode?: string | null,
+): TimesheetCellComputed {
+  const trimmed = rawSymbol.trim();
+  const upper = trimmed.toUpperCase().replace(/\s+/g, ' ');
+  const cleanSource = sourceCode?.trim() || null;
+
+  if (!upper) {
+    return { symbol: '', sourceCode: cleanSource, workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  // Exact standard symbols
+  if (upper === '+') {
+    return { symbol: '+', sourceCode: cleanSource ?? '+', workValue: 1, leaveValue: 0, holidayValue: 0 };
+  }
+  if (upper === '1/2') {
+    return { symbol: '1/2', sourceCode: cleanSource ?? '1/2', workValue: 0.5, leaveValue: 0, holidayValue: 0 };
+  }
+  if (upper === 'P') {
+    return { symbol: 'P', sourceCode: cleanSource ?? 'NP', workValue: 0, leaveValue: 1, holidayValue: 0 };
+  }
+  if (upper === '1/2P' || upper === 'P1/2' || upper === '1/2NP') {
+    return { symbol: '1/2P', sourceCode: cleanSource ?? '1/2P', workValue: 0.5, leaveValue: 0.5, holidayValue: 0 };
+  }
+  if (upper === '1/2P/O') {
+    return { symbol: '1/2P/O', sourceCode: cleanSource ?? '1/2P/O', workValue: 0, leaveValue: 0.5, holidayValue: 0 };
+  }
+  if (upper === '1/2P/B') {
+    return { symbol: '1/2P/B', sourceCode: cleanSource ?? '1/2P/B', workValue: 0, leaveValue: 0.5, holidayValue: 0 };
+  }
+  if (upper === '1/2L') {
+    return { symbol: '1/2L', sourceCode: cleanSource ?? '1/2L', workValue: 0.5, leaveValue: 0, holidayValue: 0.5 };
+  }
+  if (upper === 'O' || upper === '0') {
+    return { symbol: 'O', sourceCode: cleanSource ?? 'NT', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (upper === 'L' || upper === 'NL') {
+    return { symbol: 'L', sourceCode: cleanSource ?? 'NL', workValue: 0, leaveValue: 0, holidayValue: 1 };
+  }
+  if (upper === 'BL' || upper === 'NBL') {
+    return { symbol: 'BL', sourceCode: cleanSource ?? 'NBL', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (upper === 'BT' || upper === 'NBT') {
+    return { symbol: 'BT', sourceCode: cleanSource ?? 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (upper === 'B' || upper === 'NB' || upper === 'NBG') {
+    return { symbol: 'B', sourceCode: cleanSource ?? 'NBG', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  // Legacy work aliases (`B` is reserved for Nghỉ bù giờ above, matching HRM_System)
+  if (upper === 'CT' || upper === 'HC' || upper === 'A' || upper === 'C') {
+    return { symbol: '+', sourceCode: cleanSource ?? upper, workValue: 1, leaveValue: 0, holidayValue: 0 };
+  }
+  if (/^\+\d+(?:\.\d+)?$/.test(upper)) {
+    return { symbol: '+', sourceCode: cleanSource ?? upper, workValue: 1, leaveValue: 0, holidayValue: 0 };
+  }
+  if (/^1\/2(HC|A|B)$/i.test(upper)) {
+    return { symbol: '1/2', sourceCode: cleanSource ?? upper, workValue: 0.5, leaveValue: 0, holidayValue: 0 };
+  }
+
+  // Legacy annual leave aliases
+  if (upper === 'NP') {
+    return { symbol: 'P', sourceCode: cleanSource ?? 'NP', workValue: 0, leaveValue: 1, holidayValue: 0 };
+  }
+  if (/^(?:1\/2NP|1\/2P|P1\/2)\s+\+\d+(?:\.\d+)?$/i.test(upper)) {
+    return { symbol: '1/2P', sourceCode: cleanSource ?? '1/2P', workValue: 0.5, leaveValue: 0.5, holidayValue: 0 };
+  }
+  if (/^(?:HC\s+)?1\/2P$/i.test(upper) || upper.includes('1/2P') || upper.includes('P1/2')) {
+    return { symbol: '1/2P', sourceCode: cleanSource ?? upper, workValue: 0.5, leaveValue: 0.5, holidayValue: 0 };
+  }
+
+  // Legacy comp leave hours aliases (`NB-4`, `NB-8`, `-4`, `-8`, `-4 +2`, etc.)
+  const nbMatch = /^(?:NB[-\s]?|-)(\d+(?:\.\d+)?)(?:\s+\+\d+(?:\.\d+)?)?$/i.exec(upper);
+  if (nbMatch) {
+    const hrs = Number(nbMatch[1]);
+    if (Number.isFinite(hrs) && hrs > 0) {
+      if (hrs >= 8) {
+        return {
+          symbol: 'B',
+          sourceCode: cleanSource ?? 'NBG',
+          workValue: 0,
+          leaveValue: 0,
+          holidayValue: 0,
+        };
+      }
+      const workVal = Math.max(0, round2(1 - hrs / 8));
+      const formattedHrs = formatCompHoursNumber(hrs);
+      if (hrs === 4) {
+        return {
+          symbol: '1/2',
+          sourceCode: cleanSource ?? 'NB-4',
+          workValue: 0.5,
+          leaveValue: 0,
+          holidayValue: 0,
+        };
+      }
+      return {
+        symbol: 'B',
+        sourceCode: cleanSource ?? `NB-${formattedHrs}`,
+        workValue: workVal,
+        leaveValue: 0,
+        holidayValue: 0,
+      };
+    }
+  }
+
+  // Legacy unpaid / weekly / sick / insurance / maternity off codes
+  if (UNPAID_O_CODES.has(upper)) {
+    return {
+      symbol: 'O',
+      sourceCode: cleanSource ?? upper,
+      workValue: 0,
+      leaveValue: 0,
+      holidayValue: 0,
+    };
+  }
+
+  throw new Error(
+    `Ký hiệu chấm công "${rawSymbol}" không hợp lệ. Chỉ chấp nhận: +, 1/2, P, 1/2P, O, L, BL, BT, B.`,
+  );
+}
+
+/**
+ * Computes the canonical HRM_System timesheet cell from approved leaves,
+ * weekly schedule flags, date context, and optional manual override.
+ *
+ * Overtime hours are intentionally NOT merged into `symbol` so Excel formulas
+ * (`COUNTIF`) stay exact; overtime is aggregated separately in `overtimeHours`.
+ */
+export function computeTimesheetCell(input: TimesheetCellComputeInput): TimesheetCellComputed {
+  const override = input.manualOverride?.trim();
+  if (override) {
+    return evaluateManualTimesheetSymbol(override, input.manualSourceCode);
+  }
+
+  if (input.approvedLeaves.length === 0) {
+    if (input.defaultIsWeeklyOff && !input.isSwappedWorkday) {
+      return { symbol: 'O', sourceCode: 'NT', workValue: 0, leaveValue: 0, holidayValue: 0 };
+    }
+    if (input.isPastOrToday || input.fillFutureWorkdays) {
+      return { symbol: '+', sourceCode: '+', workValue: 1, leaveValue: 0, holidayValue: 0 };
+    }
+    return { symbol: '', sourceCode: null, workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  // Accumulate per-day impact accurately, handling combined half-day leaves
+  let annualUnits = 0; // 1 unit = 0.5 day
+  let holidayUnits = 0;
+  let unpaidUnits = 0;
+  let unpaidSourceCode: string | null = null;
+  let businessTripUnits = 0;
+  let holidayCompUnits = 0;
+  let weeklyCompUnits = 0;
+  let compHoursTotal = 0;
+
+  for (const lv of input.approvedLeaves) {
+    const units = lv.session === 'FULL_DAY' ? 2 : 1;
+    switch (lv.leaveType) {
+      case 'ANNUAL':
+        annualUnits += units;
+        break;
+      case 'HOLIDAY':
+        holidayUnits += units;
+        break;
+      case 'BUSINESS_TRIP':
+        businessTripUnits += units;
+        break;
+      case 'HOLIDAY_COMP':
+        holidayCompUnits += units;
+        break;
+      case 'WEEKLY_COMP':
+        weeklyCompUnits += units;
+        break;
+      case 'COMPENSATORY': {
+        const hrs =
+          lv.compHours !== undefined && lv.compHours !== null && lv.compHours > 0
+            ? lv.compHours
+            : lv.session === 'FULL_DAY'
+              ? 8
+              : 4;
+        compHoursTotal += hrs;
+        break;
+      }
+      case 'WEEKLY':
+      case 'UNPAID':
+      case 'INSURANCE':
+      case 'MATERNITY': {
+        unpaidUnits += units;
+        if (!unpaidSourceCode) {
+          unpaidSourceCode = UNPAID_LEAVE_TYPE_CODES[lv.leaveType] ?? 'NT';
+        }
+        break;
+      }
+    }
+  }
+
+  compHoursTotal = round2(compHoursTotal);
+  const compUnitsEq = compHoursTotal / 4; // 4h = 1 unit (0.5 day), 8h = 2 units (1 day)
+
+  // Priority 1: Full-day (or combined >= 2 units) Business Trip -> counts as working `+`
+  if (businessTripUnits >= 2) {
+    return { symbol: '+', sourceCode: 'CT', workValue: 1, leaveValue: 0, holidayValue: 0 };
+  }
+
+  // Priority 2: Holiday (full day) -> `L`
+  if (holidayUnits >= 2) {
+    return { symbol: 'L', sourceCode: 'NL', workValue: 0, leaveValue: 0, holidayValue: 1 };
+  }
+
+  // Priority 3: Annual leave (full day or 2 half-days) -> `P`
+  if (annualUnits >= 2) {
+    return { symbol: 'P', sourceCode: 'NP', workValue: 0, leaveValue: 1, holidayValue: 0 };
+  }
+
+  // Priority 4: Half-day Annual leave combined with another leave/comp leave
+  if (annualUnits === 1) {
+    if (holidayUnits >= 1) {
+      return { symbol: '1/2P', sourceCode: '1/2NP+1/2NL', workValue: 0, leaveValue: 0.5, holidayValue: 0.5 };
+    }
+    if (businessTripUnits >= 1) {
+      return { symbol: '1/2P', sourceCode: '1/2NP+1/2CT', workValue: 0.5, leaveValue: 0.5, holidayValue: 0 };
+    }
+    if (unpaidUnits >= 1) {
+      return {
+        symbol: '1/2P/O',
+        sourceCode: `1/2NP+${unpaidSourceCode ?? 'O'}`,
+        workValue: 0,
+        leaveValue: 0.5,
+        holidayValue: 0,
+      };
+    }
+    if (holidayCompUnits >= 1 || weeklyCompUnits >= 1 || compHoursTotal >= 4) {
+      return {
+        symbol: '1/2P/B',
+        sourceCode: compHoursTotal > 0 ? `1/2NP+NB-${formatCompHoursNumber(compHoursTotal)}` : '1/2NP+NB',
+        workValue: 0,
+        leaveValue: 0.5,
+        holidayValue: 0,
+      };
+    }
+    if (compHoursTotal > 0 && compHoursTotal < 4) {
+      const workVal = Math.max(0, round2(0.5 - compHoursTotal / 8));
+      return {
+        symbol: '1/2P',
+        sourceCode: `1/2NP+NB-${formatCompHoursNumber(compHoursTotal)}`,
+        workValue: workVal,
+        leaveValue: 0.5,
+        holidayValue: 0,
+      };
+    }
+    return { symbol: '1/2P', sourceCode: '1/2P', workValue: 0.5, leaveValue: 0.5, holidayValue: 0 };
+  }
+
+  // Priority 5: Holiday comp / Weekly comp full day
+  if (holidayCompUnits >= 2) {
+    return { symbol: 'BL', sourceCode: 'NBL', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (weeklyCompUnits >= 2) {
+    return { symbol: 'BT', sourceCode: 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  // Priority 6: Unpaid / Weekly / Insurance / Maternity full day
+  if (unpaidUnits >= 2) {
+    return { symbol: 'O', sourceCode: unpaidSourceCode ?? 'NT', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  // Priority 7: Full-day compensatory hours (>= 8h) or combined comp leaves filling full day
+  if (compHoursTotal >= 8) {
+    return { symbol: 'B', sourceCode: 'NBG', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (unpaidUnits + holidayCompUnits + weeklyCompUnits + compUnitsEq >= 2) {
+    if (holidayCompUnits > 0) {
+      return { symbol: 'BL', sourceCode: 'NBL', workValue: 0, leaveValue: 0, holidayValue: 0 };
+    }
+    if (weeklyCompUnits > 0) {
+      return { symbol: 'BT', sourceCode: 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
+    }
+    if (unpaidUnits > 0) {
+      return { symbol: 'O', sourceCode: unpaidSourceCode ?? 'NT', workValue: 0, leaveValue: 0, holidayValue: 0 };
+    }
+    return { symbol: 'B', sourceCode: 'NBG', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  // Priority 8: Half-day holiday
+  if (holidayUnits === 1) {
+    const workVal = businessTripUnits >= 1 ? 0.5 : unpaidUnits >= 1 || holidayCompUnits >= 1 || weeklyCompUnits >= 1 ? 0 : Math.max(0, round2(0.5 - compHoursTotal / 8));
+    return { symbol: '1/2L', sourceCode: '1/2NL', workValue: workVal, leaveValue: 0, holidayValue: 0.5 };
+  }
+
+  // Priority 9: Partial compensatory hours on a workday (0 < compHours < 8)
+  if (compHoursTotal > 0) {
+    const baseWork = 1 - unpaidUnits * 0.5 - holidayCompUnits * 0.5 - weeklyCompUnits * 0.5;
+    const workVal = Math.max(0, round2(baseWork - compHoursTotal / 8));
+    const formattedHrs = formatCompHoursNumber(compHoursTotal);
+    if (workVal === 0.5 && unpaidUnits === 0 && holidayCompUnits === 0 && weeklyCompUnits === 0) {
+      return { symbol: '1/2', sourceCode: `NB-${formattedHrs}`, workValue: 0.5, leaveValue: 0, holidayValue: 0 };
+    }
+    return {
+      symbol: 'B',
+      sourceCode: `NB-${formattedHrs}`,
+      workValue: workVal,
+      leaveValue: 0,
+      holidayValue: 0,
+    };
+  }
+
+  // Priority 10: Half-day unpaid / comp / business trip leaves
+  if (unpaidUnits === 1) {
+    if (businessTripUnits >= 1) {
+      return { symbol: '1/2', sourceCode: `1/2CT+${unpaidSourceCode ?? 'O'}`, workValue: 0.5, leaveValue: 0, holidayValue: 0 };
+    }
+    return { symbol: '1/2', sourceCode: unpaidSourceCode ?? 'O', workValue: 0.5, leaveValue: 0, holidayValue: 0 };
+  }
+  if (holidayCompUnits === 1) {
+    return { symbol: '1/2', sourceCode: '1/2NBL', workValue: 0.5, leaveValue: 0, holidayValue: 0 };
+  }
+  if (weeklyCompUnits === 1) {
+    return { symbol: '1/2', sourceCode: '1/2NBT', workValue: 0.5, leaveValue: 0, holidayValue: 0 };
+  }
+  if (businessTripUnits === 1) {
+    return { symbol: '+', sourceCode: 'CT', workValue: 1, leaveValue: 0, holidayValue: 0 };
+  }
+
+  if (input.defaultIsWeeklyOff && !input.isSwappedWorkday) {
+    return { symbol: 'O', sourceCode: 'NT', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  if (input.isPastOrToday || input.fillFutureWorkdays) {
+    return { symbol: '+', sourceCode: '+', workValue: 1, leaveValue: 0, holidayValue: 0 };
+  }
+
+  return { symbol: '', sourceCode: null, workValue: 0, leaveValue: 0, holidayValue: 0 };
+}
+
+/**
+ * Computes all employee-level timesheet totals strictly from the FINAL cells
+ * (after applying manual overrides) — never re-counting raw DB leaves.
+ */
+export function computeEmployeeTimesheetTotals(
+  cells: ReadonlyArray<{
+    symbol: string;
+    sourceCode?: string | null;
+    workValue: number;
+    leaveValue: number;
+    holidayValue: number;
+  }>,
+  standardWorkDays: number,
+  overtimeHours = 0,
+  compLeaveHours = 0,
+): TimesheetRowSummary {
+  let workedDays = 0;
+  let paidLeaveDays = 0;
+  let holidayDays = 0;
+  let unpaidOffDays = 0;
+  let ntDays = 0;
+  let otherOffDays = 0;
+
+  for (const c of cells) {
+    workedDays += c.workValue;
+    paidLeaveDays += c.leaveValue;
+    holidayDays += c.holidayValue;
+
+    const sym = c.symbol.trim().toUpperCase();
+    const src = (c.sourceCode ?? '').trim().toUpperCase();
+    if (sym === 'O') {
+      unpaidOffDays += 1;
+      if (src === 'NT' || !src) {
+        ntDays += 1;
+      }
+    } else if (sym === 'BL' || sym === 'BT' || sym === 'B' || sym === '1/2P/B') {
+      otherOffDays += 1;
+    } else if (sym === '1/2P/O') {
+      unpaidOffDays += 0.5;
+      if (src.includes('NT')) ntDays += 0.5;
+    }
+  }
+
+  workedDays = round2(workedDays);
+  paidLeaveDays = round2(paidLeaveDays);
+  holidayDays = round2(holidayDays);
+  unpaidOffDays = round2(unpaidOffDays);
+  ntDays = round2(ntDays);
+  otherOffDays = round2(otherOffDays);
+
+  const actualWorkDays = round2(workedDays + paidLeaveDays + holidayDays);
+  const variance = round2(actualWorkDays - standardWorkDays);
+  const mismatchStatus: TimesheetMismatchStatus =
+    variance < 0 ? 'UNDER' : variance > 0 ? 'OVER' : 'MATCH';
+
+  const ot = round2(overtimeHours);
+  const comp = round2(compLeaveHours);
+
+  return {
+    standardWorkDays,
+    workedDays,
+    paidLeaveDays,
+    holidayDays,
+    unpaidOffDays,
+    ntDays,
+    otherOffDays,
+    actualWorkDays,
+    variance,
+    mismatchStatus,
+    overtimeHours: ot,
+    compLeaveHours: comp,
+    workDays: workedDays,
+    npDays: paidLeaveDays,
+    otherLeaveDays: otherOffDays,
+  };
+}

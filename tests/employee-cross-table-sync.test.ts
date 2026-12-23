@@ -153,7 +153,7 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
       'FFF5B7C0',
     );
 
-    // Timesheet includes 9901 with exact NT from rotated WorkSchedule
+    // Timesheet includes 9901 with canonical O (sourceCode: NT) from rotated WorkSchedule
     const tsView = await ctx.container.services.timesheets.getPeriodView({
       department: 'BD',
       year: 2027,
@@ -161,8 +161,14 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
     });
     const tsNewRow = tsView.rows.find((r) => r.employeeCode === '9901');
     expect(tsNewRow).toBeDefined();
-    expect(tsNewRow!.cells.find((c) => c.date === '2026-12-27')?.value).toBe('NT');
-    expect(tsNewRow!.cells.find((c) => c.date === '2027-01-02')?.value).toBe('NT');
+    expect(tsNewRow!.cells.find((c) => c.date === '2026-12-27')).toMatchObject({
+      value: 'O',
+      sourceCode: 'NT',
+    });
+    expect(tsNewRow!.cells.find((c) => c.date === '2027-01-02')).toMatchObject({
+      value: 'O',
+      sourceCode: 'NT',
+    });
 
     // Daily Plan layout includes 9901 in TỔ CẢNH QUAN
     const dailyView = await ctx.container.services.workReports.getDailyView('2026-12-21');

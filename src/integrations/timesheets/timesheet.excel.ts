@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import ExcelJS from 'exceljs';
+import type { TimesheetRowSummary } from '../../domain/timesheet.js';
 import { ValidationError } from '../../shared/errors.js';
 import { extractCellText } from '../../shared/excel.js';
 import { stripVietnameseDiacritics } from '../../shared/text.js';
@@ -49,6 +50,7 @@ export interface TimesheetExcelRowInput {
   position: string;
   employeeCode: string;
   dayValues: string[]; // aligned 1:1 with period.days
+  summary?: TimesheetRowSummary;
 }
 
 export interface BuildTimesheetExcelParams {
@@ -66,6 +68,135 @@ const THIN_BORDER: Partial<ExcelJS.Borders> = {
   bottom: { style: 'thin', color: { argb: 'FF000000' } },
   right: { style: 'thin', color: { argb: 'FF000000' } },
 };
+
+const SUMMARY_HEADERS = [
+  'CÔNG\nCHUẨN',
+  'ĐI LÀM\n(+)',
+  'TỔNG\nP',
+  'LỄ\n(L)',
+  'NGHỈ\nO',
+  'CÔNG\nTHỰC TẾ',
+  'CHÊNH\nLỆCH',
+  'TĂNG CA\n(H)',
+  'NGHỈ BÙ\n(H)',
+] as const;
+
+const TIMESHEET_LEGEND_TEXT =
+  'Ký hiệu: (+) Đi làm đủ công | (1/2) Nửa ngày công | (P) Nghỉ phép | (1/2P) Làm nửa ngày + Phép nửa ngày | (O) Không tính công (NT/BH/Ố/CỐ/TS/KL) | (L) Nghỉ lễ | (BL/BT/B) Nghỉ bù';
+
+function colLetter(colNumber: number): string {
+  let n = colNumber;
+  let s = '';
+  while (n > 0) {
+    const mod = (n - 1) % 26;
+    s = String.fromCharCode(65 + mod) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+function formatDmy(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function writeSummaryHeaders(
+  ws: ExcelJS.Worksheet,
+  startRow: number,
+  endRow: number,
+  summaryStartCol: number,
+): void {
+  SUMMARY_HEADERS.forEach((label, i) => {
+    const col = summaryStartCol + i;
+    ws.getColumn(col).width = 10.5;
+    if (endRow > startRow) {
+      ws.mergeCells(startRow, col, endRow, col);
+    }
+    const cell = ws.getCell(startRow, col);
+    cell.value = label;
+    cell.font = { name: FONT_NAME, size: 9.5, bold: true };
+    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: i === 5 ? 'FFD1FAE5' : 'FFF4F4F5' },
+    };
+    for (let r = startRow; r <= endRow; r += 1) {
+      ws.getCell(r, col).border = THIN_BORDER;
+    }
+  });
+}
+
+function writeSummaryCellsForRow(
+  ws: ExcelJS.Worksheet,
+  rowNum: number,
+  firstDayCol: number,
+  lastDayCol: number,
+  summaryStartCol: number,
+  standardWorkDays: number,
+  summary?: TimesheetRowSummary,
+): void {
+  const range = `${colLetter(firstDayCol)}${rowNum}:${colLetter(lastDayCol)}${rowNum}`;
+  const stdCol = summaryStartCol;
+  const workedCol = summaryStartCol + 1;
+  const pCol = summaryStartCol + 2;
+  const holidayCol = summaryStartCol + 3;
+  const oCol = summaryStartCol + 4;
+  const actualCol = summaryStartCol + 5;
+  const varCol = summaryStartCol + 6;
+  const otCol = summaryStartCol + 7;
+  const compCol = summaryStartCol + 8;
+
+  const isMismatch = summary ? summary.mismatchStatus !== 'MATCH' : false;
+
+  ws.getCell(rowNum, stdCol).value = standardWorkDays;
+  ws.getCell(rowNum, workedCol).value = {
+    formula: `COUNTIF(${range},"+")+COUNTIF(${range},"1/2")*0.5+COUNTIF(${range},"1/2P")*0.5+COUNTIF(${range},"1/2L")*0.5`,
+    result: summary?.workedDays,
+  };
+  ws.getCell(rowNum, pCol).value = {
+    formula: `COUNTIF(${range},"P")+COUNTIF(${range},"1/2P")*0.5+COUNTIF(${range},"1/2P/O")*0.5+COUNTIF(${range},"1/2P/B")*0.5`,
+    result: summary?.paidLeaveDays,
+  };
+  ws.getCell(rowNum, holidayCol).value = {
+    formula: `COUNTIF(${range},"L")+COUNTIF(${range},"1/2L")*0.5`,
+    result: summary?.holidayDays,
+  };
+  ws.getCell(rowNum, oCol).value = {
+    formula: `COUNTIF(${range},"O")+COUNTIF(${range},"1/2P/O")*0.5`,
+    result: summary?.unpaidOffDays,
+  };
+  ws.getCell(rowNum, actualCol).value = {
+    formula: `SUM(${colLetter(workedCol)}${rowNum}:${colLetter(holidayCol)}${rowNum})`,
+    result: summary?.actualWorkDays,
+  };
+  ws.getCell(rowNum, varCol).value = {
+    formula: `${colLetter(actualCol)}${rowNum}-${colLetter(stdCol)}${rowNum}`,
+    result: summary?.variance,
+  };
+  ws.getCell(rowNum, otCol).value = summary?.overtimeHours ?? 0;
+  ws.getCell(rowNum, compCol).value = summary?.compLeaveHours ?? 0;
+
+  for (let c = stdCol; c <= compCol; c += 1) {
+    const cell = ws.getCell(rowNum, c);
+    const highlightMismatch = isMismatch && (c === actualCol || c === varCol);
+    cell.font = {
+      name: FONT_NAME,
+      size: 9.5,
+      bold: c === actualCol || c === varCol || c === pCol,
+      color: { argb: highlightMismatch ? 'FFB91C1C' : 'FF0F172A' },
+    };
+    if (isMismatch) {
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: highlightMismatch ? 'FFFECACA' : 'FFFEE2E2' },
+      };
+    }
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    cell.border = THIN_BORDER;
+  }
+}
 
 function normalizeHeader(s: string): string {
   return stripVietnameseDiacritics(s).replace(/\s+/g, ' ').trim().toUpperCase();
@@ -235,13 +366,15 @@ function buildFallbackTimesheetWorkbook(params: BuildTimesheetExcelParams): Exce
   const numDays = params.period.days.length;
   const dayStartCol = 5;
   const dayEndCol = dayStartCol + numDays - 1;
+  const summaryStartCol = dayEndCol + 1;
+  const totalCols = summaryStartCol + SUMMARY_HEADERS.length - 1;
 
-  ws.getColumn(1).width = 3.5;
-  ws.getColumn(2).width = 20;
+  ws.getColumn(1).width = 4.5;
+  ws.getColumn(2).width = 22;
   ws.getColumn(3).width = 22;
-  ws.getColumn(4).width = 8.5;
+  ws.getColumn(4).width = 9;
   for (let c = dayStartCol; c <= dayEndCol; c += 1) {
-    ws.getColumn(c).width = 4.2;
+    ws.getColumn(c).width = 4.5;
   }
 
   ws.pageSetup = {
@@ -254,18 +387,18 @@ function buildFallbackTimesheetWorkbook(params: BuildTimesheetExcelParams): Exce
     printTitlesRow: '5:8',
   };
 
-  ws.mergeCells(1, 1, 1, dayEndCol);
+  ws.mergeCells(1, 1, 1, totalCols);
   ws.getCell(1, 1).value =
     'Công ty cổ phần khu nghỉ dưỡng và sân golf Đầm Vạc\nBộ phận Hành chính Nhân sự';
   ws.getCell(1, 1).font = { name: FONT_NAME, size: 11, bold: true };
   ws.getCell(1, 1).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
   ws.getRow(1).height = 30;
 
-  ws.mergeCells(2, 1, 2, dayEndCol);
-  ws.getCell(2, 1).value = 'BẢNG CHẤM CÔNG - BỘ PHẬN BẢO DƯỠNG';
-  ws.getCell(2, 1).font = { name: FONT_NAME, size: 14, bold: true };
+  ws.mergeCells(2, 1, 2, totalCols);
+  ws.getCell(2, 1).value = `BẢNG CHẤM CÔNG - BỘ PHẬN BẢO DƯỠNG (Từ ${formatDmy(params.period.startDate)} đến ${formatDmy(params.period.endDate)} — Công tiêu chuẩn: ${params.period.standardWorkDays} công)`;
+  ws.getCell(2, 1).font = { name: FONT_NAME, size: 13, bold: true };
   ws.getCell(2, 1).alignment = { horizontal: 'center', vertical: 'middle' };
-  ws.getRow(2).height = 32;
+  ws.getRow(2).height = 30;
 
   ws.getCell('B3').value = 'NĂM';
   ws.getCell('B3').font = { name: FONT_NAME, size: 10, bold: true };
@@ -329,10 +462,15 @@ function buildFallbackTimesheetWorkbook(params: BuildTimesheetExcelParams): Exce
     }
   }
 
+  // Summary headers after dayEndCol
+  writeSummaryHeaders(ws, 5, 8, summaryStartCol);
+
   // Data rows
   params.rows.forEach((row, rIdx) => {
     const r = 9 + rIdx;
     ws.getRow(r).height = 22;
+    const isMismatch = row.summary ? row.summary.mismatchStatus !== 'MATCH' : false;
+
     ws.getCell(r, 1).value = { formula: 'ROW()-8', result: rIdx + 1 };
     ws.getCell(r, 2).value = row.fullName;
     ws.getCell(r, 3).value = row.position;
@@ -343,47 +481,84 @@ function buildFallbackTimesheetWorkbook(params: BuildTimesheetExcelParams): Exce
     ws.getCell(r, 3).alignment = { horizontal: 'left', vertical: 'middle' };
     ws.getCell(r, 4).alignment = { horizontal: 'center', vertical: 'middle' };
     for (let c = 1; c <= 4; c += 1) {
-      ws.getCell(r, c).font = { name: FONT_NAME, size: 10 };
-      ws.getCell(r, c).border = THIN_BORDER;
+      const cell = ws.getCell(r, c);
+      cell.font = { name: FONT_NAME, size: 10 };
+      if (isMismatch) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+      }
+      cell.border = THIN_BORDER;
     }
 
     row.dayValues.forEach((val, dIdx) => {
       const cell = ws.getCell(r, dayStartCol + dIdx);
+      const dayMeta = params.period.days[dIdx];
       cell.value = val || null;
-      cell.font = { name: FONT_NAME, size: 10, bold: true };
+      cell.font = {
+        name: FONT_NAME,
+        size: 10,
+        bold: true,
+        color: {
+          argb:
+            val === 'P' || val === '1/2P'
+              ? 'FF15803D'
+              : val === 'O'
+                ? 'FF475569'
+                : 'FF0F172A',
+        },
+      };
+      if (isMismatch) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+      } else if (dayMeta?.isSunday) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDF2F8' } };
+      }
       cell.alignment = { horizontal: 'center', vertical: 'middle' };
       cell.border = THIN_BORDER;
     });
+
+    writeSummaryCellsForRow(
+      ws,
+      r,
+      dayStartCol,
+      dayEndCol,
+      summaryStartCol,
+      params.period.standardWorkDays,
+      row.summary,
+    );
   });
 
   const footerRow = 9 + params.rows.length + 1;
-  ws.mergeCells(footerRow, Math.max(dayStartCol, dayEndCol - 12), footerRow, dayEndCol);
-  ws.getCell(footerRow, Math.max(dayStartCol, dayEndCol - 12)).value =
+  ws.mergeCells(footerRow, 1, footerRow, totalCols);
+  ws.getCell(footerRow, 1).value = TIMESHEET_LEGEND_TEXT;
+  ws.getCell(footerRow, 1).font = { name: FONT_NAME, size: 9, italic: true };
+  ws.getCell(footerRow, 1).alignment = { horizontal: 'left', vertical: 'middle' };
+
+  ws.mergeCells(footerRow + 1, Math.max(dayStartCol, totalCols - 12), footerRow + 1, totalCols);
+  ws.getCell(footerRow + 1, Math.max(dayStartCol, totalCols - 12)).value =
     'Vĩnh Phúc, ngày ….. tháng ….. năm …..';
-  ws.getCell(footerRow, Math.max(dayStartCol, dayEndCol - 12)).font = {
+  ws.getCell(footerRow + 1, Math.max(dayStartCol, totalCols - 12)).font = {
     name: FONT_NAME,
     size: 10,
     italic: true,
   };
-  ws.getCell(footerRow, Math.max(dayStartCol, dayEndCol - 12)).alignment = {
+  ws.getCell(footerRow + 1, Math.max(dayStartCol, totalCols - 12)).alignment = {
     horizontal: 'right',
     vertical: 'middle',
   };
 
-  ws.mergeCells(footerRow + 1, Math.max(dayStartCol, dayEndCol - 8), footerRow + 1, dayEndCol);
-  ws.getCell(footerRow + 1, Math.max(dayStartCol, dayEndCol - 8)).value =
+  ws.mergeCells(footerRow + 2, Math.max(dayStartCol, totalCols - 8), footerRow + 2, totalCols);
+  ws.getCell(footerRow + 2, Math.max(dayStartCol, totalCols - 8)).value =
     'Người chấm công\n(Ký, ghi rõ họ và tên)';
-  ws.getCell(footerRow + 1, Math.max(dayStartCol, dayEndCol - 8)).font = {
+  ws.getCell(footerRow + 2, Math.max(dayStartCol, totalCols - 8)).font = {
     name: FONT_NAME,
     size: 10,
     bold: true,
   };
-  ws.getCell(footerRow + 1, Math.max(dayStartCol, dayEndCol - 8)).alignment = {
+  ws.getCell(footerRow + 2, Math.max(dayStartCol, totalCols - 8)).alignment = {
     horizontal: 'center',
     vertical: 'middle',
     wrapText: true,
   };
-  ws.getRow(footerRow + 1).height = 28;
+  ws.getRow(footerRow + 2).height = 28;
 
   return wb;
 }
@@ -497,9 +672,26 @@ export async function buildTimesheetExcelCopy(params: BuildTimesheetExcelParams)
     ws.getRow(hiddenRowNum).hidden = true;
   }
 
+  // Append live-formula summary columns to the right of dayEndCol only if empty in template
+  const summaryStartCol = layout.dayEndCol + 1;
+  let templateHasTrailingSummary = false;
+  for (let c = summaryStartCol; c < summaryStartCol + SUMMARY_HEADERS.length; c += 1) {
+    for (let r = layout.rangeHeaderRow; r <= layout.weekdayRow; r += 1) {
+      if (extractCellText(ws.getCell(r, c)).trim().length > 0) {
+        templateHasTrailingSummary = true;
+        break;
+      }
+    }
+    if (templateHasTrailingSummary) break;
+  }
+  if (!templateHasTrailingSummary) {
+    writeSummaryHeaders(ws, layout.rangeHeaderRow, layout.weekdayRow, summaryStartCol);
+  }
+
   // Fill matched template rows (and keep fullName/position/employeeCode in sync with DB)
   for (const row of matchedRows) {
     const r = row.rowNumber!;
+    const isMismatch = row.summary ? row.summary.mismatchStatus !== 'MATCH' : false;
     if (extractCellText(ws.getCell(r, layout.fullNameCol)) !== row.fullName) {
       ws.getCell(r, layout.fullNameCol).value = row.fullName;
     }
@@ -509,13 +701,32 @@ export async function buildTimesheetExcelCopy(params: BuildTimesheetExcelParams)
     if (extractCellText(ws.getCell(r, layout.employeeCodeCol)) !== row.employeeCode) {
       ws.getCell(r, layout.employeeCodeCol).value = row.employeeCode;
     }
+    if (isMismatch) {
+      for (let c = 1; c <= layout.employeeCodeCol; c += 1) {
+        ws.getCell(r, c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+      }
+    }
     row.dayValues.forEach((val, idx) => {
       const cell = ws.getCell(r, visibleStartCol + idx);
       cell.value = val || null;
       cell.font = { name: FONT_NAME, size: 10, bold: true };
+      if (isMismatch) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+      }
       cell.alignment = { horizontal: 'center', vertical: 'middle' };
       cell.border = THIN_BORDER;
     });
+    if (!templateHasTrailingSummary) {
+      writeSummaryCellsForRow(
+        ws,
+        r,
+        visibleStartCol,
+        layout.dayEndCol,
+        summaryStartCol,
+        params.period.standardWorkDays,
+        row.summary,
+      );
+    }
   }
 
   // Append any extra active employees not in the template right after dataEndRow
@@ -525,6 +736,7 @@ export async function buildTimesheetExcelCopy(params: BuildTimesheetExcelParams)
     for (let i = 0; i < appendedRows.length; i += 1) {
       const row = appendedRows[i]!;
       const targetRowNum = insertStart + i;
+      const isMismatch = row.summary ? row.summary.mismatchStatus !== 'MATCH' : false;
       ws.spliceRows(targetRowNum, 0, []);
       const newRow = ws.getRow(targetRowNum);
       newRow.height = styleSourceRow.height || 22.5;
@@ -540,6 +752,9 @@ export async function buildTimesheetExcelCopy(params: BuildTimesheetExcelParams)
       for (let c = 1; c <= layout.employeeCodeCol; c += 1) {
         const cell = ws.getCell(targetRowNum, c);
         cell.font = { name: FONT_NAME, size: 10 };
+        if (isMismatch) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+        }
         cell.border = THIN_BORDER;
         cell.alignment = {
           horizontal: c === layout.fullNameCol || c === layout.positionCol ? 'left' : 'center',
@@ -551,9 +766,24 @@ export async function buildTimesheetExcelCopy(params: BuildTimesheetExcelParams)
         const cell = ws.getCell(targetRowNum, visibleStartCol + idx);
         cell.value = val || null;
         cell.font = { name: FONT_NAME, size: 10, bold: true };
+        if (isMismatch) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+        }
         cell.alignment = { horizontal: 'center', vertical: 'middle' };
         cell.border = THIN_BORDER;
       });
+
+      if (!templateHasTrailingSummary) {
+        writeSummaryCellsForRow(
+          ws,
+          targetRowNum,
+          visibleStartCol,
+          layout.dayEndCol,
+          summaryStartCol,
+          params.period.standardWorkDays,
+          row.summary,
+        );
+      }
     }
   }
 

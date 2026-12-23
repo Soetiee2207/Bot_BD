@@ -62,6 +62,7 @@ export const timesheetService = {
     employeeId: string;
     workDate: string;
     overrideValue: string;
+    sourceCode?: string | null;
     note?: string | null;
   }): Promise<void> {
     await apiClient.put('/timesheets/cells', payload);

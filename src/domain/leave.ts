@@ -1,4 +1,5 @@
 import { dayCountByYear, inclusiveDayCount } from './calendar.js';
+import { computeTimesheetCell } from './timesheet.js';
 
 /**
  * Leave amounts are stored as INTEGER "units" where 1 unit = 0.5 day (one buổi).
@@ -95,71 +96,17 @@ export interface TimesheetCellComputeInput {
     session: LeaveSession;
     compHours?: number | null;
   }>;
-  overtimeHours: number;
+  overtimeHours?: number;
   manualOverride?: string | null;
+  manualSourceCode?: string | null;
 }
 
 /**
- * Computes the attendance cell symbol for Bảng chấm công:
- * - Normal workday (<= today, or fillFutureWorkdays): `+`
- * - Leaves (NP, 1/2NP, NT, OL, L, BL, BT, BH, TS, CT): identical to WorkSchedule
- * - Compensatory leave (`COMPENSATORY` / xnb): `-<hours>` (e.g. `-4`, `-2.5`)
- * - Overtime (`tc`): `+<hours>` (e.g. `+4`, `+2.5`)
- * - Manual override (if set by HR/Admin): takes highest precedence
+ * Computes the canonical HRM_System attendance cell symbol for Bảng chấm công.
+ * Delegates to `computeTimesheetCell` so there is a single source of truth.
  */
 export function formatTimesheetCellSymbol(input: TimesheetCellComputeInput): string {
-  const override = input.manualOverride?.trim();
-  if (override) return override;
-
-  let compHoursTotal = 0;
-  const nonCompTokens: string[] = [];
-
-  for (const lv of input.approvedLeaves) {
-    if (lv.leaveType === 'COMPENSATORY') {
-      const hrs =
-        lv.compHours !== undefined && lv.compHours !== null && lv.compHours > 0
-          ? lv.compHours
-          : lv.session === 'FULL_DAY'
-            ? 8
-            : 4;
-      compHoursTotal += hrs;
-    } else {
-      const sym = formatLeaveExcelSymbol(lv.leaveType, lv.session, lv.compHours);
-      if (!nonCompTokens.includes(sym)) {
-        nonCompTokens.push(sym);
-      }
-    }
-  }
-
-  compHoursTotal = Math.round(compHoursTotal * 100) / 100;
-  const otHours = Math.round(Math.max(0, input.overtimeHours) * 100) / 100;
-
-  if (nonCompTokens.length > 0) {
-    const parts = [nonCompTokens.join('/')];
-    if (otHours > 0) parts.push(`+${formatCompHoursNumber(otHours)}`);
-    if (compHoursTotal > 0) parts.push(`-${formatCompHoursNumber(compHoursTotal)}`);
-    return parts.join(' ');
-  }
-
-  if (compHoursTotal > 0 && otHours > 0) {
-    return `-${formatCompHoursNumber(compHoursTotal)} +${formatCompHoursNumber(otHours)}`;
-  }
-  if (compHoursTotal > 0) {
-    return `-${formatCompHoursNumber(compHoursTotal)}`;
-  }
-  if (otHours > 0) {
-    return `+${formatCompHoursNumber(otHours)}`;
-  }
-
-  if (input.defaultIsWeeklyOff && !input.isSwappedWorkday) {
-    return 'NT';
-  }
-
-  if (input.isPastOrToday || input.fillFutureWorkdays) {
-    return '+';
-  }
-
-  return '';
+  return computeTimesheetCell(input).symbol;
 }
 
 export const LEAVE_SESSION_LABELS: Record<LeaveSession, string> = {

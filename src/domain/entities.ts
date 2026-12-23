@@ -369,7 +369,7 @@ export interface TimesheetPeriodRecord {
   id: string;
   templateId: string;
   department: string;
-  periodKey: string; // YYYY-MM (representing 21/(M-1) -> 21/M)
+  periodKey: string; // YYYY-MM (representing 21/(M-1) -> 20/M)
   year: number;
   month: number;
   startDate: string; // YYYY-MM-DD
@@ -386,6 +386,7 @@ export interface TimesheetCellOverride {
   employeeId: string;
   workDate: string; // YYYY-MM-DD
   overrideValue: string;
+  sourceCode: string | null;
   note: string | null;
   updatedBy: string | null;
   createdAt: string;

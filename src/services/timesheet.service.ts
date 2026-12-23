@@ -7,10 +7,15 @@ import {
   LEAVE_SESSION_LABELS,
   LEAVE_TYPE_LABELS,
   formatLeaveExcelSymbol,
-  formatTimesheetCellSymbol,
   type LeaveSession,
   type LeaveType,
 } from '../domain/leave.js';
+import {
+  computeEmployeeTimesheetTotals,
+  computeTimesheetCell,
+  evaluateManualTimesheetSymbol,
+  type TimesheetRowSummary,
+} from '../domain/timesheet.js';
 import type { BackupService } from '../integrations/backup/backup.service.js';
 import {
   listTimesheetPeriodKeysForRange,
@@ -81,6 +86,10 @@ export interface TimesheetTemplateSummary {
 export interface TimesheetDayCellView {
   date: string;
   value: string;
+  sourceCode: string | null;
+  workValue: number;
+  leaveValue: number;
+  holidayValue: number;
   isPastOrToday: boolean;
   isManualOverride: boolean;
   overrideNote: string | null;
@@ -104,13 +113,18 @@ export interface TimesheetDayCellView {
   }>;
 }
 
-export interface TimesheetRowSummary {
-  workDays: number;
-  npDays: number;
-  ntDays: number;
-  otherLeaveDays: number;
-  overtimeHours: number;
-  compLeaveHours: number;
+export type { TimesheetRowSummary };
+
+export interface TimesheetCompanySummary {
+  totalEmployees: number;
+  matchCount: number;
+  mismatchCount: number;
+  underCount: number;
+  overCount: number;
+  totalActualWorkDays: number;
+  totalPaidLeaveDays: number;
+  totalOvertimeHours: number;
+  totalCompLeaveHours: number;
 }
 
 export interface TimesheetRowView {
@@ -121,6 +135,7 @@ export interface TimesheetRowView {
   position: string;
   teamName: string | null;
   employeeCode: string;
+  hasManualOverride: boolean;
   cells: TimesheetDayCellView[];
   summary: TimesheetRowSummary;
 }
@@ -131,6 +146,7 @@ export interface TimesheetPeriodViewResponse {
   today: string;
   period: TimesheetPeriodRange;
   template: TimesheetTemplateSummary | null;
+  companySummary: TimesheetCompanySummary;
   rows: TimesheetRowView[];
   lastSyncedAt: string | null;
 }
@@ -511,12 +527,9 @@ export class TimesheetService {
       }
       matchKeys.push(`name:${normalizeEmployeeNameKey(seed.fullName)}`);
 
-      let workDays = 0;
-      let npDays = 0;
-      let ntDays = 0;
-      let otherLeaveDays = 0;
       let overtimeHours = 0;
       let compLeaveHours = 0;
+      let hasManualOverride = false;
 
       const cells: TimesheetDayCellView[] = period.days.map((d) => {
         const isPastOrToday = d.date <= today;
@@ -531,7 +544,7 @@ export class TimesheetService {
         const isSwappedWorkday = matchKeys.some((k) => swappedWorkdayKeys.has(`${k}:${d.date}`));
 
         const otSum = Math.round(dayOt.reduce((acc, r) => acc + r.hours, 0) * 100) / 100;
-        const value = formatTimesheetCellSymbol({
+        const computed = computeTimesheetCell({
           isPastOrToday,
           fillFutureWorkdays,
           defaultIsWeeklyOff,
@@ -543,9 +556,12 @@ export class TimesheetService {
           })),
           overtimeHours: otSum,
           manualOverride: manualOv?.overrideValue ?? null,
+          manualSourceCode: manualOv?.sourceCode ?? null,
         });
 
-        // Accumulate quick web summary stats
+        if (manualOv) hasManualOverride = true;
+
+        // Track actual overtime hours and comp-leave hours from approved records
         overtimeHours += otSum;
         for (const lv of dayLeaves) {
           if (lv.request.leaveType === 'COMPENSATORY') {
@@ -555,31 +571,16 @@ export class TimesheetService {
                 : lv.request.session === 'FULL_DAY'
                   ? 8
                   : 4;
-          } else if (lv.request.leaveType === 'ANNUAL') {
-            npDays += lv.request.session === 'FULL_DAY' ? 1 : 0.5;
-          } else if (lv.request.leaveType === 'WEEKLY') {
-            ntDays += lv.request.session === 'FULL_DAY' ? 1 : 0.5;
-          } else {
-            otherLeaveDays += lv.request.session === 'FULL_DAY' ? 1 : 0.5;
-          }
-        }
-        if (value === '+' || /^\+\d/.test(value)) {
-          workDays += 1;
-        } else if (value === 'NT' && dayLeaves.length === 0) {
-          ntDays += 1;
-        } else if (/^1\/2/.test(value) && !value.includes('/1/2')) {
-          workDays += 0.5;
-        } else if (/^-\d/.test(value)) {
-          // Partial comp leave on a workday still counts remaining fraction or full presence adjusted by hours
-          const hrs = Number(value.slice(1));
-          if (Number.isFinite(hrs) && hrs < 8) {
-            workDays += Math.max(0, Math.round((1 - hrs / 8) * 100) / 100);
           }
         }
 
         return {
           date: d.date,
-          value,
+          value: computed.symbol,
+          sourceCode: computed.sourceCode,
+          workValue: computed.workValue,
+          leaveValue: computed.leaveValue,
+          holidayValue: computed.holidayValue,
           isPastOrToday,
           isManualOverride: Boolean(manualOv),
           overrideNote: manualOv?.note ?? null,
@@ -601,6 +602,19 @@ export class TimesheetService {
         };
       });
 
+      const summary = computeEmployeeTimesheetTotals(
+        cells.map((c) => ({
+          symbol: c.value,
+          sourceCode: c.sourceCode,
+          workValue: c.workValue,
+          leaveValue: c.leaveValue,
+          holidayValue: c.holidayValue,
+        })),
+        period.standardWorkDays,
+        overtimeHours,
+        compLeaveHours,
+      );
+
       return {
         rowNumber: seed.rowNumber,
         stt: rIdx + 1,
@@ -609,15 +623,9 @@ export class TimesheetService {
         position: seed.position,
         teamName: seed.teamName,
         employeeCode: seed.employeeCode,
+        hasManualOverride,
         cells,
-        summary: {
-          workDays: Math.round(workDays * 100) / 100,
-          npDays: Math.round(npDays * 100) / 100,
-          ntDays: Math.round(ntDays * 100) / 100,
-          otherLeaveDays: Math.round(otherLeaveDays * 100) / 100,
-          overtimeHours: Math.round(overtimeHours * 100) / 100,
-          compLeaveHours: Math.round(compLeaveHours * 100) / 100,
-        },
+        summary,
       };
     });
 
@@ -647,12 +655,47 @@ export class TimesheetService {
     });
     const periodRec = this.timesheets.findPeriod(tpl?.department ?? params.department, period.periodKey);
 
+    let matchCount = 0;
+    let mismatchCount = 0;
+    let underCount = 0;
+    let overCount = 0;
+    let totalActualWorkDays = 0;
+    let totalPaidLeaveDays = 0;
+    let totalOvertimeHours = 0;
+    let totalCompLeaveHours = 0;
+    for (const r of rows) {
+      if (r.summary.mismatchStatus === 'MATCH') {
+        matchCount += 1;
+      } else {
+        mismatchCount += 1;
+        if (r.summary.mismatchStatus === 'UNDER') underCount += 1;
+        else overCount += 1;
+      }
+      totalActualWorkDays += r.summary.actualWorkDays;
+      totalPaidLeaveDays += r.summary.paidLeaveDays;
+      totalOvertimeHours += r.summary.overtimeHours;
+      totalCompLeaveHours += r.summary.compLeaveHours;
+    }
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+
     return {
       hasTemplate: Boolean(tpl),
       department: tpl?.department ?? params.department,
       today,
       period,
       template: tpl ? this.summarizeTemplate(tpl) : null,
+      companySummary: {
+        totalEmployees: rows.length,
+        matchCount,
+        mismatchCount,
+        underCount,
+        overCount,
+        totalActualWorkDays: round2(totalActualWorkDays),
+        totalPaidLeaveDays: round2(totalPaidLeaveDays),
+        totalOvertimeHours: round2(totalOvertimeHours),
+        totalCompLeaveHours: round2(totalCompLeaveHours),
+      },
       rows,
       lastSyncedAt: periodRec?.lastSyncedAt ?? null,
     };
@@ -684,6 +727,7 @@ export class TimesheetService {
       position: r.position,
       employeeCode: r.employeeCode,
       dayValues: r.cells.map((c) => c.value),
+      summary: r.summary,
     }));
 
     const buffer = await buildTimesheetExcelCopy({
@@ -762,6 +806,7 @@ export class TimesheetService {
       employeeId: string;
       workDate: string;
       overrideValue: string;
+      sourceCode?: string | null;
       note?: string | null;
     },
     ctx: ActorContext,
@@ -770,9 +815,18 @@ export class TimesheetService {
     if (!emp) {
       throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
     }
-    const cleanVal = params.overrideValue.trim();
-    if (!cleanVal || cleanVal.length > 20) {
+    const rawVal = params.overrideValue.trim();
+    if (!rawVal || rawVal.length > 20) {
       throw new ValidationError('Ký hiệu chấm công không hợp lệ (tối đa 20 ký tự).');
+    }
+
+    let computed;
+    try {
+      computed = evaluateManualTimesheetSymbol(rawVal, params.sourceCode);
+    } catch (err) {
+      throw new ValidationError(
+        err instanceof Error ? err.message : 'Ký hiệu chấm công không hợp lệ.',
+      );
     }
 
     const now = this.clock.now().toISOString();
@@ -782,7 +836,8 @@ export class TimesheetService {
         department: params.department.trim(),
         employeeId: emp.id,
         workDate: params.workDate,
-        overrideValue: cleanVal,
+        overrideValue: computed.symbol,
+        sourceCode: computed.sourceCode,
         note: params.note?.trim() || null,
         updatedBy: ctx.adminId,
         createdAt: now,
@@ -792,7 +847,12 @@ export class TimesheetService {
         ctx,
         AUDIT_ACTIONS.TIMESHEET_CELL_OVERRIDDEN,
         { type: 'timesheet_cell', id: `${emp.employeeCode}:${params.workDate}` },
-        { employeeCode: emp.employeeCode, workDate: params.workDate, overrideValue: cleanVal },
+        {
+          employeeCode: emp.employeeCode,
+          workDate: params.workDate,
+          overrideValue: computed.symbol,
+          sourceCode: computed.sourceCode,
+        },
       );
     });
 

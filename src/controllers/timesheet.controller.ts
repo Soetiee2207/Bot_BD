@@ -51,6 +51,7 @@ const cellOverrideBodySchema = z.object({
   employeeId: z.string().trim().min(1, 'employeeId là bắt buộc.').max(64),
   workDate: isoDateSchema,
   overrideValue: z.string().trim().min(1, 'Ký hiệu chấm công là bắt buộc.').max(20),
+  sourceCode: z.string().trim().max(40).nullish(),
   note: z.string().trim().max(255).nullish(),
 });
 
@@ -175,6 +176,7 @@ export class TimesheetController {
         employeeId: body.employeeId,
         workDate: body.workDate,
         overrideValue: body.overrideValue,
+        sourceCode: body.sourceCode ?? null,
         note: body.note ?? null,
       },
       request.actor!,

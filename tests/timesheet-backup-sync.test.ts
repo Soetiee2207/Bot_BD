@@ -37,38 +37,40 @@ afterEach(() => {
   }
 });
 
-describe('Timesheet 21->21 period calendar & symbols', () => {
-  it('resolves 21st prev month -> 21st current month across leap/non-leap & cross-year boundaries', () => {
+describe('Timesheet 21->20 period calendar & symbols', () => {
+  it('resolves 21st prev month -> 20th current month across leap/non-leap & cross-year boundaries', () => {
     const dec = resolveTimesheetPeriod({ year: 2026, month: 12 });
     expect(dec.periodKey).toBe('2026-12');
     expect(dec.startDate).toBe('2026-11-21');
-    expect(dec.endDate).toBe('2026-12-21');
-    expect(dec.days).toHaveLength(31); // Nov has 30 days -> 21..30 (10) + 1..21 (21) = 31
+    expect(dec.endDate).toBe('2026-12-20');
+    expect(dec.days).toHaveLength(30); // Nov has 30 days -> 21..30 (10) + 1..20 (20) = 30
+    expect(dec.totalDays).toBe(30);
+    expect(dec.standardWorkDays).toBe(30 - dec.sundayCount);
 
     const jan = resolveTimesheetPeriod({ year: 2027, month: 1 });
     expect(jan.startDate).toBe('2026-12-21');
-    expect(jan.endDate).toBe('2027-01-21');
-    expect(jan.days).toHaveLength(32); // Dec has 31 days -> 21..31 (11) + 1..21 (21) = 32
+    expect(jan.endDate).toBe('2027-01-20');
+    expect(jan.days).toHaveLength(31); // Dec has 31 days -> 21..31 (11) + 1..20 (20) = 31
+    expect(jan.sundayCount).toBe(4);
+    expect(jan.standardWorkDays).toBe(27);
 
     const marNonLeap = resolveTimesheetPeriod({ year: 2026, month: 3 });
     expect(marNonLeap.startDate).toBe('2026-02-21');
-    expect(marNonLeap.endDate).toBe('2026-03-21');
-    expect(marNonLeap.days).toHaveLength(29); // Feb 2026 has 28 days -> 8 + 21 = 29
+    expect(marNonLeap.endDate).toBe('2026-03-20');
+    expect(marNonLeap.days).toHaveLength(28); // Feb 2026 has 28 days -> 8 + 20 = 28
 
     const marLeap = resolveTimesheetPeriod({ year: 2028, month: 3 });
-    expect(marLeap.days).toHaveLength(30); // Feb 2028 has 29 days -> 9 + 21 = 30
+    expect(marLeap.days).toHaveLength(29); // Feb 2028 has 29 days -> 9 + 20 = 29
   });
 
-  it('returns both overlapping periods when a date falls on the 21st', () => {
-    expect(listTimesheetPeriodKeysForRange('2026-12-21', '2026-12-21')).toEqual([
-      '2026-12',
-      '2027-01',
-    ]);
+  it('assigns each date to strictly one period (day 20 -> current, day 21 -> next)', () => {
+    expect(listTimesheetPeriodKeysForRange('2026-12-20', '2026-12-20')).toEqual(['2026-12']);
+    expect(listTimesheetPeriodKeysForRange('2026-12-21', '2026-12-21')).toEqual(['2027-01']);
     expect(listTimesheetPeriodKeysForRange('2026-12-05', '2026-12-05')).toEqual(['2026-12']);
     expect(listTimesheetPeriodKeysForRange('2026-12-22', '2026-12-22')).toEqual(['2027-01']);
   });
 
-  it('formats timesheet symbols accurately (+, NT, NP, 1/2NP, -hours, +hours, combined)', () => {
+  it('formats canonical HRM_System timesheet symbols accurately (+, O, P, 1/2P, 1/2)', () => {
     expect(
       formatTimesheetCellSymbol({
         isPastOrToday: true,
@@ -94,7 +96,7 @@ describe('Timesheet 21->21 period calendar & symbols', () => {
         approvedLeaves: [],
         overtimeHours: 0,
       }),
-    ).toBe('NT');
+    ).toBe('O');
 
     expect(
       formatTimesheetCellSymbol({
@@ -103,7 +105,7 @@ describe('Timesheet 21->21 period calendar & symbols', () => {
         approvedLeaves: [{ leaveType: 'COMPENSATORY', session: 'AFTERNOON', compHours: 4 }],
         overtimeHours: 0,
       }),
-    ).toBe('-4');
+    ).toBe('1/2');
 
     expect(
       formatTimesheetCellSymbol({
@@ -112,7 +114,7 @@ describe('Timesheet 21->21 period calendar & symbols', () => {
         approvedLeaves: [],
         overtimeHours: 2.5,
       }),
-    ).toBe('+2.5');
+    ).toBe('+');
 
     expect(
       formatTimesheetCellSymbol({
@@ -121,7 +123,7 @@ describe('Timesheet 21->21 period calendar & symbols', () => {
         approvedLeaves: [{ leaveType: 'ANNUAL', session: 'MORNING', compHours: null }],
         overtimeHours: 2,
       }),
-    ).toBe('1/2NP +2');
+    ).toBe('1/2P');
   });
 
   it('translates cross-platform WSL <-> Windows storage paths safely', () => {
@@ -330,28 +332,38 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
     const dec03WsCell = emp1WsRow.cells.find((c) => c.date === '2026-12-03')!;
     expect(dec03WsCell.overtimeHours).toBe(3);
 
-    // Verify Timesheet reflects +, +3, -4, 1/2NP +2, NT accurately
+    // Verify Timesheet reflects canonical HRM_System symbols (+, 1/2, 1/2P, O) and separate overtimeHours
     const tsView = await container.services.timesheets.getPeriodView({
       department: 'BD',
       year: 2026,
       month: 12,
     });
     expect(tsView.period.startDate).toBe('2026-11-21');
-    expect(tsView.period.endDate).toBe('2026-12-21');
+    expect(tsView.period.endDate).toBe('2026-12-20');
 
     const emp1TsRow = tsView.rows.find((r) => r.employeeCode === '2001')!;
     expect(emp1TsRow.cells.find((c) => c.date === '2026-12-01')?.value).toBe('+');
-    expect(emp1TsRow.cells.find((c) => c.date === '2026-12-03')?.value).toBe('+3');
-    expect(emp1TsRow.cells.find((c) => c.date === '2026-12-04')?.value).toBe('-4');
-    // 2026-11-29 is Sunday -> default NT from WorkSchedule
-    expect(emp1TsRow.cells.find((c) => c.date === '2026-11-29')?.value).toBe('NT');
+    const dec03Cell = emp1TsRow.cells.find((c) => c.date === '2026-12-03')!;
+    expect(dec03Cell.value).toBe('+');
+    expect(dec03Cell.overtimeHours).toBe(3);
+    const dec04Cell = emp1TsRow.cells.find((c) => c.date === '2026-12-04')!;
+    expect(dec04Cell.value).toBe('1/2');
+    expect(dec04Cell.workValue).toBe(0.5);
+    // 2026-11-29 is Sunday -> default NT from WorkSchedule mapped to O with sourceCode NT
+    const sunCell = emp1TsRow.cells.find((c) => c.date === '2026-11-29')!;
+    expect(sunCell.value).toBe('O');
+    expect(sunCell.sourceCode).toBe('NT');
     // Future date 2026-12-10 -> empty when fillFutureWorkdays=false
     expect(emp1TsRow.cells.find((c) => c.date === '2026-12-10')?.value).toBe('');
 
     const emp2TsRow = tsView.rows.find((r) => r.employeeCode === '2002')!;
-    expect(emp2TsRow.cells.find((c) => c.date === '2026-12-02')?.value).toBe('1/2NP +2');
+    const emp2Dec02Cell = emp2TsRow.cells.find((c) => c.date === '2026-12-02')!;
+    expect(emp2Dec02Cell.value).toBe('1/2P');
+    expect(emp2Dec02Cell.overtimeHours).toBe(2);
+    expect(emp2Dec02Cell.workValue).toBe(0.5);
+    expect(emp2Dec02Cell.leaveValue).toBe(0.5);
 
-    // Manual override + reset
+    // Manual override CT normalizes to `+` with sourceCode `CT` + reset
     container.services.timesheets.setCellOverride(
       { department: 'BD', employeeId: emp1.id, workDate: '2026-12-01', overrideValue: 'CT', note: 'Đi tỉnh' },
       SYSTEM_ACTOR,
@@ -361,15 +373,16 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
       year: 2026,
       month: 12,
     });
-    expect(
-      tsOverridden.rows.find((r) => r.employeeCode === '2001')!.cells.find((c) => c.date === '2026-12-01')?.value,
-    ).toBe('CT');
+    const ovCell = tsOverridden.rows.find((r) => r.employeeCode === '2001')!.cells.find((c) => c.date === '2026-12-01')!;
+    expect(ovCell.value).toBe('+');
+    expect(ovCell.sourceCode).toBe('CT');
+    expect(ovCell.workValue).toBe(1);
     container.services.timesheets.clearCellOverride(
       { department: 'BD', employeeId: emp1.id, workDate: '2026-12-01' },
       SYSTEM_ACTOR,
     );
 
-    // 4. Verify Excel export (and test real template if available on machine)
+    // 4. Verify Excel export contains live formulas (COUNTIF / SUM)
     const exported = await container.services.timesheets.exportPeriodExcel({
       department: 'BD',
       periodKey: '2026-12',
@@ -378,6 +391,11 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
     const exportedWb = new ExcelJS.Workbook();
     await exportedWb.xlsx.load(exported.buffer as unknown as ExcelJS.Buffer);
     expect(exportedWb.worksheets.length).toBeGreaterThan(0);
+    const expWs = exportedWb.worksheets[0]!;
+    const stdHeader = expWs.getCell(5, 5 + tsView.period.days.length).value;
+    expect(String(stdHeader)).toContain('CÔNG');
+    const workedFormulaCell = expWs.getCell(9, 5 + tsView.period.days.length + 1).value;
+    expect(workedFormulaCell).toHaveProperty('formula');
 
     // Verify mirrored files in Google Drive Desktop dir & Drive API mock
     await container.integrations.backup.flushPendingMirrors();
@@ -463,13 +481,13 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
     const ws = outWb.getWorksheet('BP.BẢO DƯỠNG')!;
     expect(ws.getCell('C3').value).toBe(2026);
     expect(ws.getCell('C4').value).toBe(12);
-    // For 31 days ending at col 55 (BC), first visible day is col 25 (Y)
-    expect(ws.getColumn(24).hidden).toBe(true);
-    expect(ws.getColumn(25).hidden).toBe(false);
-    expect(ws.getCell(9, 25).value).toBe('+');
-    expect(ws.getCell(9, 26).value).toBe('NT');
-    expect(ws.getCell(9, 27).value).toBe('+3');
-    expect(ws.getCell(9, 28).value).toBe('-4');
+    // For 30 days (2026-11-21..2026-12-20) ending at col 55 (BC), first visible day is col 26 (Z)
+    expect(ws.getColumn(25).hidden).toBe(true);
+    expect(ws.getColumn(26).hidden).toBe(false);
+    expect(ws.getCell(9, 26).value).toBe('+');
+    expect(ws.getCell(9, 27).value).toBe('NT');
+    expect(ws.getCell(9, 28).value).toBe('+3');
+    expect(ws.getCell(9, 29).value).toBe('-4');
   });
 
   it('keeps Google Drive files and cleans orphan temp files when BACKUP_KEEP_DRIVE_ON_CLEANUP=true', async () => {

@@ -40,6 +40,7 @@ interface OverrideRow {
   employee_id: string;
   work_date: string;
   override_value: string;
+  source_code: string | null;
   note: string | null;
   updated_by: string | null;
   created_at: string;
@@ -86,6 +87,7 @@ function mapOverride(row: OverrideRow): TimesheetCellOverride {
     employeeId: row.employee_id,
     workDate: row.work_date,
     overrideValue: row.override_value,
+    sourceCode: row.source_code ?? null,
     note: row.note,
     updatedBy: row.updated_by,
     createdAt: row.created_at,
@@ -215,10 +217,11 @@ export class TimesheetRepository {
     this.db
       .prepare(
         `INSERT INTO timesheet_cell_overrides (
-          id, department, employee_id, work_date, override_value, note, updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, department, employee_id, work_date, override_value, source_code, note, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(department, employee_id, work_date) DO UPDATE SET
           override_value = excluded.override_value,
+          source_code = excluded.source_code,
           note = excluded.note,
           updated_by = excluded.updated_by,
           updated_at = excluded.updated_at`,
@@ -229,6 +232,7 @@ export class TimesheetRepository {
         override.employeeId,
         override.workDate,
         override.overrideValue,
+        override.sourceCode,
         override.note,
         override.updatedBy,
         override.createdAt,

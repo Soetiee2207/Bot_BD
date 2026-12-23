@@ -25,7 +25,10 @@ export interface TimesheetPeriodRange {
   prevYear: number;
   prevMonth: number;
   startDate: string; // YYYY-MM-DD (21st of previous month)
-  endDate: string;   // YYYY-MM-DD (21st of current month)
+  endDate: string;   // YYYY-MM-DD (20th of current month)
+  totalDays: number;
+  sundayCount: number;
+  standardWorkDays: number;
   headerRangeLabel: string;
   days: TimesheetDayMeta[];
   monthGroups: TimesheetMonthGroup[];
@@ -43,9 +46,15 @@ export interface TimesheetTemplateSummary {
   updatedAt: string;
 }
 
+export type TimesheetMismatchStatus = 'MATCH' | 'UNDER' | 'OVER';
+
 export interface TimesheetDayCell {
   date: string;
   value: string;
+  sourceCode: string | null;
+  workValue: number;
+  leaveValue: number;
+  holidayValue: number;
   isPastOrToday: boolean;
   isManualOverride: boolean;
   overrideNote: string | null;
@@ -70,12 +79,33 @@ export interface TimesheetDayCell {
 }
 
 export interface TimesheetRowSummary {
-  workDays: number;
-  npDays: number;
+  standardWorkDays: number;
+  workedDays: number;
+  paidLeaveDays: number;
+  holidayDays: number;
+  unpaidOffDays: number;
   ntDays: number;
-  otherLeaveDays: number;
+  otherOffDays: number;
+  actualWorkDays: number;
+  variance: number;
+  mismatchStatus: TimesheetMismatchStatus;
   overtimeHours: number;
   compLeaveHours: number;
+  workDays: number;
+  npDays: number;
+  otherLeaveDays: number;
+}
+
+export interface TimesheetCompanySummary {
+  totalEmployees: number;
+  matchCount: number;
+  mismatchCount: number;
+  underCount: number;
+  overCount: number;
+  totalActualWorkDays: number;
+  totalPaidLeaveDays: number;
+  totalOvertimeHours: number;
+  totalCompLeaveHours: number;
 }
 
 export interface TimesheetRow {
@@ -86,6 +116,7 @@ export interface TimesheetRow {
   position: string;
   teamName: string | null;
   employeeCode: string;
+  hasManualOverride: boolean;
   cells: TimesheetDayCell[];
   summary: TimesheetRowSummary;
 }
@@ -96,6 +127,7 @@ export interface TimesheetPeriodViewResponse {
   today: string;
   period: TimesheetPeriodRange;
   template: TimesheetTemplateSummary | null;
+  companySummary: TimesheetCompanySummary;
   rows: TimesheetRow[];
   lastSyncedAt: string | null;
 }
