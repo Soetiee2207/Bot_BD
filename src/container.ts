@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { AppConfig } from './config/env.js';
 import type { Db } from './database/connection.js';
 import type { ZaloBot } from './domain/entities.js';
@@ -40,6 +41,10 @@ import {
   GoogleDriveClient,
   type GoogleDriveClientPort,
 } from './integrations/google-drive/google-drive.client.js';
+import {
+  createTemplateStorageAdapter,
+  type FileStorageAdapter,
+} from './integrations/storage/file-storage.adapter.js';
 import { getWorkScheduleWeekRangeForDate } from './integrations/work-schedules/work-schedule.calendar.js';
 import { addDaysIso, todayIn } from './domain/calendar.js';
 import { WeeklyReportScheduler } from './integrations/weekly-reports/weekly-report.scheduler.js';
@@ -113,6 +118,7 @@ export interface AppContainer {
     weeklyReportScheduler: WeeklyReportScheduler | null;
     workReportDeadlineScheduler: WorkReportDeadlineScheduler;
     backup: BackupService;
+    templateStorage: FileStorageAdapter;
     dailyMaintenanceScheduler: DailyMaintenanceScheduler | null;
     publicTunnel: CloudflareTunnelService;
   };
@@ -211,6 +217,14 @@ export function createContainer(
           })
         : null;
 
+  const templateStorage: FileStorageAdapter = createTemplateStorageAdapter({
+    provider: config.storage?.provider ?? 'local',
+    localRootDir: path.resolve(config.workSchedule.storageDir, '..'),
+    supabaseUrl: config.storage?.supabaseUrl ?? null,
+    supabaseServiceRoleKey: config.storage?.supabaseServiceRoleKey ?? null,
+    supabaseBucket: config.storage?.supabaseBucket ?? 'bot-baoduong-templates',
+  });
+
   const backupService = new BackupService(
     db,
     audit,
@@ -260,6 +274,7 @@ export function createContainer(
     },
     overtimeRepo,
     backupService,
+    templateStorage,
   );
   const overtime = new OvertimeService(db, overtimeRepo, employeesRepo, audit, clock);
   const timesheets = new TimesheetService(
@@ -276,6 +291,7 @@ export function createContainer(
       businessTimezone: config.businessTimezone,
     },
     backupService,
+    templateStorage,
   );
   const leaveRequests = new LeaveRequestService(
     db,
@@ -314,6 +330,7 @@ export function createContainer(
     },
     workSchedules,
     backupService,
+    templateStorage,
   );
 
   // 3-way synchronization hooks:
@@ -516,6 +533,7 @@ export function createContainer(
       ai: aiCfg,
     },
     backupService,
+    templateStorage,
   );
 
   const publicTunnel = new CloudflareTunnelService(config.port);
@@ -572,6 +590,7 @@ export function createContainer(
       weeklyReportScheduler,
       workReportDeadlineScheduler,
       backup: backupService,
+      templateStorage,
       dailyMaintenanceScheduler,
       publicTunnel,
     },

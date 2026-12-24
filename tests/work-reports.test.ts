@@ -295,11 +295,11 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     // Upload base templates & protect them against deletion
     const reportTplBuf = await createMinimalDailyReportTemplateBuffer();
     const planTplBuf = await createMinimalDailyPlanTemplateBuffer();
-    const reportTpl = container.services.workReports.uploadTemplate(
+    const reportTpl = await container.services.workReports.uploadTemplate(
       { templateKind: 'DAILY_REPORT', name: 'Mẫu BC 2026', fileName: 'bc_base.xlsx', contentBase64: reportTplBuf.toString('base64') },
       adminActor,
     );
-    container.services.workReports.uploadTemplate(
+    await container.services.workReports.uploadTemplate(
       { templateKind: 'DAILY_PLAN', name: 'Mẫu KH 2026', fileName: 'kh_base.xlsx', contentBase64: planTplBuf.toString('base64') },
       adminActor,
     );
@@ -1326,7 +1326,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     tplWs.getRow(12).values = ['BẢO VỆ THỰC VẬT', '5h00-9h00', 'C. Luyến'];
     const tplBuf = Buffer.from(await tplWb.xlsx.writeBuffer());
 
-    container.services.workReports.uploadTemplate(
+    await container.services.workReports.uploadTemplate(
       { templateKind: 'DAILY_PLAN', name: 'KH Test', fileName: 'kh_test.xlsx', contentBase64: tplBuf.toString('base64') },
       adminActor,
     );

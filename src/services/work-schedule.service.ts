@@ -20,6 +20,11 @@ import {
   type ParsedWorkScheduleTemplate,
 } from '../integrations/work-schedules/work-schedule.excel.js';
 import type { BackupService } from '../integrations/backup/backup.service.js';
+import {
+  isSupabaseStorageRef,
+  XLSX_CONTENT_TYPE,
+  type FileStorageAdapter,
+} from '../integrations/storage/file-storage.adapter.js';
 import type { OvertimeRepository } from '../repositories/overtime.repository.js';
 import {
   getWorkScheduleWeekRangeForDate,
@@ -178,6 +183,7 @@ export class WorkScheduleService {
     },
     private readonly overtimeRepo?: OvertimeRepository,
     private readonly backupService?: BackupService,
+    private readonly templateStorage?: FileStorageAdapter,
   ) {}
 
   setOnLeaveChangedHook(hook: (req: LeaveRequest) => void): void {
@@ -239,12 +245,17 @@ export class WorkScheduleService {
     const parsed = await parseWorkScheduleTemplate(fileBuffer);
     const id = newId();
     const safeDept = sanitizePathSegment(department);
-    const templatesDir = path.resolve(this.options.storageDir, 'templates', safeDept);
-    fs.mkdirSync(templatesDir, { recursive: true });
-    const filePath = path.join(templatesDir, `${id}.xlsx`);
-
-    // Store raw uploaded Excel untouched (read-only master template)
-    fs.writeFileSync(filePath, fileBuffer);
+    const storageKey = `schedules/templates/${safeDept}/${id}.xlsx`;
+    let filePath: string;
+    if (this.templateStorage) {
+      filePath = await this.templateStorage.put(storageKey, fileBuffer, XLSX_CONTENT_TYPE);
+    } else {
+      const templatesDir = path.resolve(this.options.storageDir, 'templates', safeDept);
+      fs.mkdirSync(templatesDir, { recursive: true });
+      filePath = path.join(templatesDir, `${id}.xlsx`);
+      // Store raw uploaded Excel untouched (read-only master template)
+      fs.writeFileSync(filePath, fileBuffer);
+    }
 
     const now = this.clock.now().toISOString();
     const displayName =
@@ -317,13 +328,19 @@ export class WorkScheduleService {
         );
       });
     } catch (err) {
-      fs.rmSync(filePath, { force: true });
+      if (this.templateStorage && isSupabaseStorageRef(filePath)) {
+        await this.templateStorage.delete(filePath).catch(() => undefined);
+      } else {
+        fs.rmSync(filePath, { force: true });
+      }
       throw err;
     }
 
-    this.backupService?.scheduleMirrorExportedFile('TEMPLATE', filePath, {
-      subFolders: ['schedules', safeDept],
-    });
+    if (!isSupabaseStorageRef(filePath)) {
+      this.backupService?.scheduleMirrorExportedFile('TEMPLATE', filePath, {
+        subFolders: ['schedules', safeDept],
+      });
+    }
 
     try {
       this.onTemplateUploadedHook?.(department);
@@ -544,7 +561,7 @@ export class WorkScheduleService {
         'WORK_SCHEDULE_TEMPLATE_NOT_FOUND',
       );
     }
-    const templateFilePath = this.resolveTemplateFilePath(tpl);
+    const templateFilePath = await this.resolveTemplateFilePath(tpl);
     if (!templateFilePath) {
       throw new NotFoundError(
         'Không tìm thấy file Excel mẫu gốc trên máy chủ.',
@@ -616,12 +633,16 @@ export class WorkScheduleService {
    * different runtime (e.g. uploaded under WSL as `/mnt/d/...` but the server now
    * runs on Windows, or vice versa), so fall back to the storage directory layout.
    */
-  private resolveTemplateFilePath(tpl: WorkScheduleTemplate): string | null {
+  private async resolveTemplateFilePath(tpl: WorkScheduleTemplate): Promise<string | null> {
     const templatesRoot = path.resolve(this.options.storageDir, 'templates');
-    return resolveExistingStoragePath(tpl.filePath, [
+    const localRoots = [
       path.join(templatesRoot, sanitizePathSegment(tpl.department)),
       path.join(templatesRoot, tpl.department),
-    ]);
+    ];
+    if (this.templateStorage) {
+      return this.templateStorage.resolveLocalCachePath(tpl.filePath, localRoots);
+    }
+    return resolveExistingStoragePath(tpl.filePath, localRoots);
   }
 
   async exportWeekExcel(params: {

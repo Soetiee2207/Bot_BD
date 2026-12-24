@@ -22,6 +22,11 @@ import {
 } from '../domain/entities.js';
 import { LEAVE_TYPE_LABELS, formatCompHoursNumber } from '../domain/leave.js';
 import type { BackupService } from '../integrations/backup/backup.service.js';
+import {
+  isSupabaseStorageRef,
+  XLSX_CONTENT_TYPE,
+  type FileStorageAdapter,
+} from '../integrations/storage/file-storage.adapter.js';
 import { isValidXlsxBuffer } from '../integrations/work-schedules/work-schedule.excel.js';
 import { buildDailyReportExcelCopy, type TeamHeadcountSummary } from '../integrations/work-reports/daily-report.excel.js';
 import { resolveExistingStoragePath } from '../shared/storage-paths.js';
@@ -262,6 +267,7 @@ export class WorkReportService {
     },
     private readonly workSchedules?: WorkScheduleService,
     private readonly backupService?: BackupService,
+    private readonly templateStorage?: FileStorageAdapter,
   ) {}
 
   private ensureReportRow(reportDate: string): DailyWorkReport {
@@ -349,7 +355,7 @@ export class WorkReportService {
 
   private async getPlanTeamMap(employees?: Employee[]): Promise<Map<string, WorkReportTeamKey>> {
     const activePlanTpl = this.repo.findActiveTemplate('DAILY_PLAN');
-    const tplPath = this.resolveTemplateFilePath(activePlanTpl?.filePath);
+    const tplPath = await this.resolveTemplateFilePath(activePlanTpl?.filePath);
     if (!tplPath) return new Map();
     const allEmps = employees ?? this.employees.search({ limit: 5000, offset: 0 }).items;
     const layout = await this.getCachedDailyPlanLayout(tplPath, allEmps);
@@ -454,7 +460,7 @@ export class WorkReportService {
     return this.repo.listTemplates();
   }
 
-  uploadTemplate(rawInput: unknown, ctx: ActorContext): WorkReportTemplate {
+  async uploadTemplate(rawInput: unknown, ctx: ActorContext): Promise<WorkReportTemplate> {
     const input = parseOrThrow(uploadTemplateSchema, rawInput);
     const base64Clean = input.contentBase64.includes(',')
       ? input.contentBase64.split(',').pop()!.trim()
@@ -471,10 +477,16 @@ export class WorkReportService {
     }
 
     const id = newId();
-    const templatesDir = path.resolve(this.options.storageDir, 'templates');
-    fs.mkdirSync(templatesDir, { recursive: true });
-    const filePath = path.join(templatesDir, `${input.templateKind.toLowerCase()}_${id}.xlsx`);
-    fs.writeFileSync(filePath, buffer);
+    const storageKey = `work-reports/templates/${input.templateKind.toLowerCase()}_${id}.xlsx`;
+    let filePath: string;
+    if (this.templateStorage) {
+      filePath = await this.templateStorage.put(storageKey, buffer, XLSX_CONTENT_TYPE);
+    } else {
+      const templatesDir = path.resolve(this.options.storageDir, 'templates');
+      fs.mkdirSync(templatesDir, { recursive: true });
+      filePath = path.join(templatesDir, `${input.templateKind.toLowerCase()}_${id}.xlsx`);
+      fs.writeFileSync(filePath, buffer);
+    }
 
     const now = this.clock.now().toISOString();
     const displayName =
@@ -505,20 +517,29 @@ export class WorkReportService {
           { templateKind: tpl.templateKind, name: tpl.name },
         );
       });
-      this.backupService?.scheduleMirrorExportedFile('TEMPLATE', filePath, {
-        subFolders: ['work-reports'],
-      });
+      if (!isSupabaseStorageRef(filePath)) {
+        this.backupService?.scheduleMirrorExportedFile('TEMPLATE', filePath, {
+          subFolders: ['work-reports'],
+        });
+      }
       return tpl;
     } catch (err) {
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      if (this.templateStorage && isSupabaseStorageRef(filePath)) {
+        await this.templateStorage.delete(filePath).catch(() => undefined);
+      } else if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
       throw err;
     }
   }
 
-  private resolveTemplateFilePath(storedPath: string | null | undefined): string | null {
-    return resolveExistingStoragePath(storedPath, [
-      path.resolve(this.options.storageDir, 'templates'),
-    ]);
+  private async resolveTemplateFilePath(storedPath: string | null | undefined): Promise<string | null> {
+    if (!storedPath) return null;
+    const localRoots = [path.resolve(this.options.storageDir, 'templates')];
+    if (this.templateStorage) {
+      return this.templateStorage.resolveLocalCachePath(storedPath, localRoots);
+    }
+    return resolveExistingStoragePath(storedPath, localRoots);
   }
 
   deleteTemplate(id: string): void {
@@ -533,9 +554,15 @@ export class WorkReportService {
       );
     }
     this.repo.deleteTemplate(id);
-    const diskPath = this.resolveTemplateFilePath(existing.filePath);
-    if (diskPath && fs.existsSync(diskPath)) {
-      fs.unlinkSync(diskPath);
+    if (this.templateStorage && isSupabaseStorageRef(existing.filePath)) {
+      void this.templateStorage.delete(existing.filePath).catch(() => undefined);
+    } else {
+      const diskPath = resolveExistingStoragePath(existing.filePath, [
+        path.resolve(this.options.storageDir, 'templates'),
+      ]);
+      if (diskPath && fs.existsSync(diskPath)) {
+        fs.unlinkSync(diskPath);
+      }
     }
   }
 
@@ -549,7 +576,7 @@ export class WorkReportService {
     const activeTpl = this.repo.findActiveTemplate('DAILY_REPORT');
 
     const buffer = await buildDailyReportExcelCopy({
-      templateFilePath: this.resolveTemplateFilePath(activeTpl?.filePath),
+      templateFilePath: await this.resolveTemplateFilePath(activeTpl?.filePath),
       reportDate,
       nextDate,
       entries,
@@ -582,7 +609,7 @@ export class WorkReportService {
     const employees = this.employees.search({ limit: 5000, offset: 0 }).items;
 
     const buffer = await buildDailyPlanExcelCopy({
-      templateFilePath: this.resolveTemplateFilePath(activeTpl?.filePath),
+      templateFilePath: await this.resolveTemplateFilePath(activeTpl?.filePath),
       planDate,
       items,
       approvedLeaves,
@@ -1267,7 +1294,7 @@ export class WorkReportService {
     const allEmployees = this.employees.search({ limit: 5000, offset: 0 }).items;
     const activePlanTpl = this.repo.findActiveTemplate('DAILY_PLAN');
     const planLayout = await this.getCachedDailyPlanLayout(
-      this.resolveTemplateFilePath(activePlanTpl?.filePath),
+      await this.resolveTemplateFilePath(activePlanTpl?.filePath),
       allEmployees,
     );
     const planTeamMap = this.buildPlanTeamMapFromLayout(planLayout);

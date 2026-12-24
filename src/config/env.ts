@@ -66,6 +66,12 @@ const envSchema = z.object({
   AI_FALLBACK_MODELS: z.string().trim().optional(),
   AI_TIMEOUT_MS: z.coerce.number().int().min(5000).max(180000).default(45000),
 
+  // --- Cloud Template Storage (Option 1: Supabase Storage for templates + Google Drive for exports) ---
+  STORAGE_PROVIDER: z.enum(['local', 'supabase']).default('local'),
+  SUPABASE_URL: z.string().trim().optional(),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().trim().optional(),
+  SUPABASE_STORAGE_BUCKET: z.string().trim().min(1).default('bot-baoduong-templates'),
+
   BACKUP_ENABLED: booleanFromString.default(true),
   BACKUP_STORAGE_DIR: z.string().trim().min(1).default('./data/backups'),
   BACKUP_DAILY_HOUR: z.coerce.number().int().min(0).max(23).default(23),
@@ -142,6 +148,12 @@ export interface AppConfig {
   };
   weeklyMaintenance?: {
     storageDir: string;
+  };
+  storage?: {
+    provider: 'local' | 'supabase';
+    supabaseUrl: string | null;
+    supabaseServiceRoleKey: string | null;
+    supabaseBucket: string;
   };
   ai?: {
     apiBaseUrl: string;
@@ -325,6 +337,15 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     },
     weeklyMaintenance: {
       storageDir: env.WEEKLY_MAINTENANCE_STORAGE_DIR,
+    },
+    storage: {
+      provider: env.STORAGE_PROVIDER,
+      supabaseUrl: env.SUPABASE_URL && env.SUPABASE_URL.length > 0 ? env.SUPABASE_URL : null,
+      supabaseServiceRoleKey:
+        env.SUPABASE_SERVICE_ROLE_KEY && env.SUPABASE_SERVICE_ROLE_KEY.length > 0
+          ? env.SUPABASE_SERVICE_ROLE_KEY
+          : null,
+      supabaseBucket: env.SUPABASE_STORAGE_BUCKET || 'bot-baoduong-templates',
     },
     ai: {
       apiBaseUrl: (env.AI_API_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/+$/, ''),

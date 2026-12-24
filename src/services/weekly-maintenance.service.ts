@@ -4,6 +4,11 @@ import { inImmediateTransaction, type Db } from '../database/connection.js';
 import { todayIn } from '../domain/calendar.js';
 import type { BackupService } from '../integrations/backup/backup.service.js';
 import {
+  isSupabaseStorageRef,
+  XLSX_CONTENT_TYPE,
+  type FileStorageAdapter,
+} from '../integrations/storage/file-storage.adapter.js';
+import {
   aggregateWeeklyMaintenanceRuleBased,
   aggregateWeeklyMaintenanceWithAi,
   type AiAggregatorConfig,
@@ -99,6 +104,7 @@ export class WeeklyMaintenanceService {
       ai: AiAggregatorConfig;
     },
     private readonly backupService?: BackupService,
+    private readonly templateStorage?: FileStorageAdapter,
   ) {}
 
   private summarizeTemplate(tpl: WeeklyMaintenanceTemplateRecord): WeeklyMaintenanceTemplateSummary {
@@ -117,8 +123,13 @@ export class WeeklyMaintenanceService {
     };
   }
 
-  private resolveTemplateFilePath(tpl: WeeklyMaintenanceTemplateRecord): string | null {
+  private async resolveTemplateFilePath(
+    tpl: WeeklyMaintenanceTemplateRecord,
+  ): Promise<string | null> {
     const templatesRoot = path.resolve(this.options.storageDir, 'templates');
+    if (this.templateStorage) {
+      return this.templateStorage.resolveLocalCachePath(tpl.filePath, [templatesRoot]);
+    }
     return resolveExistingStoragePath(tpl.filePath, [templatesRoot]);
   }
 
@@ -154,10 +165,16 @@ export class WeeklyMaintenanceService {
 
     const parsed = await parseWeeklyMaintenanceTemplate(fileBuffer);
     const id = newId();
-    const templatesDir = path.resolve(this.options.storageDir, 'templates');
-    fs.mkdirSync(templatesDir, { recursive: true });
-    const filePath = path.join(templatesDir, `${id}.xlsx`);
-    fs.writeFileSync(filePath, fileBuffer);
+    const storageKey = `weekly-maintenance/templates/${id}.xlsx`;
+    let filePath: string;
+    if (this.templateStorage) {
+      filePath = await this.templateStorage.put(storageKey, fileBuffer, XLSX_CONTENT_TYPE);
+    } else {
+      const templatesDir = path.resolve(this.options.storageDir, 'templates');
+      fs.mkdirSync(templatesDir, { recursive: true });
+      filePath = path.join(templatesDir, `${id}.xlsx`);
+      fs.writeFileSync(filePath, fileBuffer);
+    }
 
     const now = this.clock.now().toISOString();
     const displayName =
@@ -191,13 +208,19 @@ export class WeeklyMaintenanceService {
         );
       });
     } catch (err) {
-      fs.rmSync(filePath, { force: true });
+      if (this.templateStorage && isSupabaseStorageRef(filePath)) {
+        await this.templateStorage.delete(filePath).catch(() => undefined);
+      } else {
+        fs.rmSync(filePath, { force: true });
+      }
       throw err;
     }
 
-    this.backupService?.scheduleMirrorExportedFile('TEMPLATE', filePath, {
-      subFolders: ['weekly-maintenance'],
-    });
+    if (!isSupabaseStorageRef(filePath)) {
+      this.backupService?.scheduleMirrorExportedFile('TEMPLATE', filePath, {
+        subFolders: ['weekly-maintenance'],
+      });
+    }
 
     return this.summarizeTemplate(tpl);
   }
@@ -379,7 +402,7 @@ export class WeeklyMaintenanceService {
     const department = (params?.department ?? 'BD').trim() || 'BD';
     const view = this.getWeekView({ department, startDate: params?.startDate });
     const tpl = this.repo.findActiveTemplate(department);
-    const templateFilePath = tpl ? this.resolveTemplateFilePath(tpl) : null;
+    const templateFilePath = tpl ? await this.resolveTemplateFilePath(tpl) : null;
 
     const buffer = await buildWeeklyMaintenanceExcelCopy({
       templateFilePath,

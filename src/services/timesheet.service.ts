@@ -18,6 +18,11 @@ import {
 } from '../domain/timesheet.js';
 import type { BackupService } from '../integrations/backup/backup.service.js';
 import {
+  isSupabaseStorageRef,
+  XLSX_CONTENT_TYPE,
+  type FileStorageAdapter,
+} from '../integrations/storage/file-storage.adapter.js';
+import {
   listTimesheetPeriodKeysForRange,
   resolveTimesheetPeriod,
   type TimesheetPeriodRange,
@@ -190,6 +195,7 @@ export class TimesheetService {
       businessTimezone: string;
     },
     private readonly backupService?: BackupService,
+    private readonly templateStorage?: FileStorageAdapter,
   ) {}
 
   resolvePeriod(params?: { periodKey?: string; year?: number; month?: number }): TimesheetPeriodRange {
@@ -217,12 +223,16 @@ export class TimesheetService {
     };
   }
 
-  private resolveTemplateFilePath(tpl: TimesheetTemplate): string | null {
+  private async resolveTemplateFilePath(tpl: TimesheetTemplate): Promise<string | null> {
     const templatesRoot = path.resolve(this.options.storageDir, 'templates');
-    return resolveExistingStoragePath(tpl.filePath, [
+    const localRoots = [
       path.join(templatesRoot, sanitizePathSegment(tpl.department)),
       path.join(templatesRoot, tpl.department),
-    ]);
+    ];
+    if (this.templateStorage) {
+      return this.templateStorage.resolveLocalCachePath(tpl.filePath, localRoots);
+    }
+    return resolveExistingStoragePath(tpl.filePath, localRoots);
   }
 
   async uploadTemplate(
@@ -252,10 +262,16 @@ export class TimesheetService {
     const parsed = await parseTimesheetTemplate(fileBuffer);
     const id = newId();
     const safeDept = sanitizePathSegment(department);
-    const templatesDir = path.resolve(this.options.storageDir, 'templates', safeDept);
-    fs.mkdirSync(templatesDir, { recursive: true });
-    const filePath = path.join(templatesDir, `${id}.xlsx`);
-    fs.writeFileSync(filePath, fileBuffer);
+    const storageKey = `timesheets/templates/${safeDept}/${id}.xlsx`;
+    let filePath: string;
+    if (this.templateStorage) {
+      filePath = await this.templateStorage.put(storageKey, fileBuffer, XLSX_CONTENT_TYPE);
+    } else {
+      const templatesDir = path.resolve(this.options.storageDir, 'templates', safeDept);
+      fs.mkdirSync(templatesDir, { recursive: true });
+      filePath = path.join(templatesDir, `${id}.xlsx`);
+      fs.writeFileSync(filePath, fileBuffer);
+    }
 
     const now = this.clock.now().toISOString();
     const displayName =
@@ -289,13 +305,19 @@ export class TimesheetService {
         );
       });
     } catch (err) {
-      fs.rmSync(filePath, { force: true });
+      if (this.templateStorage && isSupabaseStorageRef(filePath)) {
+        await this.templateStorage.delete(filePath).catch(() => undefined);
+      } else {
+        fs.rmSync(filePath, { force: true });
+      }
       throw err;
     }
 
-    this.backupService?.scheduleMirrorExportedFile('TEMPLATE', filePath, {
-      subFolders: ['timesheets', safeDept],
-    });
+    if (!isSupabaseStorageRef(filePath)) {
+      this.backupService?.scheduleMirrorExportedFile('TEMPLATE', filePath, {
+        subFolders: ['timesheets', safeDept],
+      });
+    }
 
     return this.summarizeTemplate(tpl);
   }
@@ -710,7 +732,7 @@ export class TimesheetService {
     const period = this.resolvePeriod({ periodKey });
     const tpl = this.timesheets.findActiveTemplateByDepartment(department);
     const parsed = tpl ? this.getParsedTimesheetTemplate(tpl) : null;
-    const templateFilePath = tpl ? this.resolveTemplateFilePath(tpl) : null;
+    const templateFilePath = tpl ? await this.resolveTemplateFilePath(tpl) : null;
     const effectiveDept = tpl?.department ?? department;
 
     const { rows, hiddenTemplateRowNumbers } = this.computePeriodRows({

@@ -27,7 +27,7 @@ export class WorkReportController {
   };
 
   uploadTemplate = async (request: FastifyRequest, reply: FastifyReply) => {
-    const tpl = this.container.services.workReports.uploadTemplate(request.body, request.actor!);
+    const tpl = await this.container.services.workReports.uploadTemplate(request.body, request.actor!);
     return reply.code(201).send({ data: tpl });
   };
 
