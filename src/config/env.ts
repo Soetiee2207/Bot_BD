@@ -17,6 +17,8 @@ const envSchema = z.object({
     .default('info'),
   TRUST_PROXY: booleanFromString.default(false),
 
+  DB_DRIVER: z.enum(['sqlite', 'postgres']).default('sqlite'),
+  DATABASE_URL: z.string().trim().optional(),
   DATABASE_PATH: z.string().min(1).default('./data/hrmb.db'),
   DB_BUSY_TIMEOUT_MS: z.coerce.number().int().min(0).default(5000),
 
@@ -98,6 +100,8 @@ export interface AppConfig {
   port: number;
   logLevel: string;
   trustProxy: boolean;
+  dbDriver?: 'sqlite' | 'postgres';
+  databaseUrl?: string | null;
   databasePath: string;
   dbBusyTimeoutMs: number;
   sessionTtlMs: number;
@@ -287,6 +291,8 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     port: env.PORT,
     logLevel: env.LOG_LEVEL,
     trustProxy: env.TRUST_PROXY,
+    dbDriver: env.DB_DRIVER,
+    databaseUrl: env.DATABASE_URL && env.DATABASE_URL.length > 0 ? env.DATABASE_URL : null,
     databasePath: env.DATABASE_PATH,
     dbBusyTimeoutMs: env.DB_BUSY_TIMEOUT_MS,
     sessionTtlMs: env.SESSION_TTL_HOURS * 60 * 60 * 1000,

@@ -1,0 +1,218 @@
+import type { PgDatabase } from '../../database/pg.js';
+import type { AdminRole, AdminUser, AuditActorType, AuditLog, Session } from '../../domain/entities.js';
+
+interface AdminRow {
+  id: string;
+  username: string;
+  password_hash: string;
+  full_name: string;
+  role: AdminRole;
+  department: string | null;
+  is_active: number;
+  last_login_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const mapAdmin = (r: AdminRow): AdminUser => ({
+  id: r.id,
+  username: r.username,
+  passwordHash: r.password_hash,
+  fullName: r.full_name,
+  role: r.role ?? 'SUPER_ADMIN',
+  department: r.department ?? null,
+  isActive: r.is_active === undefined ? true : r.is_active === 1,
+  lastLoginAt: r.last_login_at,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+export class AdminUserPgRepository {
+  constructor(private readonly db: PgDatabase) {}
+
+  async count(): Promise<number> {
+    const row = await this.db.queryOne<{ c: string }>('SELECT COUNT(*)::text AS c FROM admin_users');
+    return Number(row?.c ?? 0);
+  }
+
+  async countActiveSuperAdmins(): Promise<number> {
+    const row = await this.db.queryOne<{ c: string }>(
+      "SELECT COUNT(*)::text AS c FROM admin_users WHERE role = 'SUPER_ADMIN' AND is_active = 1",
+    );
+    return Number(row?.c ?? 0);
+  }
+
+  async insert(a: AdminUser): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO admin_users (id, username, password_hash, full_name, role, department, is_active, last_login_at, created_at, updated_at)
+       VALUES (@id, @username, @passwordHash, @fullName, @role, @department, @isActive, @lastLoginAt, @createdAt, @updatedAt)`,
+      { ...a, isActive: a.isActive ? 1 : 0 },
+    );
+  }
+
+  async update(a: AdminUser): Promise<void> {
+    await this.db.execute(
+      `UPDATE admin_users
+       SET full_name = @fullName,
+           role = @role,
+           department = @department,
+           is_active = @isActive,
+           updated_at = @updatedAt
+       WHERE id = @id`,
+      {
+        id: a.id,
+        fullName: a.fullName,
+        role: a.role,
+        department: a.department,
+        isActive: a.isActive ? 1 : 0,
+        updatedAt: a.updatedAt,
+      },
+    );
+  }
+
+  async list(): Promise<AdminUser[]> {
+    const rows = await this.db.query<AdminRow>(
+      'SELECT * FROM admin_users ORDER BY role ASC, created_at ASC',
+    );
+    return rows.map(mapAdmin);
+  }
+
+  async findByUsername(username: string): Promise<AdminUser | null> {
+    const row = await this.db.queryOne<AdminRow>(
+      'SELECT * FROM admin_users WHERE username = ?',
+      [username],
+    );
+    return row ? mapAdmin(row) : null;
+  }
+
+  async findById(id: string): Promise<AdminUser | null> {
+    const row = await this.db.queryOne<AdminRow>('SELECT * FROM admin_users WHERE id = ?', [id]);
+    return row ? mapAdmin(row) : null;
+  }
+
+  async deleteById(id: string): Promise<void> {
+    await this.db.execute('DELETE FROM admin_users WHERE id = ?', [id]);
+  }
+
+  async findFirst(): Promise<AdminUser | null> {
+    const row = await this.db.queryOne<AdminRow>(
+      'SELECT * FROM admin_users ORDER BY created_at LIMIT 1',
+    );
+    return row ? mapAdmin(row) : null;
+  }
+
+  async updatePassword(id: string, passwordHash: string, updatedAt: string): Promise<void> {
+    await this.db.execute(
+      'UPDATE admin_users SET password_hash = ?, updated_at = ? WHERE id = ?',
+      [passwordHash, updatedAt, id],
+    );
+  }
+
+  async touchLogin(id: string, at: string): Promise<void> {
+    await this.db.execute('UPDATE admin_users SET last_login_at = ?, updated_at = ? WHERE id = ?', [
+      at,
+      at,
+      id,
+    ]);
+  }
+}
+
+interface SessionRow {
+  id: string;
+  admin_id: string;
+  csrf_token: string;
+  expires_at: string;
+  ip_address: string | null;
+  user_agent: string | null;
+  created_at: string;
+  last_seen_at: string;
+}
+
+const mapSession = (r: SessionRow): Session => ({
+  id: r.id,
+  adminId: r.admin_id,
+  csrfToken: r.csrf_token,
+  expiresAt: r.expires_at,
+  ipAddress: r.ip_address,
+  userAgent: r.user_agent,
+  createdAt: r.created_at,
+  lastSeenAt: r.last_seen_at,
+});
+
+export class SessionPgRepository {
+  constructor(private readonly db: PgDatabase) {}
+
+  async insert(s: Session): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO sessions (id, admin_id, csrf_token, expires_at, ip_address, user_agent, created_at, last_seen_at)
+       VALUES (@id, @adminId, @csrfToken, @expiresAt, @ipAddress, @userAgent, @createdAt, @lastSeenAt)`,
+      { ...s },
+    );
+  }
+
+  async findById(id: string): Promise<Session | null> {
+    const row = await this.db.queryOne<SessionRow>('SELECT * FROM sessions WHERE id = ?', [id]);
+    return row ? mapSession(row) : null;
+  }
+
+  async touch(id: string, at: string): Promise<void> {
+    await this.db.execute('UPDATE sessions SET last_seen_at = ? WHERE id = ?', [at, id]);
+  }
+
+  async deleteById(id: string): Promise<void> {
+    await this.db.execute('DELETE FROM sessions WHERE id = ?', [id]);
+  }
+
+  async deleteByAdminId(adminId: string): Promise<void> {
+    await this.db.execute('DELETE FROM sessions WHERE admin_id = ?', [adminId]);
+  }
+
+  async deleteExpired(nowIso: string): Promise<number> {
+    const res = await this.db.execute('DELETE FROM sessions WHERE expires_at <= ?', [nowIso]);
+    return res.rowCount;
+  }
+}
+
+interface AuditRow {
+  id: string;
+  actor_type: AuditActorType;
+  admin_id: string | null;
+  action: string;
+  target_type: string | null;
+  target_id: string | null;
+  details: string | null;
+  ip_address: string | null;
+  created_at: string;
+}
+
+const mapAudit = (r: AuditRow): AuditLog => ({
+  id: r.id,
+  actorType: r.actor_type,
+  adminId: r.admin_id,
+  action: r.action,
+  targetType: r.target_type,
+  targetId: r.target_id,
+  details: r.details,
+  ipAddress: r.ip_address,
+  createdAt: r.created_at,
+});
+
+export class AuditLogPgRepository {
+  constructor(private readonly db: PgDatabase) {}
+
+  async insert(a: AuditLog): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO audit_logs (id, actor_type, admin_id, action, target_type, target_id, details, ip_address, created_at)
+       VALUES (@id, @actorType, @adminId, @action, @targetType, @targetId, @details, @ipAddress, @createdAt)`,
+      { ...a },
+    );
+  }
+
+  async listRecent(limit = 50): Promise<AuditLog[]> {
+    const rows = await this.db.query<AuditRow>(
+      'SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ?',
+      [limit],
+    );
+    return rows.map(mapAudit);
+  }
+}
