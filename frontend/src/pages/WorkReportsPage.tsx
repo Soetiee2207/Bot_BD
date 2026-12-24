@@ -8,6 +8,7 @@ import {
   Lock,
   RefreshCw,
   Send,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -43,6 +44,7 @@ import {
   DailyPlanSpreadsheet,
   DailyReportSpreadsheet,
 } from '@/components/work-reports/WorkReportSpreadsheets';
+import { WeeklyMaintenanceTab } from '@/components/work-reports/WeeklyMaintenanceTab';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { getTodayVietnamDate } from '@/lib/date-vn';
@@ -70,7 +72,7 @@ function formatLateDuration(seconds: number): string {
 export function WorkReportsPage() {
   const todayVn = useMemo(() => getTodayVietnamDate(), []);
   const [selectedDate, setSelectedDate] = useState(todayVn);
-  const [activeTab, setActiveTab] = useState<'report' | 'plan' | 'templates'>('report');
+  const [activeTab, setActiveTab] = useState<'report' | 'plan' | 'weekly' | 'templates'>('report');
   const [data, setData] = useState<DailyWorkViewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -571,6 +573,10 @@ export function WorkReportsPage() {
             <FileSpreadsheet className="mr-1.5 h-4 w-4" />
             Kế hoạch ngày {(data?.nextDate ?? effectiveDate).slice(8, 10)}/{(data?.nextDate ?? effectiveDate).slice(5, 7)}
           </TabsTrigger>
+          <TabsTrigger value="weekly">
+            <Sparkles className="mr-1.5 h-4 w-4 text-violet-600" />
+            Báo cáo tuần (T5→T4)
+          </TabsTrigger>
           <TabsTrigger value="templates">
             <Upload className="mr-1.5 h-4 w-4" />
             File Excel mẫu gốc (Base)
@@ -778,6 +784,11 @@ export function WorkReportsPage() {
               </TableBody>
             </Table>
           </div>
+        </TabsContent>
+
+        {/* TAB 4: WEEKLY MAINTENANCE REPORT (T5 -> T4, Hybrid AI + Rule-based) */}
+        <TabsContent value="weekly" className="space-y-4">
+          <WeeklyMaintenanceTab />
         </TabsContent>
       </Tabs>
 

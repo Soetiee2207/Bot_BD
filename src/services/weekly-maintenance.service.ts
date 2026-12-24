@@ -1,0 +1,396 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { todayIn } from '../domain/calendar.js';
+import type { BackupService } from '../integrations/backup/backup.service.js';
+import {
+  aggregateWeeklyMaintenanceRuleBased,
+  aggregateWeeklyMaintenanceWithAi,
+  type AiAggregatorConfig,
+  type DailyEntryForWeeklyAggregation,
+} from '../integrations/work-reports/weekly-maintenance.aggregator.js';
+import {
+  buildWeeklyMaintenanceExcelCopy,
+  createDefaultWeeklyMaintenanceCatalog,
+  parseWeeklyMaintenanceTemplate,
+  resolveMaintenanceWeekRange,
+  type MaintenanceWeekRange,
+  type ParsedWeeklyMaintenanceTemplate,
+  type WeeklyMaintenanceState,
+} from '../integrations/work-reports/weekly-maintenance.excel.js';
+import type {
+  WeeklyMaintenanceRepository,
+  WeeklyMaintenanceTemplateRecord,
+} from '../repositories/weekly-maintenance.repository.js';
+import type { Clock } from '../shared/clock.js';
+import { ValidationError } from '../shared/errors.js';
+import { newId } from '../shared/ids.js';
+import { resolveExistingStoragePath } from '../shared/storage-paths.js';
+import { AUDIT_ACTIONS, SYSTEM_ACTOR, type ActorContext, type AuditService } from './audit.service.js';
+
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+export interface WeeklyMaintenanceTemplateSummary {
+  id: string;
+  department: string;
+  name: string;
+  originalFileName: string;
+  sheetName: string;
+  routineCount: number;
+  fiveSCount: number;
+  uploadedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WeeklyMaintenanceViewResponse {
+  department: string;
+  weekRange: MaintenanceWeekRange;
+  hasTemplate: boolean;
+  template: WeeklyMaintenanceTemplateSummary | null;
+  catalog: ParsedWeeklyMaintenanceTemplate;
+  state: WeeklyMaintenanceState;
+  dailyEntries: DailyEntryForWeeklyAggregation[];
+  generatedByMode: 'MANUAL' | 'RULE_BASED' | 'AI_OPENROUTER';
+  generatedModel: string | null;
+  generatedAt: string | null;
+  aiConfig: {
+    enabled: boolean;
+    model: string;
+    fallbackModels: string[];
+  };
+}
+
+function buildEmptyState(catalog: ParsedWeeklyMaintenanceTemplate): WeeklyMaintenanceState {
+  const routineMarks: WeeklyMaintenanceState['routineMarks'] = {};
+  const fiveSMarks: WeeklyMaintenanceState['fiveSMarks'] = {};
+  for (const item of catalog.routineItems) {
+    routineMarks[item.rowId] = { days: [0, 0, 0, 0, 0, 0, 0], note: '' };
+  }
+  for (const item of catalog.fiveSItems) {
+    fiveSMarks[item.rowId] = {
+      days: [0, 0, 0, 0, 0, 0, 0],
+      note: '',
+      assignee: item.defaultAssignee,
+    };
+  }
+  return {
+    extraTasks: [],
+    routineMarks,
+    fiveSMarks,
+    machineIssues: [],
+    trainings: [],
+    unmappedEntries: [],
+  };
+}
+
+export class WeeklyMaintenanceService {
+  constructor(
+    private readonly db: Db,
+    private readonly repo: WeeklyMaintenanceRepository,
+    private readonly audit: AuditService,
+    private readonly clock: Clock,
+    private readonly options: {
+      storageDir: string;
+      businessTimezone: string;
+      ai: AiAggregatorConfig;
+    },
+    private readonly backupService?: BackupService,
+  ) {}
+
+  private summarizeTemplate(tpl: WeeklyMaintenanceTemplateRecord): WeeklyMaintenanceTemplateSummary {
+    const parsed = JSON.parse(tpl.parsedCatalogJson) as ParsedWeeklyMaintenanceTemplate;
+    return {
+      id: tpl.id,
+      department: tpl.department,
+      name: tpl.name,
+      originalFileName: tpl.originalFileName,
+      sheetName: tpl.sheetName,
+      routineCount: parsed.routineItems.length,
+      fiveSCount: parsed.fiveSItems.length,
+      uploadedBy: tpl.uploadedBy,
+      createdAt: tpl.createdAt,
+      updatedAt: tpl.updatedAt,
+    };
+  }
+
+  private resolveTemplateFilePath(tpl: WeeklyMaintenanceTemplateRecord): string | null {
+    const templatesRoot = path.resolve(this.options.storageDir, 'templates');
+    return resolveExistingStoragePath(tpl.filePath, [templatesRoot]);
+  }
+
+  private getActiveCatalog(department: string): {
+    template: WeeklyMaintenanceTemplateRecord | null;
+    catalog: ParsedWeeklyMaintenanceTemplate;
+  } {
+    const tpl = this.repo.findActiveTemplate(department);
+    if (!tpl) {
+      return { template: null, catalog: createDefaultWeeklyMaintenanceCatalog() };
+    }
+    return {
+      template: tpl,
+      catalog: JSON.parse(tpl.parsedCatalogJson) as ParsedWeeklyMaintenanceTemplate,
+    };
+  }
+
+  resolveWeek(startDateOrRef?: string): MaintenanceWeekRange {
+    const today = todayIn(this.options.businessTimezone, this.clock.now());
+    return resolveMaintenanceWeekRange(startDateOrRef || today);
+  }
+
+  async uploadTemplate(
+    params: { department?: string; name?: string; fileName: string; contentBase64: string },
+    ctx: ActorContext,
+  ): Promise<WeeklyMaintenanceTemplateSummary> {
+    const department = (params.department ?? 'BD').trim() || 'BD';
+    const base64Clean = params.contentBase64.includes(',')
+      ? params.contentBase64.split(',').pop()!.trim()
+      : params.contentBase64.trim();
+    const fileBuffer = Buffer.from(base64Clean, 'base64');
+    if (fileBuffer.length === 0) {
+      throw new ValidationError('Nội dung file Excel rỗng.');
+    }
+    if (fileBuffer.length > MAX_UPLOAD_BYTES) {
+      throw new ValidationError('Kích thước file Excel vượt quá giới hạn 15MB.');
+    }
+
+    const parsed = await parseWeeklyMaintenanceTemplate(fileBuffer);
+    const id = newId();
+    const templatesDir = path.resolve(this.options.storageDir, 'templates');
+    fs.mkdirSync(templatesDir, { recursive: true });
+    const filePath = path.join(templatesDir, `${id}.xlsx`);
+    fs.writeFileSync(filePath, fileBuffer);
+
+    const now = this.clock.now().toISOString();
+    const displayName =
+      params.name?.trim() ||
+      path.basename(params.fileName, path.extname(params.fileName)) ||
+      'BC Tuần Bảo dưỡng';
+
+    const tpl: WeeklyMaintenanceTemplateRecord = {
+      id,
+      department,
+      name: displayName,
+      originalFileName: path.basename(params.fileName),
+      sheetName: parsed.sheetName,
+      filePath,
+      parsedCatalogJson: JSON.stringify(parsed),
+      isActive: true,
+      uploadedBy: ctx.adminId,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    try {
+      inImmediateTransaction(this.db, () => {
+        this.repo.deactivateTemplates(department, now);
+        this.repo.insertTemplate(tpl);
+        this.audit.record(
+          ctx,
+          AUDIT_ACTIONS.WEEKLY_MAINTENANCE_TEMPLATE_UPLOADED,
+          { type: 'weekly_maintenance_template', id },
+          { department, fileName: tpl.originalFileName, routineCount: parsed.routineItems.length },
+        );
+      });
+    } catch (err) {
+      fs.rmSync(filePath, { force: true });
+      throw err;
+    }
+
+    this.backupService?.scheduleMirrorExportedFile('TEMPLATE', filePath, {
+      subFolders: ['weekly-maintenance'],
+    });
+
+    return this.summarizeTemplate(tpl);
+  }
+
+  getWeekView(params?: { department?: string; startDate?: string }): WeeklyMaintenanceViewResponse {
+    const department = (params?.department ?? 'BD').trim() || 'BD';
+    const weekRange = this.resolveWeek(params?.startDate);
+    const { template, catalog } = this.getActiveCatalog(department);
+    const saved = this.repo.findReportByStartDate(department, weekRange.startDate);
+    const dailyEntries = this.repo.listDailyDoneEntriesInRange(
+      weekRange.startDate,
+      weekRange.endDate,
+    );
+
+    const baseEmpty = buildEmptyState(catalog);
+    let state = baseEmpty;
+    if (saved) {
+      try {
+        const parsedState = JSON.parse(saved.stateJson) as Partial<WeeklyMaintenanceState>;
+        state = {
+          extraTasks: Array.isArray(parsedState.extraTasks) ? parsedState.extraTasks : [],
+          routineMarks: { ...baseEmpty.routineMarks, ...(parsedState.routineMarks ?? {}) },
+          fiveSMarks: { ...baseEmpty.fiveSMarks, ...(parsedState.fiveSMarks ?? {}) },
+          machineIssues: Array.isArray(parsedState.machineIssues) ? parsedState.machineIssues : [],
+          trainings: Array.isArray(parsedState.trainings) ? parsedState.trainings : [],
+          unmappedEntries: Array.isArray(parsedState.unmappedEntries) ? parsedState.unmappedEntries : [],
+        };
+      } catch {
+        state = baseEmpty;
+      }
+    }
+
+    return {
+      department,
+      weekRange,
+      hasTemplate: Boolean(template),
+      template: template ? this.summarizeTemplate(template) : null,
+      catalog,
+      state,
+      dailyEntries,
+      generatedByMode: saved?.generatedByMode ?? 'MANUAL',
+      generatedModel: saved?.generatedModel ?? null,
+      generatedAt: saved?.generatedAt ?? null,
+      aiConfig: {
+        enabled: Boolean(this.options.ai.apiKey),
+        model: this.options.ai.model,
+        fallbackModels: this.options.ai.fallbackModels,
+      },
+    };
+  }
+
+  async generateWeek(
+    params: {
+      department?: string;
+      startDate?: string;
+      mode?: 'AUTO' | 'AI' | 'RULE';
+    },
+    ctx: ActorContext = SYSTEM_ACTOR,
+    fetchImpl?: typeof fetch,
+  ): Promise<{
+    view: WeeklyMaintenanceViewResponse;
+    mode: 'RULE_BASED' | 'AI_OPENROUTER';
+    modelUsed: string | null;
+    fallbackReason: string | null;
+  }> {
+    const department = (params.department ?? 'BD').trim() || 'BD';
+    const weekRange = this.resolveWeek(params.startDate);
+    const { catalog } = this.getActiveCatalog(department);
+    const entries = this.repo.listDailyDoneEntriesInRange(weekRange.startDate, weekRange.endDate);
+
+    const requestedMode = params.mode ?? 'AUTO';
+    const aggResult =
+      requestedMode === 'RULE'
+        ? aggregateWeeklyMaintenanceRuleBased(entries, catalog, weekRange)
+        : await aggregateWeeklyMaintenanceWithAi(
+            entries,
+            catalog,
+            weekRange,
+            this.options.ai,
+            fetchImpl,
+          );
+
+    const now = this.clock.now().toISOString();
+    inImmediateTransaction(this.db, () => {
+      this.repo.upsertReport({
+        id: newId(),
+        department,
+        weekNumber: weekRange.weekNumber,
+        startDate: weekRange.startDate,
+        endDate: weekRange.endDate,
+        stateJson: JSON.stringify(aggResult.state),
+        generatedByMode: aggResult.mode,
+        generatedModel: aggResult.modelUsed,
+        generatedAt: now,
+        copyFilePath: null,
+        updatedBy: ctx.adminId,
+        createdAt: now,
+        updatedAt: now,
+      });
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WEEKLY_MAINTENANCE_GENERATED,
+        { type: 'weekly_maintenance_report', id: `${department}:${weekRange.startDate}` },
+        {
+          startDate: weekRange.startDate,
+          endDate: weekRange.endDate,
+          mode: aggResult.mode,
+          modelUsed: aggResult.modelUsed,
+          dailyEntryCount: entries.length,
+        },
+      );
+    });
+
+    return {
+      view: this.getWeekView({ department, startDate: weekRange.startDate }),
+      mode: aggResult.mode,
+      modelUsed: aggResult.modelUsed,
+      fallbackReason: aggResult.fallbackReason,
+    };
+  }
+
+  saveState(
+    params: {
+      department?: string;
+      startDate?: string;
+      state: WeeklyMaintenanceState;
+    },
+    ctx: ActorContext,
+  ): WeeklyMaintenanceViewResponse {
+    const department = (params.department ?? 'BD').trim() || 'BD';
+    const weekRange = this.resolveWeek(params.startDate);
+    const existing = this.repo.findReportByStartDate(department, weekRange.startDate);
+    const now = this.clock.now().toISOString();
+
+    inImmediateTransaction(this.db, () => {
+      this.repo.upsertReport({
+        id: existing?.id ?? newId(),
+        department,
+        weekNumber: weekRange.weekNumber,
+        startDate: weekRange.startDate,
+        endDate: weekRange.endDate,
+        stateJson: JSON.stringify(params.state),
+        generatedByMode: existing?.generatedByMode ?? 'MANUAL',
+        generatedModel: existing?.generatedModel ?? null,
+        generatedAt: existing?.generatedAt ?? now,
+        copyFilePath: existing?.copyFilePath ?? null,
+        updatedBy: ctx.adminId,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      });
+      this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WEEKLY_MAINTENANCE_UPDATED,
+        { type: 'weekly_maintenance_report', id: `${department}:${weekRange.startDate}` },
+        { startDate: weekRange.startDate, endDate: weekRange.endDate },
+      );
+    });
+
+    return this.getWeekView({ department, startDate: weekRange.startDate });
+  }
+
+  async exportExcel(params?: {
+    department?: string;
+    startDate?: string;
+  }): Promise<{ buffer: Buffer; fileName: string }> {
+    const department = (params?.department ?? 'BD').trim() || 'BD';
+    const view = this.getWeekView({ department, startDate: params?.startDate });
+    const tpl = this.repo.findActiveTemplate(department);
+    const templateFilePath = tpl ? this.resolveTemplateFilePath(tpl) : null;
+
+    const buffer = await buildWeeklyMaintenanceExcelCopy({
+      templateFilePath,
+      parsedTemplate: tpl ? view.catalog : null,
+      weekRange: view.weekRange,
+      state: view.state,
+    });
+
+    const d0 = view.weekRange.days[0]!;
+    const d6 = view.weekRange.days[6]!;
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const fileName = `BC_Tuan_${view.weekRange.weekNumber}_${pad2(d0.day)}.${pad2(d0.month)}-${pad2(d6.day)}.${pad2(d6.month)}.xlsx`;
+
+    const copiesDir = path.resolve(this.options.storageDir, 'copies', String(view.weekRange.year));
+    fs.mkdirSync(copiesDir, { recursive: true });
+    const copyPath = path.join(copiesDir, fileName);
+    fs.writeFileSync(copyPath, buffer);
+
+    this.backupService?.scheduleMirrorExportedFile('DAILY_REPORT', copyPath, {
+      subFolders: ['weekly-maintenance', String(view.weekRange.year)],
+    });
+
+    return { buffer, fileName };
+  }
+}

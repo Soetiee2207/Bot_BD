@@ -241,11 +241,25 @@ export function LeaveRequestFormDialog({
           )}
 
           <div className="space-y-1">
-            <label className="block text-xs font-medium">Lý do</label>
+            <label className="block text-xs font-medium">
+              {leaveType === 'WEEKLY' ||
+              leaveType === 'HOLIDAY' ||
+              leaveType === 'HOLIDAY_COMP' ||
+              leaveType === 'WEEKLY_COMP'
+                ? 'Lý do (tùy chọn)'
+                : 'Lý do *'}
+            </label>
             <Input
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="Nhập lý do xin nghỉ..."
+              placeholder={
+                leaveType === 'WEEKLY' ||
+                leaveType === 'HOLIDAY' ||
+                leaveType === 'HOLIDAY_COMP' ||
+                leaveType === 'WEEKLY_COMP'
+                  ? 'Không bắt buộc đối với loại nghỉ này...'
+                  : 'Nhập lý do xin nghỉ...'
+              }
             />
           </div>
 

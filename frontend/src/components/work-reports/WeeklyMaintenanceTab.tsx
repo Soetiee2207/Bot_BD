@@ -1,0 +1,948 @@
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileSpreadsheet,
+  Loader2,
+  Plus,
+  Save,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { ErrorState } from '@/components/common/ErrorState';
+import { LoadingState } from '@/components/common/LoadingState';
+import { formatDdMmYyyy, getTodayVietnamDate } from '@/lib/date-vn';
+import { fileToBase64 } from '@/lib/file-utils';
+import { cn } from '@/lib/utils';
+import { normalizeApiError } from '@/services/api.client';
+import { weeklyMaintenanceService } from '@/services/weekly-maintenance.service';
+import type {
+  WeeklyMaintenanceCatalogItem,
+  WeeklyMaintenanceState,
+  WeeklyMaintenanceViewResponse,
+} from '@/types/weekly-maintenance.types';
+
+function addDaysIsoLocal(isoDate: string, delta: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number) as [number, number, number];
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return dt.toISOString().slice(0, 10);
+}
+
+function makeTempId(): string {
+  return `wm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function WeeklyMaintenanceTab() {
+  const todayVn = useMemo(() => getTodayVietnamDate(), []);
+  const [refDate, setRefDate] = useState<string>(todayVn);
+  const [view, setView] = useState<WeeklyMaintenanceViewResponse | null>(null);
+  const [draft, setDraft] = useState<WeeklyMaintenanceState | null>(null);
+  const [dirty, setDirty] = useState(false);
+
+  const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [onlyActiveRows, setOnlyActiveRows] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const fetchWeek = useCallback(async (targetDate: string) => {
+    setLoading(true);
+    setErrorMessage(null);
+    try {
+      const res = await weeklyMaintenanceService.getView({ startDate: targetDate });
+      setView(res);
+      setDraft(res.state);
+      setDirty(false);
+    } catch (err) {
+      setErrorMessage(normalizeApiError(err).message);
+      setView(null);
+      setDraft(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchWeek(refDate);
+  }, [fetchWeek, refDate]);
+
+  const handleShiftWeek = (deltaWeeks: number) => {
+    const base = view?.weekRange.startDate ?? refDate;
+    setRefDate(addDaysIsoLocal(base, deltaWeeks * 7));
+  };
+
+  const handleUploadTemplate = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.xlsx')) {
+      toast.error('Vui lòng chọn file Excel định dạng .xlsx.');
+      return;
+    }
+    setUploading(true);
+    try {
+      const contentBase64 = await fileToBase64(file);
+      const summary = await weeklyMaintenanceService.uploadTemplate({
+        fileName: file.name,
+        contentBase64,
+      });
+      toast.success(
+        `Đã tải mẫu "${summary.originalFileName}" (${summary.routineCount} tác nghiệp thường quy, ${summary.fiveSCount} mục 5S).`,
+      );
+      await fetchWeek(refDate);
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleGenerate = async (mode: 'AUTO' | 'RULE') => {
+    if (generating || !view) return;
+    setGenerating(true);
+    try {
+      const res = await weeklyMaintenanceService.generate({
+        startDate: view.weekRange.startDate,
+        mode,
+      });
+      setView(res.view);
+      setDraft(res.view.state);
+      setDirty(false);
+      if (res.mode === 'AI_OPENROUTER') {
+        toast.success(`Đã tổng hợp tuần bằng AI (${res.modelUsed}).`);
+      } else if (res.fallbackReason) {
+        toast.info(res.fallbackReason);
+      } else {
+        toast.success('Đã tổng hợp tuần theo từ khóa từ báo cáo ngày.');
+      }
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleSave = async () => {
+    if (saving || !view || !draft) return;
+    setSaving(true);
+    try {
+      const updated = await weeklyMaintenanceService.saveState({
+        startDate: view.weekRange.startDate,
+        state: draft,
+      });
+      setView(updated);
+      setDraft(updated.state);
+      setDirty(false);
+      toast.success('Đã lưu Báo cáo tuần.');
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleExport = async () => {
+    if (exporting || !view) return;
+    setExporting(true);
+    try {
+      if (dirty && draft) {
+        await weeklyMaintenanceService.saveState({
+          startDate: view.weekRange.startDate,
+          state: draft,
+        });
+        setDirty(false);
+      }
+      await weeklyMaintenanceService.downloadExcel({ startDate: view.weekRange.startDate });
+      toast.success(`Đã xuất file Excel ${view.weekRange.sheetName}.`);
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const toggleMark = (
+    bucket: 'routineMarks' | 'fiveSMarks',
+    rowId: string,
+    dayIdx: number,
+  ) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const cur = prev[bucket][rowId] ?? { days: [0, 0, 0, 0, 0, 0, 0], note: '' };
+      const nextDays = [...cur.days] as Array<0 | 1>;
+      nextDays[dayIdx] = nextDays[dayIdx] === 1 ? 0 : 1;
+      return {
+        ...prev,
+        [bucket]: {
+          ...prev[bucket],
+          [rowId]: { ...cur, days: nextDays },
+        },
+      };
+    });
+    setDirty(true);
+  };
+
+  const updateNote = (bucket: 'routineMarks' | 'fiveSMarks', rowId: string, note: string) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const cur = prev[bucket][rowId] ?? { days: [0, 0, 0, 0, 0, 0, 0], note: '' };
+      return {
+        ...prev,
+        [bucket]: {
+          ...prev[bucket],
+          [rowId]: { ...cur, note },
+        },
+      };
+    });
+    setDirty(true);
+  };
+
+  const addExtraTask = (initialName = '', initialNote = '', initialDays?: Array<0 | 1>) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        extraTasks: [
+          ...prev.extraTasks,
+          {
+            id: makeTempId(),
+            taskName: initialName || 'Công việc phát sinh mới',
+            days: initialDays ?? [0, 0, 0, 0, 0, 0, 0],
+            assignee: view?.catalog.extraSection.defaultAssignee ?? '',
+            note: initialNote,
+          },
+        ],
+      };
+    });
+    setDirty(true);
+  };
+
+  const toggleExtraDay = (id: string, dayIdx: number) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        extraTasks: prev.extraTasks.map((t) => {
+          if (t.id !== id) return t;
+          const nextDays = [...t.days] as Array<0 | 1>;
+          nextDays[dayIdx] = nextDays[dayIdx] === 1 ? 0 : 1;
+          return { ...t, days: nextDays };
+        }),
+      };
+    });
+    setDirty(true);
+  };
+
+  const updateExtraField = (
+    id: string,
+    field: 'taskName' | 'assignee' | 'note',
+    val: string,
+  ) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        extraTasks: prev.extraTasks.map((t) => (t.id === id ? { ...t, [field]: val } : t)),
+      };
+    });
+    setDirty(true);
+  };
+
+  const removeExtraTask = (id: string) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return { ...prev, extraTasks: prev.extraTasks.filter((t) => t.id !== id) };
+    });
+    setDirty(true);
+  };
+
+  const addNoteRow = (bucket: 'machineIssues' | 'trainings') => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        [bucket]: [...prev[bucket], { id: makeTempId(), content: '', note: '' }],
+      };
+    });
+    setDirty(true);
+  };
+
+  const updateNoteRow = (
+    bucket: 'machineIssues' | 'trainings',
+    id: string,
+    field: 'content' | 'note',
+    val: string,
+  ) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        [bucket]: prev[bucket].map((r) => (r.id === id ? { ...r, [field]: val } : r)),
+      };
+    });
+    setDirty(true);
+  };
+
+  const removeNoteRow = (bucket: 'machineIssues' | 'trainings', id: string) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return { ...prev, [bucket]: prev[bucket].filter((r) => r.id !== id) };
+    });
+    setDirty(true);
+  };
+
+  const groupedRoutine = useMemo(() => {
+    if (!view || !draft) return [];
+    const q = searchQuery.trim().toLowerCase();
+    const groups = new Map<string, { assignee: string; items: WeeklyMaintenanceCatalogItem[] }>();
+    for (const item of view.catalog.routineItems) {
+      const mark = draft.routineMarks[item.rowId];
+      const count = mark ? mark.days.reduce<number>((acc, v) => acc + v, 0) : 0;
+      if (onlyActiveRows && count === 0 && !(mark?.note ?? '').trim()) continue;
+      if (
+        q &&
+        !item.taskName.toLowerCase().includes(q) &&
+        !item.sectionName.toLowerCase().includes(q) &&
+        !(mark?.note ?? '').toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      const existing = groups.get(item.sectionName);
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        groups.set(item.sectionName, { assignee: item.defaultAssignee, items: [item] });
+      }
+    }
+    return [...groups.entries()];
+  }, [view, draft, onlyActiveRows, searchQuery]);
+
+  if (loading && !view) {
+    return (
+      <div className="rounded-lg border bg-background p-4">
+        <LoadingState rows={8} />
+      </div>
+    );
+  }
+
+  if (!loading && errorMessage) {
+    return (
+      <div className="rounded-lg border bg-background p-4">
+        <ErrorState
+          title="Không thể tải Báo cáo tuần"
+          message={errorMessage}
+          onRetry={() => void fetchWeek(refDate)}
+        />
+      </div>
+    );
+  }
+
+  if (!view || !draft) return null;
+
+  return (
+    <div className="space-y-4">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".xlsx"
+        className="hidden"
+        onChange={(e) => void handleUploadTemplate(e)}
+      />
+
+      {/* Toolbar */}
+      <div className="flex flex-col gap-3 rounded-lg border bg-background p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center rounded-md border bg-background">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 rounded-r-none"
+                onClick={() => handleShiftWeek(-1)}
+                aria-label="Tuần trước"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
+              <span className="px-3 text-xs font-semibold">
+                {view.weekRange.sheetName}
+              </span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 rounded-l-none border-l"
+                onClick={() => handleShiftWeek(1)}
+                aria-label="Tuần sau"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <Badge variant="outline" className="text-[11px] font-normal">
+              Chu kỳ T5 → T4 ({formatDdMmYyyy(view.weekRange.startDate)} –{' '}
+              {formatDdMmYyyy(view.weekRange.endDate)})
+            </Badge>
+
+            <Badge
+              variant="outline"
+              className={cn(
+                'text-[11px]',
+                view.aiConfig.enabled
+                  ? 'border-violet-300 bg-violet-50 text-violet-800'
+                  : 'border-slate-300 bg-slate-50 text-slate-700',
+              )}
+            >
+              {view.aiConfig.enabled
+                ? `AI: ${view.aiConfig.model}`
+                : 'Chế độ từ khóa offline (chưa gắn AI_API_KEY)'}
+            </Badge>
+
+            <Badge variant="secondary" className="text-[11px]">
+              {view.dailyEntries.length} dòng báo cáo ngày trong tuần
+            </Badge>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {uploading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Upload className="h-3.5 w-3.5" />
+              )}
+              Tải mẫu BC Tuần.xlsx
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={generating || view.dailyEntries.length === 0}
+              onClick={() => void handleGenerate('AUTO')}
+            >
+              {generating ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 text-violet-600" />
+              )}
+              {view.aiConfig.enabled ? 'AI Tổng hợp tuần' : 'Tổng hợp theo từ khóa'}
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={saving || !dirty}
+              onClick={() => void handleSave()}
+            >
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              {dirty ? 'Lưu thay đổi' : 'Đã lưu'}
+            </Button>
+
+            <Button size="sm" disabled={exporting} onClick={() => void handleExport()}>
+              {exporting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              Xuất Excel BC Tuần
+            </Button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Lọc tác nghiệp hoặc ghi chú..."
+              className="h-8 w-56 text-xs"
+            />
+            <label className="flex cursor-pointer items-center gap-1.5 text-muted-foreground select-none">
+              <input
+                type="checkbox"
+                checked={onlyActiveRows}
+                onChange={(e) => setOnlyActiveRows(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300"
+              />
+              Chỉ hiện tác nghiệp có đánh dấu / ghi chú
+            </label>
+          </div>
+          <div className="text-[11px] text-muted-foreground">
+            {view.template ? (
+              <span className="inline-flex items-center gap-1">
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+                Mẫu: <strong className="text-foreground">{view.template.originalFileName}</strong>
+              </span>
+            ) : (
+              <span className="text-amber-600">
+                Đang dùng danh mục chuẩn mặc định (có thể tải file BC Tuần.xlsx để giữ nguyên 100% mẫu)
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Unmapped daily entries helper panel */}
+      {draft.unmappedEntries.length > 0 && (
+        <Card className="border-amber-200 bg-amber-50/40">
+          <CardHeader className="py-2.5 px-4">
+            <CardTitle className="text-xs font-semibold text-amber-900">
+              Các dòng báo cáo ngày chưa tự ghép ({draft.unmappedEntries.length}) — bấm để đưa sang Mục A (Việc ngoài thường quy)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="px-4 pb-3 space-y-1.5 text-xs">
+            {draft.unmappedEntries.slice(0, 15).map((u, idx) => (
+              <div
+                key={`${u.reportDate}-${idx}`}
+                className="flex flex-wrap items-center justify-between gap-2 rounded border bg-white px-2.5 py-1.5"
+              >
+                <div>
+                  <span className="font-mono text-[11px] text-muted-foreground mr-2">
+                    {u.reportDate.slice(8, 10)}/{u.reportDate.slice(5, 7)}
+                  </span>
+                  <span className="font-medium">{u.content}</span>
+                  {u.completionPct && (
+                    <Badge variant="outline" className="ml-2 text-[10px]">
+                      {u.completionPct}
+                    </Badge>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => {
+                    const dayIdx = view.weekRange.days.findIndex((d) => d.date === u.reportDate);
+                    const days: Array<0 | 1> = [0, 0, 0, 0, 0, 0, 0];
+                    if (dayIdx >= 0) days[dayIdx] = 1;
+                    addExtraTask(
+                      u.content,
+                      `${u.reportDate.slice(8, 10)}/${u.reportDate.slice(5, 7)}: ${u.content}`,
+                      days,
+                    );
+                    setDraft((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            unmappedEntries: prev.unmappedEntries.filter((_, i) => i !== idx),
+                          }
+                        : prev,
+                    );
+                  }}
+                >
+                  <Plus className="h-3 w-3 mr-1" />
+                  Đưa sang Mục A
+                </Button>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Main Weekly Matrix Table */}
+      <div className="overflow-hidden rounded-lg border bg-background shadow-sm">
+        <div className="overflow-x-auto">
+          <table className="w-max min-w-full border-collapse text-[11px] text-slate-900">
+            <thead>
+              <tr className="bg-slate-100 font-bold">
+                <th rowSpan={2} className="w-10 border-b border-r border-slate-300 px-1.5 py-2 text-center">
+                  STT
+                </th>
+                <th rowSpan={2} className="min-w-[260px] border-b border-r border-slate-300 px-2 py-2 text-left">
+                  CÁC TÁC NGHIỆP CHÍNH
+                </th>
+                {view.weekRange.days.map((d) => (
+                  <th
+                    key={d.date}
+                    className="w-14 border-b border-r border-slate-300 bg-sky-50 px-1 py-1 text-center"
+                  >
+                    {String(d.day).padStart(2, '0')}/{String(d.month).padStart(2, '0')}
+                  </th>
+                ))}
+                <th rowSpan={2} className="w-14 border-b border-r border-slate-300 bg-blue-50 px-1 py-1 text-center">
+                  T.hiện
+                </th>
+                <th rowSpan={2} className="w-24 border-b border-r border-slate-300 bg-blue-50 px-1 py-1 text-center">
+                  Kết quả
+                </th>
+                <th rowSpan={2} className="w-12 border-b border-r border-slate-300 bg-blue-50 px-1 py-1 text-center">
+                  %
+                </th>
+                <th rowSpan={2} className="w-28 border-b border-r border-slate-300 bg-blue-50 px-1 py-1 text-center">
+                  Phụ trách
+                </th>
+                <th rowSpan={2} className="min-w-[280px] border-b border-slate-300 bg-orange-50 px-2 py-1 text-left">
+                  Ghi chú
+                </th>
+              </tr>
+              <tr className="bg-blue-50/70 font-semibold text-slate-700">
+                {view.weekRange.days.map((d) => (
+                  <th
+                    key={`wd-${d.date}`}
+                    className={cn(
+                      'border-b border-r border-slate-300 px-1 py-1 text-center text-[10px]',
+                      d.weekdayLabel === 'CN' && 'bg-rose-50 text-rose-700',
+                    )}
+                  >
+                    {d.weekdayLabel}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+
+            <tbody>
+              {/* Section A: Extra tasks */}
+              <tr className="bg-amber-100/80 font-bold">
+                <td className="border-b border-r border-slate-300 px-1.5 py-1.5 text-center">A</td>
+                <td colSpan={12} className="border-b border-slate-300 px-2 py-1.5">
+                  <div className="flex items-center justify-between">
+                    <span>VIỆC NGOÀI THƯỜNG QUY</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-6 px-2 text-[11px] bg-white"
+                      onClick={() => addExtraTask()}
+                    >
+                      <Plus className="h-3 w-3 mr-1" />
+                      Thêm việc ngoài thường quy
+                    </Button>
+                  </div>
+                </td>
+              </tr>
+              {draft.extraTasks.map((task, idx) => {
+                const xCount = task.days.reduce<number>((a, b) => a + b, 0);
+                return (
+                  <tr key={task.id} className="hover:bg-slate-50/60">
+                    <td className="border-b border-r border-slate-200 px-1.5 py-1 text-center">
+                      <div className="flex items-center justify-center gap-1">
+                        <span>{idx + 1}</span>
+                        <button
+                          type="button"
+                          onClick={() => removeExtraTask(task.id)}
+                          className="text-slate-400 hover:text-red-600"
+                          title="Xóa dòng"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </td>
+                    <td className="border-b border-r border-slate-200 px-1.5 py-1">
+                      <Input
+                        value={task.taskName}
+                        onChange={(e) => updateExtraField(task.id, 'taskName', e.target.value)}
+                        className="h-7 text-xs"
+                      />
+                    </td>
+                    {task.days.map((val, dIdx) => (
+                      <td
+                        key={`${task.id}-d-${dIdx}`}
+                        onClick={() => toggleExtraDay(task.id, dIdx)}
+                        className={cn(
+                          'cursor-pointer border-b border-r border-slate-200 px-1 py-1 text-center font-bold select-none',
+                          val === 1
+                            ? 'bg-[#92D050] text-red-600'
+                            : 'bg-white text-red-500/60 hover:bg-slate-100',
+                        )}
+                      >
+                        {val === 1 ? 'X' : '0'}
+                      </td>
+                    ))}
+                    <td className="border-b border-r border-slate-200 px-1 py-1 text-center tabular-nums">
+                      {xCount > 0 ? xCount : '-'}
+                    </td>
+                    <td className="border-b border-r border-slate-200 px-1 py-1 text-center">
+                      <span className={xCount > 0 ? 'font-medium text-blue-700' : 'text-slate-500'}>
+                        {xCount > 0 ? 'Hoàn Thành' : 'Chưa thực hiện'}
+                      </span>
+                    </td>
+                    <td className="border-b border-r border-slate-200 px-1 py-1 text-center tabular-nums">
+                      {xCount > 0 ? '100%' : '0%'}
+                    </td>
+                    <td className="border-b border-r border-slate-200 px-1 py-1">
+                      <Input
+                        value={task.assignee}
+                        onChange={(e) => updateExtraField(task.id, 'assignee', e.target.value)}
+                        className="h-7 text-xs"
+                        placeholder="Phụ trách..."
+                      />
+                    </td>
+                    <td className="border-b border-slate-200 px-1 py-1">
+                      <Input
+                        value={task.note}
+                        onChange={(e) => updateExtraField(task.id, 'note', e.target.value)}
+                        className="h-7 text-xs"
+                        placeholder="Ghi chú theo ngày..."
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {/* Section B: Routine groups */}
+              <tr className="bg-[#92D050] font-bold">
+                <td className="border-b border-r border-slate-300 px-1.5 py-1.5 text-center">B</td>
+                <td colSpan={12} className="border-b border-slate-300 px-2 py-1.5">
+                  VIỆC THƯỜNG QUY
+                </td>
+              </tr>
+
+              {groupedRoutine.map(([sectionName, group]) => (
+                <Fragment key={`grp-${sectionName}`}>
+                  <tr className="bg-amber-200/80 font-bold">
+                    <td className="border-b border-r border-slate-300 px-1.5 py-1" />
+                    <td colSpan={10} className="border-b border-r border-slate-300 px-2 py-1">
+                      {sectionName}
+                    </td>
+                    <td className="border-b border-r border-slate-300 px-1.5 py-1 text-center text-red-700">
+                      {group.assignee}
+                    </td>
+                    <td className="border-b border-slate-300 px-1.5 py-1" />
+                  </tr>
+                  {group.items.map((item) => {
+                    const mark = draft.routineMarks[item.rowId] ?? {
+                      days: [0, 0, 0, 0, 0, 0, 0] as Array<0 | 1>,
+                      note: '',
+                    };
+                    const xCount = mark.days.reduce<number>((a, b) => a + b, 0);
+                    return (
+                      <tr key={item.rowId} className="hover:bg-slate-50/70">
+                        <td className="border-b border-r border-slate-200 px-1.5 py-1 text-center text-slate-600">
+                          {item.stt}
+                        </td>
+                        <td className="border-b border-r border-slate-200 px-2 py-1 font-medium">
+                          {item.taskName}
+                        </td>
+                        {mark.days.map((val, dIdx) => (
+                          <td
+                            key={`${item.rowId}-d-${dIdx}`}
+                            onClick={() => toggleMark('routineMarks', item.rowId, dIdx)}
+                            className={cn(
+                              'cursor-pointer border-b border-r border-slate-200 px-1 py-1 text-center font-bold select-none',
+                              val === 1
+                                ? 'bg-[#92D050] text-red-600'
+                                : 'bg-white text-red-500/50 hover:bg-slate-100',
+                            )}
+                          >
+                            {val === 1 ? 'X' : '0'}
+                          </td>
+                        ))}
+                        <td className="border-b border-r border-slate-200 px-1 py-1 text-center tabular-nums">
+                          {xCount > 0 ? xCount : '-'}
+                        </td>
+                        <td className="border-b border-r border-slate-200 px-1 py-1 text-center">
+                          <span className={xCount > 0 ? 'font-medium text-blue-700' : 'text-slate-400'}>
+                            {xCount > 0 ? item.resultWhenDone : 'Chưa thực hiện'}
+                          </span>
+                        </td>
+                        <td className="border-b border-r border-slate-200 px-1 py-1 text-center tabular-nums">
+                          {xCount > 0 ? '100%' : '0%'}
+                        </td>
+                        <td className="border-b border-r border-slate-200 px-1.5 py-1 text-center text-slate-600">
+                          {mark.assignee || ''}
+                        </td>
+                        <td className="border-b border-slate-200 px-1 py-1">
+                          <Input
+                            value={mark.note}
+                            onChange={(e) => updateNote('routineMarks', item.rowId, e.target.value)}
+                            className="h-7 text-xs"
+                            placeholder="Ghi chú..."
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </Fragment>
+              ))}
+
+              {/* Section V: 5S */}
+              <tr className="bg-amber-100/80 font-bold">
+                <td className="border-b border-r border-slate-300 px-1.5 py-1.5 text-center">V</td>
+                <td colSpan={12} className="border-b border-slate-300 px-2 py-1.5">
+                  THỰC HIỆN 5S
+                </td>
+              </tr>
+              {view.catalog.fiveSItems.map((item) => {
+                const mark = draft.fiveSMarks[item.rowId] ?? {
+                  days: [0, 0, 0, 0, 0, 0, 0] as Array<0 | 1>,
+                  note: '',
+                  assignee: item.defaultAssignee,
+                };
+                const xCount = mark.days.reduce<number>((a, b) => a + b, 0);
+                return (
+                  <tr key={item.rowId} className="hover:bg-slate-50/70">
+                    <td className="border-b border-r border-slate-200 px-1.5 py-1 text-center text-slate-600">
+                      {item.stt}
+                    </td>
+                    <td className="border-b border-r border-slate-200 px-2 py-1 font-medium">
+                      {item.taskName}
+                    </td>
+                    {mark.days.map((val, dIdx) => (
+                      <td
+                        key={`${item.rowId}-d-${dIdx}`}
+                        onClick={() => toggleMark('fiveSMarks', item.rowId, dIdx)}
+                        className={cn(
+                          'cursor-pointer border-b border-r border-slate-200 px-1 py-1 text-center font-bold select-none',
+                          val === 1
+                            ? 'bg-[#92D050] text-red-600'
+                            : 'bg-white text-red-500/50 hover:bg-slate-100',
+                        )}
+                      >
+                        {val === 1 ? 'X' : '0'}
+                      </td>
+                    ))}
+                    <td className="border-b border-r border-slate-200 px-1 py-1 text-center tabular-nums">
+                      {xCount > 0 ? xCount : '-'}
+                    </td>
+                    <td className="border-b border-r border-slate-200 px-1 py-1 text-center">
+                      <span className={xCount > 0 ? 'font-medium text-blue-700' : 'text-slate-400'}>
+                        {xCount > 0 ? item.resultWhenDone : 'Chưa thực hiện'}
+                      </span>
+                    </td>
+                    <td className="border-b border-r border-slate-200 px-1 py-1 text-center tabular-nums">
+                      {xCount > 0 ? '100%' : '0%'}
+                    </td>
+                    <td className="border-b border-r border-slate-200 px-1.5 py-1 text-center text-slate-700">
+                      {mark.assignee || item.defaultAssignee}
+                    </td>
+                    <td className="border-b border-slate-200 px-1 py-1">
+                      <Input
+                        value={mark.note}
+                        onChange={(e) => updateNote('fiveSMarks', item.rowId, e.target.value)}
+                        className="h-7 text-xs"
+                        placeholder="Ghi chú..."
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {/* Section VI: Machine Issues */}
+              <tr className="bg-amber-100/80 font-bold">
+                <td className="border-b border-r border-slate-300 px-1.5 py-1.5 text-center">VI</td>
+                <td colSpan={12} className="border-b border-slate-300 px-2 py-1.5">
+                  <div className="flex items-center justify-between">
+                    <span>VƯỚNG MẮC, SỰ CỐ MÁY</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-6 px-2 text-[11px] bg-white"
+                      onClick={() => addNoteRow('machineIssues')}
+                    >
+                      <Plus className="h-3 w-3 mr-1" />
+                      Thêm sự cố
+                    </Button>
+                  </div>
+                </td>
+              </tr>
+              {draft.machineIssues.map((row, idx) => (
+                <tr key={row.id}>
+                  <td className="border-b border-r border-slate-200 px-1.5 py-1 text-center">
+                    <div className="flex items-center justify-center gap-1">
+                      <span>{idx + 1}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeNoteRow('machineIssues', row.id)}
+                        className="text-slate-400 hover:text-red-600"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </td>
+                  <td colSpan={11} className="border-b border-r border-slate-200 px-1.5 py-1">
+                    <Input
+                      value={row.content}
+                      onChange={(e) => updateNoteRow('machineIssues', row.id, 'content', e.target.value)}
+                      className="h-7 text-xs"
+                      placeholder="Mô tả vướng mắc / sự cố máy..."
+                    />
+                  </td>
+                  <td className="border-b border-slate-200 px-1 py-1">
+                    <Input
+                      value={row.note ?? ''}
+                      onChange={(e) => updateNoteRow('machineIssues', row.id, 'note', e.target.value)}
+                      className="h-7 text-xs"
+                      placeholder="Ghi chú..."
+                    />
+                  </td>
+                </tr>
+              ))}
+
+              {/* Training */}
+              <tr className="bg-amber-200/80 font-bold">
+                <td className="border-b border-r border-slate-300 px-1.5 py-1.5 text-center">VI</td>
+                <td colSpan={12} className="border-b border-slate-300 px-2 py-1.5">
+                  <div className="flex items-center justify-between">
+                    <span>ĐÀO TẠO</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-6 px-2 text-[11px] bg-white"
+                      onClick={() => addNoteRow('trainings')}
+                    >
+                      <Plus className="h-3 w-3 mr-1" />
+                      Thêm đào tạo
+                    </Button>
+                  </div>
+                </td>
+              </tr>
+              {draft.trainings.map((row, idx) => (
+                <tr key={row.id}>
+                  <td className="border-b border-r border-slate-200 px-1.5 py-1 text-center">
+                    <div className="flex items-center justify-center gap-1">
+                      <span>{idx + 1}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeNoteRow('trainings', row.id)}
+                        className="text-slate-400 hover:text-red-600"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </td>
+                  <td colSpan={11} className="border-b border-r border-slate-200 px-1.5 py-1">
+                    <Input
+                      value={row.content}
+                      onChange={(e) => updateNoteRow('trainings', row.id, 'content', e.target.value)}
+                      className="h-7 text-xs"
+                      placeholder="Nội dung đào tạo..."
+                    />
+                  </td>
+                  <td className="border-b border-slate-200 px-1 py-1">
+                    <Input
+                      value={row.note ?? ''}
+                      onChange={(e) => updateNoteRow('trainings', row.id, 'note', e.target.value)}
+                      className="h-7 text-xs"
+                      placeholder="Ghi chú..."
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

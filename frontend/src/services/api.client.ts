@@ -53,6 +53,14 @@ export function normalizeApiError(error: unknown): NormalizedApiError {
         isNetworkError: false,
       };
     }
+    if (error.code === 'ECONNABORTED') {
+      return {
+        status: null,
+        code: 'TIMEOUT_ERROR',
+        message: 'Yêu cầu quá thời gian chờ phản hồi từ máy chủ. Vui lòng thử lại.',
+        isNetworkError: true,
+      };
+    }
     return {
       status: null,
       code: 'NETWORK_ERROR',

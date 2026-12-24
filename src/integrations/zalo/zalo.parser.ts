@@ -1,5 +1,9 @@
 import { compareIsoDates, isValidIsoDate, todayIn, yearOf } from '../../domain/calendar.js';
-import type { LeaveSession, LeaveType } from '../../domain/leave.js';
+import {
+  TYPES_REQUIRING_REASON,
+  type LeaveSession,
+  type LeaveType,
+} from '../../domain/leave.js';
 import { parseLeadingOvertimeTimeRange } from '../../domain/overtime-time.js';
 import {
   WORK_REPORT_USAGE_HINTS,
@@ -235,11 +239,11 @@ const COMMAND_TO_TYPE: Record<LeaveCommandCode, LeaveType> = {
 };
 
 const HINT_XNL =
-  'Mẫu đúng: xnl [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnl Trần Thị Thơm 02/09 0,5 sáng Lý do Nghỉ lễ (ghi "Cả ngày" hoặc bỏ trống buổi đều tính Cả ngày; "Lý do" không bắt buộc dấu ":")';
+  'Mẫu đúng: xnl [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] [Lý do (tùy chọn)]\nVí dụ: xnl Trần Thị Thơm 02/09 (không bắt buộc lý do; ghi "Cả ngày" hoặc bỏ trống buổi đều tính Cả ngày)';
 const HINT_XNBL =
-  'Mẫu đúng: xnbl [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnbl Lưu Văn Công 20/11 cả ngày Lý do Nghỉ bù lễ 2/9 (ghi "Cả ngày" hoặc bỏ trống buổi đều được)';
+  'Mẫu đúng: xnbl [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] [Lý do (tùy chọn)]\nVí dụ: xnbl Lưu Văn Công 20/11 (không bắt buộc lý do; ghi "Cả ngày" hoặc bỏ trống buổi đều được)';
 const HINT_XNBT =
-  'Mẫu đúng: xnbt [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnbt Hoàng Văn Thiết 20/11 Lý do Bù tuần trực (ghi "Cả ngày" hoặc bỏ trống buổi đều được)';
+  'Mẫu đúng: xnbt [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] [Lý do (tùy chọn)]\nVí dụ: xnbt Hoàng Văn Thiết 20/11 (không bắt buộc lý do; ghi "Cả ngày" hoặc bỏ trống buổi đều được)';
 const HINT_XNBH =
   'Mẫu đúng: xnbh [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnbh Đỗ Thị Thủy 20/11 Lý do Nghỉ ốm hưởng BHXH';
 const HINT_XNTS =
@@ -1234,7 +1238,7 @@ export function parseZaloLeaveCommand(
   const beforeReason = reasonMatch ? rest.slice(0, reasonMatch.index).trim() : rest;
   const reason = reasonMatch ? reasonMatch[1]!.trim() : null;
 
-  if (leaveType !== 'WEEKLY' && (!reason || reason.length === 0)) {
+  if (TYPES_REQUIRING_REASON.includes(leaveType) && (!reason || reason.length === 0)) {
     return {
       kind: 'INVALID_SYNTAX',
       command,

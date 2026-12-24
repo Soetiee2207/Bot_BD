@@ -12,6 +12,7 @@ import { registerLeaveRequestRoutes } from './routes/leave-request.routes.js';
 import { registerOvertimeRoutes } from './routes/overtime.routes.js';
 import { registerReportsRoutes } from './routes/reports.routes.js';
 import { registerTimesheetRoutes } from './routes/timesheet.routes.js';
+import { registerWeeklyMaintenanceRoutes } from './routes/weekly-maintenance.routes.js';
 import { registerWorkReportRoutes } from './routes/work-report.routes.js';
 import { registerWorkScheduleRoutes } from './routes/work-schedule.routes.js';
 import { registerZaloBotRoutes } from './routes/zalo-bot.routes.js';
@@ -183,6 +184,7 @@ export async function buildApp(container: AppContainer): Promise<FastifyInstance
   registerOvertimeRoutes(app, container);
   registerReportsRoutes(app, container);
   registerTimesheetRoutes(app, container);
+  registerWeeklyMaintenanceRoutes(app, container);
   registerWorkReportRoutes(app, container);
   registerWorkScheduleRoutes(app, container);
   registerZaloBotRoutes(app, container);

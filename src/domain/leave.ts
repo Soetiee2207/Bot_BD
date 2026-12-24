@@ -122,9 +122,16 @@ export type LeaveSource = (typeof LEAVE_SOURCES)[number];
 export const TYPES_REQUIRING_APPROVAL: readonly LeaveType[] = LEAVE_TYPES.filter(
   (t) => t !== 'WEEKLY',
 );
+/** Leave types for which a reason is NOT mandatory (optional if provided). */
+export const TYPES_NOT_REQUIRING_REASON: readonly LeaveType[] = [
+  'WEEKLY',
+  'HOLIDAY',
+  'HOLIDAY_COMP',
+  'WEEKLY_COMP',
+];
 /** Leave types for which a reason is mandatory. */
 export const TYPES_REQUIRING_REASON: readonly LeaveType[] = LEAVE_TYPES.filter(
-  (t) => t !== 'WEEKLY',
+  (t) => !TYPES_NOT_REQUIRING_REASON.includes(t),
 );
 
 /** Statuses that "occupy" a date slot for overlap detection. */

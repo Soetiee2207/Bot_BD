@@ -29,6 +29,7 @@ import { ZaloInboxRepository } from './repositories/zalo-inbox.repository.js';
 import { ZaloBotRepository } from './repositories/zalo-bot.repository.js';
 import { BotTemplateRepository } from './repositories/bot-template.repository.js';
 import { WeeklyReportRepository } from './repositories/weekly-report.repository.js';
+import { WeeklyMaintenanceRepository } from './repositories/weekly-maintenance.repository.js';
 import { WorkReportRepository } from './repositories/work-report.repository.js';
 import { WorkScheduleRepository } from './repositories/work-schedule.repository.js';
 import { TimesheetRepository } from './repositories/timesheet.repository.js';
@@ -54,6 +55,7 @@ import { LeaveBalanceService } from './services/leave-balance.service.js';
 import { LeaveRequestService } from './services/leave-request.service.js';
 import { OvertimeService } from './services/overtime.service.js';
 import { TimesheetService } from './services/timesheet.service.js';
+import { WeeklyMaintenanceService } from './services/weekly-maintenance.service.js';
 import { WorkReportService } from './services/work-report.service.js';
 import { WorkScheduleService } from './services/work-schedule.service.js';
 import { ZaloBotService } from './services/zalo-bot.service.js';
@@ -76,6 +78,7 @@ export interface AppContainer {
     zaloBots: ZaloBotRepository;
     botTemplates: BotTemplateRepository;
     weeklyReports: WeeklyReportRepository;
+    weeklyMaintenance: WeeklyMaintenanceRepository;
     workReports: WorkReportRepository;
     workSchedules: WorkScheduleRepository;
     timesheets: TimesheetRepository;
@@ -90,6 +93,7 @@ export interface AppContainer {
     approvals: LeaveApprovalService;
     overtime: OvertimeService;
     timesheets: TimesheetService;
+    weeklyMaintenance: WeeklyMaintenanceService;
     workReports: WorkReportService;
     workSchedules: WorkScheduleService;
     zaloGroups: ZaloGroupService;
@@ -151,6 +155,7 @@ export function createContainer(
   const zaloBotsRepo = new ZaloBotRepository(db);
   const botTemplatesRepo = new BotTemplateRepository(db);
   const weeklyReportsRepo = new WeeklyReportRepository(db);
+  const weeklyMaintenanceRepo = new WeeklyMaintenanceRepository(db);
   const workReportsRepo = new WorkReportRepository(db);
   const workSchedulesRepo = new WorkScheduleRepository(db);
   const timesheetsRepo = new TimesheetRepository(db);
@@ -161,6 +166,15 @@ export function createContainer(
 
   const workReportStorageDir = config.workReport?.storageDir ?? './data/work-reports';
   const timesheetStorageDir = config.timesheet?.storageDir ?? './data/timesheets';
+  const weeklyMaintenanceStorageDir =
+    config.weeklyMaintenance?.storageDir ?? './data/weekly-maintenance';
+  const aiCfg = config.ai ?? {
+    apiBaseUrl: 'https://openrouter.ai/api/v1',
+    apiKey: null,
+    model: 'z-ai/glm-latest:free',
+    fallbackModels: [],
+    timeoutMs: 45_000,
+  };
   const backupCfg = config.backup ?? {
     enabled: false,
     storageDir: './data/backups',
@@ -491,6 +505,19 @@ export function createContainer(
     pollIntervalMs: 5_000,
   });
 
+  const weeklyMaintenanceService = new WeeklyMaintenanceService(
+    db,
+    weeklyMaintenanceRepo,
+    audit,
+    clock,
+    {
+      storageDir: weeklyMaintenanceStorageDir,
+      businessTimezone: config.businessTimezone,
+      ai: aiCfg,
+    },
+    backupService,
+  );
+
   const publicTunnel = new CloudflareTunnelService(config.port);
 
   return {
@@ -510,6 +537,7 @@ export function createContainer(
       zaloBots: zaloBotsRepo,
       botTemplates: botTemplatesRepo,
       weeklyReports: weeklyReportsRepo,
+      weeklyMaintenance: weeklyMaintenanceRepo,
       workReports: workReportsRepo,
       workSchedules: workSchedulesRepo,
       timesheets: timesheetsRepo,
@@ -524,6 +552,7 @@ export function createContainer(
       approvals,
       overtime,
       timesheets,
+      weeklyMaintenance: weeklyMaintenanceService,
       workReports: workReportsService,
       workSchedules,
       zaloGroups,

@@ -1489,4 +1489,42 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       ],
     });
   });
+
+  it('allows xnt, xnl/xl, xnbl/xbl, xnbt/xbt without reason while still requiring reason for xnp/xnol/xnbh/xnts/xnct', () => {
+    for (const cmd of [
+      'xnt Nguyễn Thị Chinh 29/12',
+      'xnl Trần Thị Thơm 02/09',
+      'xl Trần Thị Thơm 02/09 0,5 sáng',
+      'xnbl Lưu Văn Công 20/11',
+      'xbl Lưu Văn Công 20/11',
+      'xnbt Hoàng Văn Thiết 20/11',
+      'xbt Hoàng Văn Thiết 20/11',
+    ]) {
+      const parsed = parseZaloLeaveCommand(cmd, parserOpts);
+      expect(parsed.kind).toBe('PARSED');
+      if (parsed.kind === 'PARSED') {
+        expect(parsed.reason).toBeNull();
+      }
+    }
+
+    // Optional reason still preserved if supplied
+    const withReason = parseZaloLeaveCommand('xnl Trần Thị Thơm 02/09 Lý do: Nghỉ lễ 2/9', parserOpts);
+    expect(withReason).toMatchObject({
+      kind: 'PARSED',
+      leaveType: 'HOLIDAY',
+      reason: 'Nghỉ lễ 2/9',
+    });
+
+    // These types MUST still require a reason
+    for (const cmd of [
+      'xnp Nguyễn Thị Chinh 29/12',
+      'xnol Bùi Thị Hương 29/12',
+      'xnbh Đỗ Thị Thủy 29/12',
+      'xnts Nguyễn Thị Lê 29/12',
+      'xnct Nguyễn Nhật Minh 29/12',
+    ]) {
+      const parsed = parseZaloLeaveCommand(cmd, parserOpts);
+      expect(parsed.kind).toBe('INVALID_SYNTAX');
+    }
+  });
 });

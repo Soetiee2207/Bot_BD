@@ -58,6 +58,13 @@ const envSchema = z.object({
   WORK_SCHEDULE_STORAGE_DIR: z.string().trim().min(1).default('./data/schedules'),
   WORK_REPORT_STORAGE_DIR: z.string().trim().min(1).default('./data/work-reports'),
   TIMESHEET_STORAGE_DIR: z.string().trim().min(1).default('./data/timesheets'),
+  WEEKLY_MAINTENANCE_STORAGE_DIR: z.string().trim().min(1).default('./data/weekly-maintenance'),
+
+  AI_API_BASE_URL: z.string().trim().default('https://openrouter.ai/api/v1'),
+  AI_API_KEY: z.string().trim().optional(),
+  AI_MODEL: z.string().trim().default('nvidia/nemotron-3.5-super-vl:free'),
+  AI_FALLBACK_MODELS: z.string().trim().optional(),
+  AI_TIMEOUT_MS: z.coerce.number().int().min(5000).max(180000).default(45000),
 
   BACKUP_ENABLED: booleanFromString.default(true),
   BACKUP_STORAGE_DIR: z.string().trim().min(1).default('./data/backups'),
@@ -132,6 +139,16 @@ export interface AppConfig {
   };
   timesheet?: {
     storageDir: string;
+  };
+  weeklyMaintenance?: {
+    storageDir: string;
+  };
+  ai?: {
+    apiBaseUrl: string;
+    apiKey: string | null;
+    model: string;
+    fallbackModels: string[];
+    timeoutMs: number;
   };
   backup?: {
     enabled: boolean;
@@ -305,6 +322,19 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     },
     timesheet: {
       storageDir: env.TIMESHEET_STORAGE_DIR,
+    },
+    weeklyMaintenance: {
+      storageDir: env.WEEKLY_MAINTENANCE_STORAGE_DIR,
+    },
+    ai: {
+      apiBaseUrl: (env.AI_API_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/+$/, ''),
+      apiKey: env.AI_API_KEY && env.AI_API_KEY.length > 0 ? env.AI_API_KEY : null,
+      model: env.AI_MODEL || 'z-ai/glm-latest:free',
+      fallbackModels: (env.AI_FALLBACK_MODELS ?? '')
+        .split(',')
+        .map((m) => m.trim())
+        .filter((m) => m.length > 0),
+      timeoutMs: env.AI_TIMEOUT_MS,
     },
     backup: {
       enabled: env.BACKUP_ENABLED,
