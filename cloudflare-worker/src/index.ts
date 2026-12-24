@@ -12,10 +12,35 @@ export interface Env {
    */
   WEBHOOK_SECRETS_JSON?: string;
   /**
-   * Bearer token used by the local Bot_HRMB Node.js server to pull and ack events.
+   * Bearer token used by the local/cloud Bot_BaoDuong Node.js server to pull and ack events.
    * Set via: `npx wrangler secret put RELAY_API_KEY`
    */
   RELAY_API_KEY: string;
+  /**
+   * Optional Render Free backend health URL kept awake by the 10-minute cron trigger
+   * and poked immediately when a new Zalo webhook arrives.
+   * Example: `https://bot-baoduong-api.onrender.com/api/health`
+   * Set via: `npx wrangler secret put BACKEND_HEALTH_URL` (or `[vars]` in wrangler.toml).
+   */
+  BACKEND_HEALTH_URL?: string;
+}
+
+async function pingBackendHealth(env: Env): Promise<void> {
+  const healthUrl = env.BACKEND_HEALTH_URL?.trim();
+  if (!healthUrl) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    await fetch(healthUrl, {
+      method: 'GET',
+      headers: { 'User-Agent': 'bot-bao-duong-relay-keepalive/1.0' },
+      signal: controller.signal,
+    });
+  } catch {
+    // Keep-alive probe is best-effort; never fail webhook receipt or cron
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 interface PendingEventRow {
@@ -81,7 +106,11 @@ function isAuthorizedRelay(request: Request, env: Env): boolean {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(pingBackendHealth(env));
+  },
+
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
@@ -140,6 +169,9 @@ export default {
       )
         .bind(botCode, rawBody, receivedAt)
         .run();
+
+      // Best-effort instant wake-up for Render Free backend if it happened to sleep
+      ctx.waitUntil(pingBackendHealth(env));
 
       return jsonResponse({ ok: true }, 200);
     }

@@ -1,0 +1,70 @@
+services:
+  - type: web
+    name: bot-baoduong-api
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: "10000"
+      - key: LOG_LEVEL
+        value: info
+      - key: TRUST_PROXY
+        value: "true"
+      - key: SERVE_FRONTEND
+        value: "false"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: BUSINESS_TIMEZONE
+        value: Asia/Ho_Chi_Minh
+      - key: STORAGE_PROVIDER
+        value: supabase
+      - key: SUPABASE_STORAGE_BUCKET
+        value: bot-baoduong-templates
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: BOT_SECRETS_ENCRYPTION_KEY
+        sync: false
+      - key: ZALO_MODE
+        value: disabled
+      - key: ZALO_RELAY_URL
+        sync: false
+      - key: ZALO_RELAY_API_KEY
+        sync: false
+      - key: ZALO_RELAY_POLL_INTERVAL_MS
+        value: "5000"
+      - key: ZALO_BOT_TOKEN
+        sync: false
+      - key: ZALO_BOT_NAME
+        value: "Bot nghỉ phép"
+      - key: AI_API_BASE_URL
+        value: https://openrouter.ai/api/v1
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_MODEL
+        value: nvidia/nemotron-3.5-super-vl:free
+      - key: AI_FALLBACK_MODELS
+        value: nvidia/nemotron-3.5-lightning:free,google/gemma-4-31b-it:free,openrouter/free
+      - key: GOOGLE_DRIVE_API_ENABLED
+        value: "true"
+      - key: GOOGLE_DRIVE_FOLDER_ID
+        sync: false
+      - key: GOOGLE_DRIVE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_DRIVE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_DRIVE_REFRESH_TOKEN
+        sync: false
