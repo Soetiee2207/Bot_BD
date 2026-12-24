@@ -105,7 +105,7 @@ describe('Timesheet 21->20 period calendar & symbols', () => {
         approvedLeaves: [{ leaveType: 'COMPENSATORY', session: 'AFTERNOON', compHours: 4 }],
         overtimeHours: 0,
       }),
-    ).toBe('1/2');
+    ).toBe('-4');
 
     expect(
       formatTimesheetCellSymbol({
@@ -114,7 +114,7 @@ describe('Timesheet 21->20 period calendar & symbols', () => {
         approvedLeaves: [],
         overtimeHours: 2.5,
       }),
-    ).toBe('+');
+    ).toBe('+2.5');
 
     expect(
       formatTimesheetCellSymbol({
@@ -123,7 +123,7 @@ describe('Timesheet 21->20 period calendar & symbols', () => {
         approvedLeaves: [{ leaveType: 'ANNUAL', session: 'MORNING', compHours: null }],
         overtimeHours: 2,
       }),
-    ).toBe('1/2P');
+    ).toBe('1/2P +2');
   });
 
   it('translates cross-platform WSL <-> Windows storage paths safely', () => {
@@ -332,7 +332,7 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
     const dec03WsCell = emp1WsRow.cells.find((c) => c.date === '2026-12-03')!;
     expect(dec03WsCell.overtimeHours).toBe(3);
 
-    // Verify Timesheet reflects canonical HRM_System symbols (+, 1/2, 1/2P, O) and separate overtimeHours
+    // Verify Timesheet displays +3, -4, 1/2P +2, O (NT) and keeps full 1.0 workValue for comp leave
     const tsView = await container.services.timesheets.getPeriodView({
       department: 'BD',
       year: 2026,
@@ -344,11 +344,12 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
     const emp1TsRow = tsView.rows.find((r) => r.employeeCode === '2001')!;
     expect(emp1TsRow.cells.find((c) => c.date === '2026-12-01')?.value).toBe('+');
     const dec03Cell = emp1TsRow.cells.find((c) => c.date === '2026-12-03')!;
-    expect(dec03Cell.value).toBe('+');
+    expect(dec03Cell.value).toBe('+3');
+    expect(dec03Cell.workValue).toBe(1);
     expect(dec03Cell.overtimeHours).toBe(3);
     const dec04Cell = emp1TsRow.cells.find((c) => c.date === '2026-12-04')!;
-    expect(dec04Cell.value).toBe('1/2');
-    expect(dec04Cell.workValue).toBe(0.5);
+    expect(dec04Cell.value).toBe('-4');
+    expect(dec04Cell.workValue).toBe(1);
     // 2026-11-29 is Sunday -> default NT from WorkSchedule mapped to O with sourceCode NT
     const sunCell = emp1TsRow.cells.find((c) => c.date === '2026-11-29')!;
     expect(sunCell.value).toBe('O');
@@ -358,7 +359,7 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
 
     const emp2TsRow = tsView.rows.find((r) => r.employeeCode === '2002')!;
     const emp2Dec02Cell = emp2TsRow.cells.find((c) => c.date === '2026-12-02')!;
-    expect(emp2Dec02Cell.value).toBe('1/2P');
+    expect(emp2Dec02Cell.value).toBe('1/2P +2');
     expect(emp2Dec02Cell.overtimeHours).toBe(2);
     expect(emp2Dec02Cell.workValue).toBe(0.5);
     expect(emp2Dec02Cell.leaveValue).toBe(0.5);
@@ -394,8 +395,20 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
     const expWs = exportedWb.worksheets[0]!;
     const stdHeader = expWs.getCell(5, 5 + tsView.period.days.length).value;
     expect(String(stdHeader)).toContain('CÔNG');
-    const workedFormulaCell = expWs.getCell(9, 5 + tsView.period.days.length + 1).value;
+    const workedFormulaCell = expWs.getCell(9, 5 + tsView.period.days.length + 1).value as ExcelJS.CellFormulaValue;
     expect(workedFormulaCell).toHaveProperty('formula');
+    expect(workedFormulaCell.formula).toContain('"+*"');
+    expect(workedFormulaCell.formula).toContain('"-*"');
+    // Verify colored OT (+3) and comp leave (-4) cells in exported Excel (2026-12-03 & 2026-12-04)
+    const dec03Idx = tsView.period.days.findIndex((d) => d.date === '2026-12-03');
+    const dec04Idx = tsView.period.days.findIndex((d) => d.date === '2026-12-04');
+    const emp1ExcelRow = 9;
+    expect(expWs.getCell(emp1ExcelRow, 5 + dec03Idx).value).toBe('+3');
+    expect(expWs.getCell(emp1ExcelRow, 5 + dec03Idx).numFmt).toBe('@');
+    expect((expWs.getCell(emp1ExcelRow, 5 + dec03Idx).fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFCCFBF1');
+    expect(expWs.getCell(emp1ExcelRow, 5 + dec04Idx).value).toBe('-4');
+    expect(expWs.getCell(emp1ExcelRow, 5 + dec04Idx).numFmt).toBe('@');
+    expect((expWs.getCell(emp1ExcelRow, 5 + dec04Idx).fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFFEF3C7');
 
     // Verify mirrored files in Google Drive Desktop dir & Drive API mock
     await container.integrations.backup.flushPendingMirrors();

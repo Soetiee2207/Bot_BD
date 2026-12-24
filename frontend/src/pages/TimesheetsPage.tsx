@@ -69,6 +69,11 @@ const QUICK_SYMBOL_OPTIONS: ReadonlyArray<{
   title: string;
 }> = [
   { symbol: '+', sourceCode: '+', label: '+', title: 'Đi làm đủ ngày (1.0 công)' },
+  { symbol: '+2', sourceCode: '+2', label: '+2', title: 'Đi làm + tăng ca 2h (1.0 công)' },
+  { symbol: '+4', sourceCode: '+4', label: '+4', title: 'Đi làm + tăng ca 4h (1.0 công)' },
+  { symbol: '-2', sourceCode: 'NB-2', label: '-2', title: 'Nghỉ bù 2h từ quỹ OT (1.0 công)' },
+  { symbol: '-4', sourceCode: 'NB-4', label: '-4', title: 'Nghỉ bù 4h từ quỹ OT (1.0 công)' },
+  { symbol: '-8', sourceCode: 'NB-8', label: '-8', title: 'Nghỉ bù 8h từ quỹ OT (1.0 công)' },
   { symbol: '1/2', sourceCode: '1/2', label: '1/2', title: 'Đi làm nửa ngày (0.5 công)' },
   { symbol: 'P', sourceCode: 'NP', label: 'P', title: 'Nghỉ phép năm (1.0 phép)' },
   { symbol: '1/2P', sourceCode: '1/2P', label: '1/2P', title: 'Làm 0.5 công + Phép 0.5 ngày' },
@@ -81,7 +86,7 @@ const QUICK_SYMBOL_OPTIONS: ReadonlyArray<{
   { symbol: 'L', sourceCode: 'NL', label: 'L', title: 'Nghỉ lễ hưởng nguyên lương (1.0 công)' },
   { symbol: 'BL', sourceCode: 'NBL', label: 'BL', title: 'Nghỉ bù lễ' },
   { symbol: 'BT', sourceCode: 'NBT', label: 'BT', title: 'Nghỉ bù tuần' },
-  { symbol: 'B', sourceCode: 'NBG', label: 'B', title: 'Nghỉ bù giờ cả ngày' },
+  { symbol: 'B', sourceCode: 'NBG', label: 'B', title: 'Nghỉ bù chung (không ghi giờ)' },
 ];
 
 const SOURCE_CODE_LABELS: Record<string, string> = {
@@ -133,18 +138,22 @@ function getCellStyleClass(
     if (isMismatchRow) return 'bg-red-50/70 text-red-400';
     return isSunday ? 'bg-rose-50/40 text-slate-400' : 'bg-white text-slate-400';
   }
-  if (v === '+' || v === '1/2') {
+  if (v === '+') {
     if (isMismatchRow) return 'bg-red-50/70 text-slate-900 font-semibold';
     return isSunday
       ? 'bg-rose-50/50 text-slate-900 font-semibold'
       : 'bg-white text-slate-900 font-semibold';
   }
-  if (v === 'P') return 'bg-green-600 text-white font-bold';
-  if (v === '1/2P' || v === '1/2P/O' || v === '1/2P/B') return 'bg-green-500 text-white font-bold';
-  if (v === 'O' && src === 'NT') return 'bg-green-600 text-white font-bold';
-  if (v === 'O') return 'bg-rose-200 text-rose-950 font-semibold';
-  if (v === 'L' || v === '1/2L' || v === 'BL') return 'bg-sky-200 text-sky-950 font-bold';
-  if (v === 'BT' || v === 'B') return 'bg-amber-200 text-amber-950 font-semibold';
+  if (/^1\/2P/.test(v)) return 'bg-green-500 text-white font-bold';
+  if (/^P(?:\s|$)/.test(v)) return 'bg-green-600 text-white font-bold';
+  if (/^O(?:\s|$)/.test(v) && src === 'NT') return 'bg-green-600 text-white font-bold';
+  if (/^O(?:\s|$)/.test(v)) return 'bg-rose-200 text-rose-950 font-semibold';
+  if (/^(?:L|1\/2L|BL)(?:\s|$)/.test(v)) return 'bg-sky-200 text-sky-950 font-bold';
+  if (/^(?:BT|B)(?:\s|$)/.test(v)) return 'bg-amber-200 text-amber-950 font-semibold';
+  if (/^-\d+(?:\.\d+)?\s+\+\d+(?:\.\d+)?/.test(v)) return 'bg-sky-100 text-sky-900 font-bold';
+  if (/^\+\d/.test(v)) return 'bg-teal-100 text-teal-900 font-bold';
+  if (/^-\d/.test(v)) return 'bg-amber-100 text-amber-900 font-bold';
+  if (/^1\/2(?:\s|$)/.test(v)) return 'bg-slate-100 text-slate-900 font-semibold';
   return isMismatchRow ? 'bg-red-50/70 text-slate-800' : 'bg-white text-slate-800';
 }
 
@@ -666,6 +675,24 @@ export function TimesheetsPage() {
             <span className="rounded border bg-white px-1.5 py-0.5 font-bold">+ / 1/2</span> Đi làm
           </span>
           <span className="inline-flex items-center gap-1">
+            <span className="rounded border border-teal-200 bg-teal-100 px-1.5 py-0.5 font-bold text-teal-900">
+              +X
+            </span>{' '}
+            Tăng ca (1 công)
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="rounded border border-amber-200 bg-amber-100 px-1.5 py-0.5 font-bold text-amber-900">
+              -X
+            </span>{' '}
+            Nghỉ bù giờ (1 công)
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="rounded border border-sky-200 bg-sky-100 px-1.5 py-0.5 font-bold text-sky-900">
+              -Y +X
+            </span>{' '}
+            Bù + Tăng ca (1 công)
+          </span>
+          <span className="inline-flex items-center gap-1">
             <span className="rounded bg-green-600 px-1.5 py-0.5 font-bold text-white">P / 1/2P</span>{' '}
             Phép năm
           </span>
@@ -683,7 +710,7 @@ export function TimesheetsPage() {
           </span>
           <span className="inline-flex items-center gap-1">
             <span className="rounded bg-amber-200 px-1.5 py-0.5 font-bold text-amber-950">BT / B</span>{' '}
-            Bù tuần / giờ
+            Bù tuần / chung
           </span>
           <span className="text-muted-foreground italic">(Nhấn ô để chỉnh tay)</span>
         </div>
@@ -963,23 +990,7 @@ export function TimesheetsPage() {
                               getCellStyleClass(cell.value, cell.sourceCode, isSun, isMismatch)
                             )}
                           >
-                            <div className="flex flex-col items-center justify-center leading-tight">
-                              <span>{cell.value}</span>
-                              {cell.overtimeHours > 0 && (
-                                <span
-                                  className={cn(
-                                    'text-[8.5px] font-semibold leading-none',
-                                    cell.value === 'P' ||
-                                      cell.value === '1/2P' ||
-                                      (cell.value === 'O' && cell.sourceCode === 'NT')
-                                      ? 'text-teal-100'
-                                      : 'text-teal-700'
-                                  )}
-                                >
-                                  +{cell.overtimeHours}h
-                                </span>
-                              )}
-                            </div>
+                            <span>{cell.value}</span>
                             {cell.isManualOverride && (
                               <span
                                 className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-blue-600"
@@ -1187,7 +1198,7 @@ export function TimesheetsPage() {
                     setOverrideInput(e.target.value);
                     setOverrideSourceCode(null);
                   }}
-                  placeholder="VD: +, 1/2, P, 1/2P, O, L, BL, BT, B"
+                  placeholder="VD: +, +2, -2, -4, -4 +2, 1/2, P, 1/2P, O, L, BL, BT, B"
                   maxLength={20}
                 />
                 <div className="flex flex-wrap gap-1.5 pt-1">

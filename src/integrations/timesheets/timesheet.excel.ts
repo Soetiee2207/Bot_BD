@@ -43,6 +43,11 @@ export interface ParsedTimesheetTemplate {
   rows: ParsedTimesheetTemplateRow[];
 }
 
+export interface TimesheetExcelDayCell {
+  value: string;
+  sourceCode?: string | null;
+}
+
 export interface TimesheetExcelRowInput {
   rowNumber: number | null; // template row if matched, null if appended
   stt: number;
@@ -50,6 +55,7 @@ export interface TimesheetExcelRowInput {
   position: string;
   employeeCode: string;
   dayValues: string[]; // aligned 1:1 with period.days
+  dayCells?: TimesheetExcelDayCell[]; // aligned 1:1 with period.days (includes sourceCode for exact O coloring)
   summary?: TimesheetRowSummary;
 }
 
@@ -82,7 +88,123 @@ const SUMMARY_HEADERS = [
 ] as const;
 
 const TIMESHEET_LEGEND_TEXT =
-  'Ký hiệu: (+) Đi làm đủ công | (1/2) Nửa ngày công | (P) Nghỉ phép | (1/2P) Làm nửa ngày + Phép nửa ngày | (O) Không tính công (NT/BH/Ố/CỐ/TS/KL) | (L) Nghỉ lễ | (BL/BT/B) Nghỉ bù';
+  'Ký hiệu: (+) Đi làm đủ công (1.0) | (+X) Đi làm + tăng ca X giờ (1.0 công) | (-X) Nghỉ bù X giờ từ quỹ OT (1.0 công) | (-Y +X) Nghỉ bù Y giờ + tăng ca X giờ (1.0) | (1/2) Nửa ngày công (0.5) | (P) Nghỉ phép (1.0) | (1/2P) Làm 0.5 + Phép 0.5 | (O) Không tính công (NT xanh lá; BH/Ố/CỐ/TS/KL hồng đỏ) | (L) Nghỉ lễ (1.0) | (BL/BT/B) Nghỉ bù lễ/tuần/chung';
+
+const SUMMARY_HEADER_STYLES: ReadonlyArray<{ bg: string; fg: string }> = [
+  { bg: 'FFF4F4F5', fg: 'FF0F172A' }, // CÔNG CHUẨN
+  { bg: 'FFF1F5F9', fg: 'FF0F172A' }, // ĐI LÀM (+)
+  { bg: 'FFDCFCE7', fg: 'FF166534' }, // TỔNG P
+  { bg: 'FFE0F2FE', fg: 'FF075985' }, // LỄ (L)
+  { bg: 'FFFFE4E6', fg: 'FF9F1239' }, // NGHỈ O
+  { bg: 'FFD1FAE5', fg: 'FF065F46' }, // CÔNG THỰC TẾ
+  { bg: 'FFF4F4F5', fg: 'FF0F172A' }, // CHÊNH LỆCH
+  { bg: 'FFCCFBF1', fg: 'FF115E59' }, // TĂNG CA (H)
+  { bg: 'FFFEF3C7', fg: 'FF92400E' }, // NGHỈ BÙ (H)
+];
+
+const SUMMARY_DATA_BG: readonly string[] = [
+  'FFFFFFFF', // CÔNG CHUẨN
+  'FFFFFFFF', // ĐI LÀM (+)
+  'FFF0FDF4', // TỔNG P
+  'FFF0F9FF', // LỄ (L)
+  'FFFFF1F2', // NGHỈ O
+  'FFECFDF5', // CÔNG THỰC TẾ
+  'FFFFFFFF', // CHÊNH LỆCH
+  'FFF0FDFA', // TĂNG CA (H)
+  'FFFFFBEB', // NGHỈ BÙ (H)
+];
+
+const NO_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'none' };
+
+function solidFill(argb: string): ExcelJS.Fill {
+  return { type: 'pattern', pattern: 'solid', fgColor: { argb } };
+}
+
+/** Assigns cloned style properties so ExcelJS never mutates shared template style objects. */
+function applyCellStyleSafe(cell: ExcelJS.Cell, patch: Partial<ExcelJS.Style>): void {
+  const cloned = JSON.parse(JSON.stringify({ ...cell.style, ...patch })) as Partial<ExcelJS.Style>;
+  cell.style = cloned;
+}
+
+function resolveDayCellColors(
+  value: string,
+  sourceCode: string | null | undefined,
+  isSunday: boolean,
+  isMismatch: boolean,
+): { bg: string; fg: string; bold: boolean } {
+  const v = value.trim().toUpperCase();
+  const src = (sourceCode ?? '').trim().toUpperCase();
+
+  if (!v || v === '+') {
+    if (isMismatch) return { bg: 'FFFEE2E2', fg: 'FF0F172A', bold: v === '+' };
+    if (isSunday) return { bg: 'FFFDF2F8', fg: 'FF0F172A', bold: v === '+' };
+    return { bg: 'FFFFFFFF', fg: 'FF0F172A', bold: v === '+' };
+  }
+  if (/^1\/2P/.test(v)) {
+    return { bg: 'FF22C55E', fg: 'FFFFFFFF', bold: true };
+  }
+  if (/^P(?:\s|$)/.test(v)) {
+    return { bg: 'FF16A34A', fg: 'FFFFFFFF', bold: true };
+  }
+  if (v === 'NT' || (/^O(?:\s|$)/.test(v) && src === 'NT')) {
+    return { bg: 'FF16A34A', fg: 'FFFFFFFF', bold: true };
+  }
+  if (/^O(?:\s|$)/.test(v)) {
+    return { bg: 'FFFECDD3', fg: 'FF881337', bold: true };
+  }
+  if (/^(?:L|1\/2L|BL)(?:\s|$)/.test(v)) {
+    return { bg: 'FFBAE6FD', fg: 'FF0C4A6E', bold: true };
+  }
+  if (/^(?:BT|B)(?:\s|$)/.test(v)) {
+    return { bg: 'FFFDE68A', fg: 'FF78350F', bold: true };
+  }
+  if (/^-\d+(?:\.\d+)?\s+\+\d+(?:\.\d+)?/.test(v)) {
+    return { bg: 'FFE0F2FE', fg: 'FF075985', bold: true };
+  }
+  if (/^\+\d/.test(v)) {
+    return { bg: 'FFCCFBF1', fg: 'FF115E59', bold: true };
+  }
+  if (/^-\d/.test(v)) {
+    return { bg: 'FFFEF3C7', fg: 'FF92400E', bold: true };
+  }
+  if (/^1\/2(?:\s|$)/.test(v)) {
+    return { bg: 'FFF1F5F9', fg: 'FF0F172A', bold: true };
+  }
+  if (isMismatch) return { bg: 'FFFEE2E2', fg: 'FF0F172A', bold: true };
+  if (isSunday) return { bg: 'FFFDF2F8', fg: 'FF0F172A', bold: true };
+  return { bg: 'FFFFFFFF', fg: 'FF0F172A', bold: true };
+}
+
+function applyTimesheetDayCellStyle(
+  cell: ExcelJS.Cell,
+  value: string,
+  sourceCode: string | null | undefined,
+  isSunday: boolean,
+  isMismatch: boolean,
+): void {
+  const { bg, fg, bold } = resolveDayCellColors(value, sourceCode, isSunday, isMismatch);
+  applyCellStyleSafe(cell, {
+    numFmt: '@',
+    font: { name: FONT_NAME, size: 9.5, bold, color: { argb: fg } },
+    alignment: { horizontal: 'center', vertical: 'middle', shrinkToFit: true },
+    fill: solidFill(bg),
+    border: THIN_BORDER,
+  });
+}
+
+function applyInfoCellStyle(cell: ExcelJS.Cell, colIdx: number, isMismatch: boolean, isCenter: boolean): void {
+  applyCellStyleSafe(cell, {
+    font: {
+      name: FONT_NAME,
+      size: 10,
+      bold: isMismatch && colIdx === 2,
+      color: { argb: isMismatch ? 'FF7F1D1D' : 'FF0F172A' },
+    },
+    alignment: { horizontal: isCenter ? 'center' : 'left', vertical: 'middle' },
+    fill: solidFill(isMismatch ? 'FFFEE2E2' : 'FFFFFFFF'),
+    border: THIN_BORDER,
+  });
+}
 
 function colLetter(colNumber: number): string {
   let n = colNumber;
@@ -108,21 +230,20 @@ function writeSummaryHeaders(
 ): void {
   SUMMARY_HEADERS.forEach((label, i) => {
     const col = summaryStartCol + i;
+    const styleDef = SUMMARY_HEADER_STYLES[i] ?? { bg: 'FFF4F4F5', fg: 'FF0F172A' };
     ws.getColumn(col).width = 10.5;
     if (endRow > startRow) {
       ws.mergeCells(startRow, col, endRow, col);
     }
     const cell = ws.getCell(startRow, col);
     cell.value = label;
-    cell.font = { name: FONT_NAME, size: 9.5, bold: true };
-    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-    cell.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: i === 5 ? 'FFD1FAE5' : 'FFF4F4F5' },
-    };
     for (let r = startRow; r <= endRow; r += 1) {
-      ws.getCell(r, col).border = THIN_BORDER;
+      applyCellStyleSafe(ws.getCell(r, col), {
+        font: { name: FONT_NAME, size: 9.5, bold: true, color: { argb: styleDef.fg } },
+        alignment: { horizontal: 'center', vertical: 'middle', wrapText: true },
+        fill: solidFill(styleDef.bg),
+        border: THIN_BORDER,
+      });
     }
   });
 }
@@ -151,19 +272,19 @@ function writeSummaryCellsForRow(
 
   ws.getCell(rowNum, stdCol).value = standardWorkDays;
   ws.getCell(rowNum, workedCol).value = {
-    formula: `COUNTIF(${range},"+")+COUNTIF(${range},"1/2")*0.5+COUNTIF(${range},"1/2P")*0.5+COUNTIF(${range},"1/2L")*0.5`,
+    formula: `COUNTIF(${range},"+*")+COUNTIF(${range},"-*")+(COUNTIF(${range},"1/2")+COUNTIF(${range},"1/2 +*")+COUNTIF(${range},"1/2P")+COUNTIF(${range},"1/2P +*")+COUNTIF(${range},"1/2P -*")+COUNTIF(${range},"1/2L")+COUNTIF(${range},"1/2L +*"))*0.5`,
     result: summary?.workedDays,
   };
   ws.getCell(rowNum, pCol).value = {
-    formula: `COUNTIF(${range},"P")+COUNTIF(${range},"1/2P")*0.5+COUNTIF(${range},"1/2P/O")*0.5+COUNTIF(${range},"1/2P/B")*0.5`,
+    formula: `COUNTIF(${range},"P")+COUNTIF(${range},"P +*")+COUNTIF(${range},"1/2P*")*0.5`,
     result: summary?.paidLeaveDays,
   };
   ws.getCell(rowNum, holidayCol).value = {
-    formula: `COUNTIF(${range},"L")+COUNTIF(${range},"1/2L")*0.5`,
+    formula: `COUNTIF(${range},"L")+COUNTIF(${range},"L +*")+COUNTIF(${range},"1/2L*")*0.5`,
     result: summary?.holidayDays,
   };
   ws.getCell(rowNum, oCol).value = {
-    formula: `COUNTIF(${range},"O")+COUNTIF(${range},"1/2P/O")*0.5`,
+    formula: `COUNTIF(${range},"O")+COUNTIF(${range},"O +*")+COUNTIF(${range},"1/2P/O*")*0.5+COUNTIF(${range},"1/2L/O*")*0.5`,
     result: summary?.unpaidOffDays,
   };
   ws.getCell(rowNum, actualCol).value = {
@@ -177,24 +298,38 @@ function writeSummaryCellsForRow(
   ws.getCell(rowNum, otCol).value = summary?.overtimeHours ?? 0;
   ws.getCell(rowNum, compCol).value = summary?.compLeaveHours ?? 0;
 
-  for (let c = stdCol; c <= compCol; c += 1) {
+  for (let i = 0; i < SUMMARY_HEADERS.length; i += 1) {
+    const c = summaryStartCol + i;
     const cell = ws.getCell(rowNum, c);
     const highlightMismatch = isMismatch && (c === actualCol || c === varCol);
-    cell.font = {
-      name: FONT_NAME,
-      size: 9.5,
-      bold: c === actualCol || c === varCol || c === pCol,
-      color: { argb: highlightMismatch ? 'FFB91C1C' : 'FF0F172A' },
-    };
-    if (isMismatch) {
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: highlightMismatch ? 'FFFECACA' : 'FFFEE2E2' },
-      };
-    }
-    cell.alignment = { horizontal: 'center', vertical: 'middle' };
-    cell.border = THIN_BORDER;
+    const normalBg = SUMMARY_DATA_BG[i] ?? 'FFFFFFFF';
+    const fg = highlightMismatch
+      ? 'FFB91C1C'
+      : c === pCol
+        ? 'FF166534'
+        : c === holidayCol
+          ? 'FF075985'
+          : c === oCol
+            ? 'FF9F1239'
+            : c === actualCol
+              ? 'FF065F46'
+              : c === otCol
+                ? 'FF115E59'
+                : c === compCol
+                  ? 'FF92400E'
+                  : 'FF0F172A';
+    applyCellStyleSafe(cell, {
+      numFmt: c === varCol ? '+0.##;-0.##;0' : '0.##',
+      font: {
+        name: FONT_NAME,
+        size: 9.5,
+        bold: c === actualCol || c === varCol || c === pCol || c === workedCol,
+        color: { argb: fg },
+      },
+      fill: solidFill(isMismatch ? (highlightMismatch ? 'FFFECACA' : 'FFFEE2E2') : normalBg),
+      alignment: { horizontal: 'center', vertical: 'middle' },
+      border: THIN_BORDER,
+    });
   }
 }
 
@@ -374,9 +509,10 @@ function buildFallbackTimesheetWorkbook(params: BuildTimesheetExcelParams): Exce
   ws.getColumn(3).width = 22;
   ws.getColumn(4).width = 9;
   for (let c = dayStartCol; c <= dayEndCol; c += 1) {
-    ws.getColumn(c).width = 4.5;
+    ws.getColumn(c).width = 5.2;
   }
 
+  ws.views = [{ state: 'frozen', xSplit: 4, ySplit: 8 }];
   ws.pageSetup = {
     paperSize: 9,
     orientation: 'landscape',
@@ -414,20 +550,28 @@ function buildFallbackTimesheetWorkbook(params: BuildTimesheetExcelParams): Exce
   fixedLabels.forEach((lbl, idx) => {
     const col = idx + 1;
     ws.mergeCells(5, col, 8, col);
-    const cell = ws.getCell(5, col);
-    cell.value = lbl;
-    cell.font = { name: FONT_NAME, size: 10, bold: true };
-    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    ws.getCell(5, col).value = lbl;
     for (let r = 5; r <= 8; r += 1) {
-      ws.getCell(r, col).border = THIN_BORDER;
+      applyCellStyleSafe(ws.getCell(r, col), {
+        font: { name: FONT_NAME, size: 10, bold: true, color: { argb: 'FF0F172A' } },
+        alignment: { horizontal: 'center', vertical: 'middle', wrapText: true },
+        fill: solidFill('FFECFDF5'),
+        border: THIN_BORDER,
+      });
     }
   });
 
   // Row 5 range header
   ws.mergeCells(5, dayStartCol, 5, dayEndCol);
   ws.getCell(5, dayStartCol).value = params.period.headerRangeLabel;
-  ws.getCell(5, dayStartCol).font = { name: FONT_NAME, size: 10, bold: true };
-  ws.getCell(5, dayStartCol).alignment = { horizontal: 'center', vertical: 'middle' };
+  for (let c = dayStartCol; c <= dayEndCol; c += 1) {
+    applyCellStyleSafe(ws.getCell(5, c), {
+      font: { name: FONT_NAME, size: 10, bold: true, color: { argb: 'FF0F172A' } },
+      alignment: { horizontal: 'center', vertical: 'middle' },
+      fill: solidFill('FFECFDF5'),
+      border: THIN_BORDER,
+    });
+  }
 
   // Row 6 month groups
   for (const grp of params.period.monthGroups) {
@@ -436,30 +580,44 @@ function buildFallbackTimesheetWorkbook(params: BuildTimesheetExcelParams): Exce
     const c2 = c1 + grp.count - 1;
     if (c2 > c1) ws.mergeCells(6, c1, 6, c2);
     ws.getCell(6, c1).value = grp.label;
-    ws.getCell(6, c1).font = { name: FONT_NAME, size: 10, bold: true };
-    ws.getCell(6, c1).alignment = { horizontal: 'center', vertical: 'middle' };
+    for (let c = c1; c <= c2; c += 1) {
+      applyCellStyleSafe(ws.getCell(6, c), {
+        font: { name: FONT_NAME, size: 10, bold: true, color: { argb: 'FF0F172A' } },
+        alignment: { horizontal: 'center', vertical: 'middle' },
+        fill: solidFill('FFD1FAE5'),
+        border: THIN_BORDER,
+      });
+    }
   }
 
   // Row 7 dates + Row 8 weekdays
   params.period.days.forEach((d, idx) => {
     const col = dayStartCol + idx;
+    const headerBg = d.isSunday ? 'FFFCE7F3' : 'FFECFDF5';
+    const headerFg = d.isSunday ? 'FFBE123C' : 'FF0F172A';
+
     const c7 = ws.getCell(7, col);
     c7.value = new Date(Date.UTC(d.year, d.month - 1, d.day));
-    c7.numFmt = 'dd';
-    c7.font = { name: FONT_NAME, size: 10, bold: true };
-    c7.alignment = { horizontal: 'center', vertical: 'middle' };
+    applyCellStyleSafe(c7, {
+      numFmt: 'dd',
+      font: { name: FONT_NAME, size: 9.5, bold: true, color: { argb: headerFg } },
+      alignment: { horizontal: 'center', vertical: 'middle' },
+      fill: solidFill(headerBg),
+      border: THIN_BORDER,
+    });
 
     const c8 = ws.getCell(8, col);
     c8.value = d.weekdayLabel;
-    c8.font = { name: FONT_NAME, size: 10, bold: true, color: d.isSunday ? { argb: 'FFB91C1C' } : undefined };
-    c8.alignment = { horizontal: 'center', vertical: 'middle' };
+    applyCellStyleSafe(c8, {
+      font: { name: FONT_NAME, size: 9.5, bold: true, color: { argb: headerFg } },
+      alignment: { horizontal: 'center', vertical: 'middle' },
+      fill: solidFill(headerBg),
+      border: THIN_BORDER,
+    });
   });
 
   for (let r = 5; r <= 8; r += 1) {
     ws.getRow(r).height = 20;
-    for (let c = dayStartCol; c <= dayEndCol; c += 1) {
-      ws.getCell(r, c).border = THIN_BORDER;
-    }
   }
 
   // Summary headers after dayEndCol
@@ -476,43 +634,22 @@ function buildFallbackTimesheetWorkbook(params: BuildTimesheetExcelParams): Exce
     ws.getCell(r, 3).value = row.position;
     ws.getCell(r, 4).value = row.employeeCode;
 
-    ws.getCell(r, 1).alignment = { horizontal: 'center', vertical: 'middle' };
-    ws.getCell(r, 2).alignment = { horizontal: 'left', vertical: 'middle' };
-    ws.getCell(r, 3).alignment = { horizontal: 'left', vertical: 'middle' };
-    ws.getCell(r, 4).alignment = { horizontal: 'center', vertical: 'middle' };
     for (let c = 1; c <= 4; c += 1) {
-      const cell = ws.getCell(r, c);
-      cell.font = { name: FONT_NAME, size: 10 };
-      if (isMismatch) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-      }
-      cell.border = THIN_BORDER;
+      applyInfoCellStyle(ws.getCell(r, c), c, isMismatch, c === 1 || c === 4);
     }
 
     row.dayValues.forEach((val, dIdx) => {
       const cell = ws.getCell(r, dayStartCol + dIdx);
       const dayMeta = params.period.days[dIdx];
+      const dayCell = row.dayCells?.[dIdx];
       cell.value = val || null;
-      cell.font = {
-        name: FONT_NAME,
-        size: 10,
-        bold: true,
-        color: {
-          argb:
-            val === 'P' || val === '1/2P'
-              ? 'FF15803D'
-              : val === 'O'
-                ? 'FF475569'
-                : 'FF0F172A',
-        },
-      };
-      if (isMismatch) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-      } else if (dayMeta?.isSunday) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDF2F8' } };
-      }
-      cell.alignment = { horizontal: 'center', vertical: 'middle' };
-      cell.border = THIN_BORDER;
+      applyTimesheetDayCellStyle(
+        cell,
+        val,
+        dayCell?.sourceCode ?? null,
+        Boolean(dayMeta?.isSunday),
+        isMismatch,
+      );
     });
 
     writeSummaryCellsForRow(
@@ -592,8 +729,23 @@ export async function buildTimesheetExcelCopy(params: BuildTimesheetExcelParams)
     return Buffer.from(await fallback.xlsx.writeBuffer());
   }
 
+  // Clear stale conditional formatting rules from master template so explicit fills always render cleanly
+  (ws as unknown as { conditionalFormattings?: unknown[] }).conditionalFormattings = [];
+
   // Place period days right-aligned ending at dayEndCol (col 55 = BC) so all A1:BC1 / Y61:BC61 / AU62:BC62 merges stay intact!
   const visibleStartCol = layout.dayEndCol - numDays + 1;
+
+  // Freeze info columns & header rows, and clear stale printArea so trailing summary columns fit on A4 Landscape
+  ws.views = [{ state: 'frozen', xSplit: 4, ySplit: layout.weekdayRow }];
+  ws.pageSetup = {
+    ...ws.pageSetup,
+    paperSize: 9,
+    orientation: 'landscape',
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+    printArea: undefined,
+  };
 
   // Update Year & Month cells
   ws.getCell(layout.yearCellAddr).value = params.period.year;
@@ -616,10 +768,13 @@ export async function buildTimesheetExcelCopy(params: BuildTimesheetExcelParams)
     }
     const master = ws.getCell(layout.monthGroupRow, c1);
     master.value = grp.label;
-    master.font = { name: FONT_NAME, size: 10, bold: true };
-    master.alignment = { horizontal: 'center', vertical: 'middle' };
     for (let c = c1; c <= c2; c += 1) {
-      ws.getCell(layout.monthGroupRow, c).border = THIN_BORDER;
+      applyCellStyleSafe(ws.getCell(layout.monthGroupRow, c), {
+        font: { name: FONT_NAME, size: 10, bold: true, color: { argb: 'FF0F172A' } },
+        alignment: { horizontal: 'center', vertical: 'middle' },
+        fill: solidFill('FFD1FAE5'),
+        border: THIN_BORDER,
+      });
     }
   }
 
@@ -634,33 +789,39 @@ export async function buildTimesheetExcelCopy(params: BuildTimesheetExcelParams)
     const d = params.period.days[idx]!;
     const colObj = ws.getColumn(col);
     colObj.hidden = false;
-    if (!colObj.width || colObj.width < 3.5) {
-      colObj.width = 3.71;
+    if (!colObj.width || colObj.width < 5.2) {
+      colObj.width = 5.2;
     }
+
+    const headerBg = d.isSunday ? 'FFFCE7F3' : 'FFECFDF5';
+    const headerFg = d.isSunday ? 'FFBE123C' : 'FF0F172A';
 
     const cDate = ws.getCell(layout.dateRow, col);
     cDate.value = new Date(Date.UTC(d.year, d.month - 1, d.day));
-    cDate.numFmt = 'dd';
-    cDate.font = { name: FONT_NAME, size: 10, bold: true };
-    cDate.alignment = { horizontal: 'center', vertical: 'middle' };
-    cDate.border = THIN_BORDER;
+    applyCellStyleSafe(cDate, {
+      numFmt: 'dd',
+      font: { name: FONT_NAME, size: 9.5, bold: true, color: { argb: headerFg } },
+      alignment: { horizontal: 'center', vertical: 'middle' },
+      fill: solidFill(headerBg),
+      border: THIN_BORDER,
+    });
 
     const cDow = ws.getCell(layout.weekdayRow, col);
     cDow.value = d.weekdayLabel;
-    cDow.font = {
-      name: FONT_NAME,
-      size: 10,
-      bold: true,
-      color: d.isSunday ? { argb: 'FFB91C1C' } : undefined,
-    };
-    cDow.alignment = { horizontal: 'center', vertical: 'middle' };
-    cDow.border = THIN_BORDER;
+    applyCellStyleSafe(cDow, {
+      font: { name: FONT_NAME, size: 9.5, bold: true, color: { argb: headerFg } },
+      alignment: { horizontal: 'center', vertical: 'middle' },
+      fill: solidFill(headerBg),
+      border: THIN_BORDER,
+    });
   }
 
-  // Clear all existing day cells across template employee rows first
+  // Clear all existing day values AND stale fills across template employee rows first
   for (let r = layout.dataStartRow; r <= layout.dataEndRow; r += 1) {
     for (let c = layout.dayStartCol; c <= layout.dayEndCol; c += 1) {
-      ws.getCell(r, c).value = null;
+      const cell = ws.getCell(r, c);
+      cell.value = null;
+      applyCellStyleSafe(cell, { fill: NO_FILL });
     }
   }
 
@@ -701,20 +862,21 @@ export async function buildTimesheetExcelCopy(params: BuildTimesheetExcelParams)
     if (extractCellText(ws.getCell(r, layout.employeeCodeCol)) !== row.employeeCode) {
       ws.getCell(r, layout.employeeCodeCol).value = row.employeeCode;
     }
-    if (isMismatch) {
-      for (let c = 1; c <= layout.employeeCodeCol; c += 1) {
-        ws.getCell(r, c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-      }
+    for (let c = 1; c <= layout.employeeCodeCol; c += 1) {
+      applyInfoCellStyle(ws.getCell(r, c), c, isMismatch, c === layout.sttCol || c === layout.employeeCodeCol);
     }
     row.dayValues.forEach((val, idx) => {
       const cell = ws.getCell(r, visibleStartCol + idx);
+      const dayMeta = params.period.days[idx];
+      const dayCell = row.dayCells?.[idx];
       cell.value = val || null;
-      cell.font = { name: FONT_NAME, size: 10, bold: true };
-      if (isMismatch) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-      }
-      cell.alignment = { horizontal: 'center', vertical: 'middle' };
-      cell.border = THIN_BORDER;
+      applyTimesheetDayCellStyle(
+        cell,
+        val,
+        dayCell?.sourceCode ?? null,
+        Boolean(dayMeta?.isSunday),
+        isMismatch,
+      );
     });
     if (!templateHasTrailingSummary) {
       writeSummaryCellsForRow(
@@ -750,27 +912,26 @@ export async function buildTimesheetExcelCopy(params: BuildTimesheetExcelParams)
       ws.getCell(targetRowNum, layout.employeeCodeCol).value = row.employeeCode;
 
       for (let c = 1; c <= layout.employeeCodeCol; c += 1) {
-        const cell = ws.getCell(targetRowNum, c);
-        cell.font = { name: FONT_NAME, size: 10 };
-        if (isMismatch) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-        }
-        cell.border = THIN_BORDER;
-        cell.alignment = {
-          horizontal: c === layout.fullNameCol || c === layout.positionCol ? 'left' : 'center',
-          vertical: 'middle',
-        };
+        applyInfoCellStyle(
+          ws.getCell(targetRowNum, c),
+          c,
+          isMismatch,
+          c === layout.sttCol || c === layout.employeeCodeCol,
+        );
       }
 
       row.dayValues.forEach((val, idx) => {
         const cell = ws.getCell(targetRowNum, visibleStartCol + idx);
+        const dayMeta = params.period.days[idx];
+        const dayCell = row.dayCells?.[idx];
         cell.value = val || null;
-        cell.font = { name: FONT_NAME, size: 10, bold: true };
-        if (isMismatch) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-        }
-        cell.alignment = { horizontal: 'center', vertical: 'middle' };
-        cell.border = THIN_BORDER;
+        applyTimesheetDayCellStyle(
+          cell,
+          val,
+          dayCell?.sourceCode ?? null,
+          Boolean(dayMeta?.isSunday),
+          isMismatch,
+        );
       });
 
       if (!templateHasTrailingSummary) {

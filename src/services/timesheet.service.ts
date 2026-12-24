@@ -727,6 +727,7 @@ export class TimesheetService {
       position: r.position,
       employeeCode: r.employeeCode,
       dayValues: r.cells.map((c) => c.value),
+      dayCells: r.cells.map((c) => ({ value: c.value, sourceCode: c.sourceCode })),
       summary: r.summary,
     }));
 
