@@ -32,6 +32,7 @@ import type { LeaveRequestRepository } from '../repositories/leave-request.repos
 import type { WorkScheduleRepository } from '../repositories/work-schedule.repository.js';
 import type { Clock } from '../shared/clock.js';
 import { NotFoundError, ValidationError } from '../shared/errors.js';
+import { assertValidXlsxBuffer } from '../shared/excel.js';
 import { newId } from '../shared/ids.js';
 import { createLogger } from '../shared/logger.js';
 import { resolveExistingStoragePath } from '../shared/storage-paths.js';
@@ -233,12 +234,7 @@ export class WorkScheduleService {
       : params.contentBase64.trim();
 
     const fileBuffer = Buffer.from(base64Clean, 'base64');
-    if (fileBuffer.length === 0) {
-      throw new ValidationError('Nội dung file Excel rỗng.');
-    }
-    if (fileBuffer.length > MAX_UPLOAD_BYTES) {
-      throw new ValidationError('Kích thước file Excel vượt quá giới hạn 10MB.');
-    }
+    assertValidXlsxBuffer(fileBuffer, { maxBytes: MAX_UPLOAD_BYTES, label: 'Excel' });
 
     const parsed = await parseWorkScheduleTemplate(fileBuffer);
     const id = newId();

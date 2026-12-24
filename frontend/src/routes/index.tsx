@@ -1,23 +1,66 @@
+import { lazy, Suspense, type ReactNode } from 'react';
 import { createBrowserRouter, Navigate } from 'react-router-dom';
 import {
   ProtectedRoute,
   PublicOnlyRoute,
   SuperAdminRoute,
 } from '@/components/auth/protected-route';
+import { LoadingState } from '@/components/common/LoadingState';
 import { MainLayout } from '../layouts/MainLayout';
-import { AdminUsersPage } from '../pages/AdminUsersPage';
-import { AttendancePage } from '../pages/AttendancePage';
-import { EmployeesPage } from '../pages/EmployeesPage';
-import { LeaveRequestsPage } from '../pages/LeaveRequestsPage';
-import { LoginPage } from '../pages/login';
-import { NotFoundPage } from '../pages/NotFoundPage';
-import { OverviewPage } from '../pages/OverviewPage';
-import { ReportsPage } from '../pages/ReportsPage';
-import { OvertimePage } from '../pages/OvertimePage';
-import { TimesheetsPage } from '../pages/TimesheetsPage';
-import { WorkReportsPage } from '../pages/WorkReportsPage';
-import { WorkSchedulesPage } from '../pages/WorkSchedulesPage';
-import { ZaloBotsPage } from '../pages/ZaloBotsPage';
+
+const AdminUsersPage = lazy(() =>
+  import('../pages/AdminUsersPage').then((m) => ({ default: m.AdminUsersPage })),
+);
+const AttendancePage = lazy(() =>
+  import('../pages/AttendancePage').then((m) => ({ default: m.AttendancePage })),
+);
+const EmployeesPage = lazy(() =>
+  import('../pages/EmployeesPage').then((m) => ({ default: m.EmployeesPage })),
+);
+const LeaveRequestsPage = lazy(() =>
+  import('../pages/LeaveRequestsPage').then((m) => ({ default: m.LeaveRequestsPage })),
+);
+const LoginPage = lazy(() =>
+  import('../pages/login').then((m) => ({ default: m.LoginPage })),
+);
+const NotFoundPage = lazy(() =>
+  import('../pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
+);
+const OverviewPage = lazy(() =>
+  import('../pages/OverviewPage').then((m) => ({ default: m.OverviewPage })),
+);
+const ReportsPage = lazy(() =>
+  import('../pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
+);
+const OvertimePage = lazy(() =>
+  import('../pages/OvertimePage').then((m) => ({ default: m.OvertimePage })),
+);
+const TimesheetsPage = lazy(() =>
+  import('../pages/TimesheetsPage').then((m) => ({ default: m.TimesheetsPage })),
+);
+const WorkReportsPage = lazy(() =>
+  import('../pages/WorkReportsPage').then((m) => ({ default: m.WorkReportsPage })),
+);
+const WorkSchedulesPage = lazy(() =>
+  import('../pages/WorkSchedulesPage').then((m) => ({ default: m.WorkSchedulesPage })),
+);
+const ZaloBotsPage = lazy(() =>
+  import('../pages/ZaloBotsPage').then((m) => ({ default: m.ZaloBotsPage })),
+);
+
+function withSuspense(node: ReactNode, rows = 6) {
+  return (
+    <Suspense
+      fallback={
+        <div className="rounded-lg border bg-background p-4">
+          <LoadingState rows={rows} />
+        </div>
+      }
+    >
+      {node}
+    </Suspense>
+  );
+}
 
 export const router = createBrowserRouter([
   {
@@ -25,7 +68,7 @@ export const router = createBrowserRouter([
     children: [
       {
         path: '/login',
-        element: <LoginPage />,
+        element: withSuspense(<LoginPage />, 4),
       },
     ],
   },
@@ -38,35 +81,35 @@ export const router = createBrowserRouter([
         children: [
           {
             index: true,
-            element: <OverviewPage />,
+            element: withSuspense(<OverviewPage />, 5),
           },
           {
             path: 'employees',
-            element: <EmployeesPage />,
+            element: withSuspense(<EmployeesPage />, 8),
           },
           {
             path: 'leave-requests',
-            element: <LeaveRequestsPage />,
+            element: withSuspense(<LeaveRequestsPage />, 8),
           },
           {
             path: 'today-leaves',
-            element: <AttendancePage />,
+            element: withSuspense(<AttendancePage />, 6),
           },
           {
             path: 'work-schedules',
-            element: <WorkSchedulesPage />,
+            element: withSuspense(<WorkSchedulesPage />, 8),
           },
           {
             path: 'timesheets',
-            element: <TimesheetsPage />,
+            element: withSuspense(<TimesheetsPage />, 8),
           },
           {
             path: 'work-reports',
-            element: <WorkReportsPage />,
+            element: withSuspense(<WorkReportsPage />, 8),
           },
           {
             path: 'overtime',
-            element: <OvertimePage />,
+            element: withSuspense(<OvertimePage />, 8),
           },
           {
             path: 'attendance',
@@ -77,21 +120,21 @@ export const router = createBrowserRouter([
             children: [
               {
                 path: 'reports',
-                element: <ReportsPage />,
+                element: withSuspense(<ReportsPage />, 6),
               },
               {
                 path: 'zalo-bots',
-                element: <ZaloBotsPage />,
+                element: withSuspense(<ZaloBotsPage />, 6),
               },
               {
                 path: 'admin-users',
-                element: <AdminUsersPage />,
+                element: withSuspense(<AdminUsersPage />, 6),
               },
             ],
           },
           {
             path: '*',
-            element: <NotFoundPage />,
+            element: withSuspense(<NotFoundPage />, 3),
           },
         ],
       },

@@ -170,6 +170,7 @@ export class ZaloEventRouter {
       await client.sendMessage({ chat_id: chatId, text: chunk });
     }
     this.deps.inbox?.markReplySent(inboxEvent.id, this.deps.clock.now().toISOString());
+    inboxEvent.replySent = true;
   }
 
   private resolveBotContext(inboxEvent: ZaloInboxEvent): {

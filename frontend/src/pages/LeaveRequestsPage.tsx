@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
   CheckSquare,
@@ -72,8 +73,11 @@ const PROCESSED_STATUS_OPTIONS = LEAVE_STATUS_OPTIONS.filter(
 export function LeaveRequestsPage() {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [activeTab, setActiveTab] = useState<'pending' | 'approved'>('pending');
+  const [activeTab, setActiveTab] = useState<'pending' | 'approved'>(() =>
+    searchParams.get('tab') === 'approved' ? 'approved' : 'pending',
+  );
   const [requests, setRequests] = useState<LeaveRequest[]>([]);
   const [departments, setDepartments] = useState<string[]>([]);
   const [positions, setPositions] = useState<string[]>([]);
@@ -81,14 +85,56 @@ export function LeaveRequestsPage() {
   const [pendingTotal, setPendingTotal] = useState<number | null>(null);
   const [page, setPage] = useState(1);
 
-  const [processedStatusFilter, setProcessedStatusFilter] = useState<LeaveStatus>('APPROVED');
-  const [exportStatusFilter, setExportStatusFilter] = useState<'all' | 'unexported' | 'exported'>('all');
-  const [typeFilter, setTypeFilter] = useState<LeaveType | 'all'>('all');
-  const [departmentFilter, setDepartmentFilter] = useState<string>('all');
-  const [positionFilter, setPositionFilter] = useState<string>('all');
-  const [employeeFilter, setEmployeeFilter] = useState<string>('all');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
+  const [processedStatusFilter, setProcessedStatusFilter] = useState<LeaveStatus>(() => {
+    const s = searchParams.get('status');
+    return s === 'REJECTED' || s === 'APPROVED' ? s : 'APPROVED';
+  });
+  const [exportStatusFilter, setExportStatusFilter] = useState<'all' | 'unexported' | 'exported'>(() => {
+    const e = searchParams.get('exportStatus');
+    return e === 'unexported' || e === 'exported' ? e : 'all';
+  });
+  const [typeFilter, setTypeFilter] = useState<LeaveType | 'all'>(
+    () => (searchParams.get('type') as LeaveType | null) || 'all',
+  );
+  const [departmentFilter, setDepartmentFilter] = useState<string>(
+    () => searchParams.get('department') || 'all',
+  );
+  const [positionFilter, setPositionFilter] = useState<string>(
+    () => searchParams.get('position') || 'all',
+  );
+  const [employeeFilter, setEmployeeFilter] = useState<string>(
+    () => searchParams.get('employeeId') || 'all',
+  );
+  const [fromDate, setFromDate] = useState(() => searchParams.get('from') || '');
+  const [toDate, setToDate] = useState(() => searchParams.get('to') || '');
+
+  // Keep key filters persisted in URL so F5 preserves view state
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (activeTab !== 'pending') next.set('tab', activeTab);
+    if (activeTab === 'approved' && processedStatusFilter !== 'APPROVED') {
+      next.set('status', processedStatusFilter);
+    }
+    if (exportStatusFilter !== 'all') next.set('exportStatus', exportStatusFilter);
+    if (typeFilter !== 'all') next.set('type', typeFilter);
+    if (departmentFilter !== 'all') next.set('department', departmentFilter);
+    if (positionFilter !== 'all') next.set('position', positionFilter);
+    if (employeeFilter !== 'all') next.set('employeeId', employeeFilter);
+    if (fromDate) next.set('from', fromDate);
+    if (toDate) next.set('to', toDate);
+    setSearchParams(next, { replace: true });
+  }, [
+    activeTab,
+    processedStatusFilter,
+    exportStatusFilter,
+    typeFilter,
+    departmentFilter,
+    positionFilter,
+    employeeFilter,
+    fromDate,
+    toDate,
+    setSearchParams,
+  ]);
 
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -650,6 +696,72 @@ export function LeaveRequestsPage() {
 
         {!loading && !errorMessage && requests.length > 0 && (
           <>
+            {/* Mobile card list (< md) for thumb-friendly review */}
+            <div className="divide-y md:hidden">
+              {requests.map((req) => (
+                <div key={`m-${req.id}`} className="space-y-2 p-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {activeTab === 'pending' && (
+                        <input
+                          type="checkbox"
+                          className="mt-1 h-4 w-4 shrink-0 cursor-pointer rounded border-input accent-primary"
+                          checked={selectedIds.includes(req.id)}
+                          onChange={() => toggleSelectOne(req.id)}
+                          aria-label={`Chọn đơn của ${req.employee?.fullName ?? req.employeeId}`}
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-sm">
+                          {req.employee?.fullName ?? req.employeeId}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {req.employee?.employeeCode ?? '—'}
+                          {req.employee?.position ? ` • ${req.employee.position}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <LeaveRequestStatusBadge status={req.status} />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <Badge variant="outline">{req.leaveTypeLabel}</Badge>
+                    <Badge variant="secondary">{formatLeaveDuration(req)}</Badge>
+                    <span className="text-muted-foreground">
+                      {req.startDate === req.endDate
+                        ? req.startDate
+                        : `${req.startDate} → ${req.endDate}`}{' '}
+                      ({req.sessionLabel})
+                    </span>
+                  </div>
+                  {req.reason?.trim() && (
+                    <div className="line-clamp-2 text-xs text-muted-foreground">
+                      Lý do: {req.reason}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-2 pt-1">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-9 flex-1 text-xs"
+                      onClick={() => handleOpenDetail(req.id)}
+                    >
+                      <Eye className="h-3.5 w-3.5 mr-1" />
+                      Chi tiết / Duyệt
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-9 px-3 text-xs"
+                      onClick={() => handleOpenEdit(req)}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden md:block">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -799,6 +911,7 @@ export function LeaveRequestsPage() {
                 ))}
               </TableBody>
             </Table>
+            </div>
           </>
         )}
 

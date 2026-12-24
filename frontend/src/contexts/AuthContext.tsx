@@ -61,9 +61,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setUnauthorizedHandler((code) => {
+      window.dispatchEvent(new CustomEvent('hrmb:session-expired', { detail: { code } }));
       clearAuthState();
       if (code === 'SESSION_EXPIRED') {
-        toast.error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+        toast.error('Phiên đăng nhập đã hết hạn. Bản nháp đã được lưu tạm trên trình duyệt.');
       } else {
         toast.error('Phiên làm việc không hợp lệ. Vui lòng đăng nhập lại.');
       }

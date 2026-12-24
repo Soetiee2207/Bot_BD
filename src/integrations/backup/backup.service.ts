@@ -22,7 +22,8 @@ export type MirrorFileCategory =
   | 'WORK_SCHEDULE'
   | 'TIMESHEET'
   | 'DAILY_REPORT'
-  | 'DAILY_PLAN';
+  | 'DAILY_PLAN'
+  | 'WEEKLY_MAINTENANCE';
 
 const CATEGORY_SUBFOLDERS: Record<MirrorFileCategory, string> = {
   DATABASE_BACKUP: '01_Database_Backups',
@@ -31,6 +32,7 @@ const CATEGORY_SUBFOLDERS: Record<MirrorFileCategory, string> = {
   TIMESHEET: '04_Bang_Cham_Cong',
   DAILY_REPORT: '05_Bao_Cao_Ngay',
   DAILY_PLAN: '06_Ke_Hoach_Ngay',
+  WEEKLY_MAINTENANCE: '07_Bao_Cao_Tuan',
 };
 
 export interface BackupFileInfo {

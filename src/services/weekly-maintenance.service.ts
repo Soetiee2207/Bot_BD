@@ -23,12 +23,13 @@ import type {
   WeeklyMaintenanceTemplateRecord,
 } from '../repositories/weekly-maintenance.repository.js';
 import type { Clock } from '../shared/clock.js';
-import { ValidationError } from '../shared/errors.js';
+import { ConflictError, ValidationError } from '../shared/errors.js';
+import { assertValidXlsxBuffer, DEFAULT_MAX_XLSX_UPLOAD_BYTES } from '../shared/excel.js';
 import { newId } from '../shared/ids.js';
 import { resolveExistingStoragePath } from '../shared/storage-paths.js';
 import { AUDIT_ACTIONS, SYSTEM_ACTOR, type ActorContext, type AuditService } from './audit.service.js';
 
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = DEFAULT_MAX_XLSX_UPLOAD_BYTES;
 
 export interface WeeklyMaintenanceTemplateSummary {
   id: string;
@@ -85,6 +86,8 @@ function buildEmptyState(catalog: ParsedWeeklyMaintenanceTemplate): WeeklyMainte
 }
 
 export class WeeklyMaintenanceService {
+  private readonly activeGenerations = new Set<string>();
+
   constructor(
     private readonly db: Db,
     private readonly repo: WeeklyMaintenanceRepository,
@@ -147,12 +150,7 @@ export class WeeklyMaintenanceService {
       ? params.contentBase64.split(',').pop()!.trim()
       : params.contentBase64.trim();
     const fileBuffer = Buffer.from(base64Clean, 'base64');
-    if (fileBuffer.length === 0) {
-      throw new ValidationError('Nội dung file Excel rỗng.');
-    }
-    if (fileBuffer.length > MAX_UPLOAD_BYTES) {
-      throw new ValidationError('Kích thước file Excel vượt quá giới hạn 15MB.');
-    }
+    assertValidXlsxBuffer(fileBuffer, { maxBytes: MAX_UPLOAD_BYTES, label: 'Excel' });
 
     const parsed = await parseWeeklyMaintenanceTemplate(fileBuffer);
     const id = newId();
@@ -267,58 +265,71 @@ export class WeeklyMaintenanceService {
   }> {
     const department = (params.department ?? 'BD').trim() || 'BD';
     const weekRange = this.resolveWeek(params.startDate);
-    const { catalog } = this.getActiveCatalog(department);
-    const entries = this.repo.listDailyDoneEntriesInRange(weekRange.startDate, weekRange.endDate);
+    const lockKey = `${department}:${weekRange.startDate}`;
+    if (this.activeGenerations.has(lockKey)) {
+      throw new ConflictError(
+        `Tuần ${weekRange.startDate} đang được tổng hợp, vui lòng đợi hoàn tất rồi thử lại.`,
+        'WEEKLY_MAINTENANCE_GENERATION_IN_PROGRESS',
+      );
+    }
 
-    const requestedMode = params.mode ?? 'AUTO';
-    const aggResult =
-      requestedMode === 'RULE'
-        ? aggregateWeeklyMaintenanceRuleBased(entries, catalog, weekRange)
-        : await aggregateWeeklyMaintenanceWithAi(
-            entries,
-            catalog,
-            weekRange,
-            this.options.ai,
-            fetchImpl,
-          );
+    this.activeGenerations.add(lockKey);
+    try {
+      const { catalog } = this.getActiveCatalog(department);
+      const entries = this.repo.listDailyDoneEntriesInRange(weekRange.startDate, weekRange.endDate);
 
-    const now = this.clock.now().toISOString();
-    inImmediateTransaction(this.db, () => {
-      this.repo.upsertReport({
-        id: newId(),
-        department,
-        weekNumber: weekRange.weekNumber,
-        startDate: weekRange.startDate,
-        endDate: weekRange.endDate,
-        stateJson: JSON.stringify(aggResult.state),
-        generatedByMode: aggResult.mode,
-        generatedModel: aggResult.modelUsed,
-        generatedAt: now,
-        copyFilePath: null,
-        updatedBy: ctx.adminId,
-        createdAt: now,
-        updatedAt: now,
-      });
-      this.audit.record(
-        ctx,
-        AUDIT_ACTIONS.WEEKLY_MAINTENANCE_GENERATED,
-        { type: 'weekly_maintenance_report', id: `${department}:${weekRange.startDate}` },
-        {
+      const requestedMode = params.mode ?? 'AUTO';
+      const aggResult =
+        requestedMode === 'RULE'
+          ? aggregateWeeklyMaintenanceRuleBased(entries, catalog, weekRange)
+          : await aggregateWeeklyMaintenanceWithAi(
+              entries,
+              catalog,
+              weekRange,
+              this.options.ai,
+              fetchImpl,
+            );
+
+      const now = this.clock.now().toISOString();
+      inImmediateTransaction(this.db, () => {
+        this.repo.upsertReport({
+          id: newId(),
+          department,
+          weekNumber: weekRange.weekNumber,
           startDate: weekRange.startDate,
           endDate: weekRange.endDate,
-          mode: aggResult.mode,
-          modelUsed: aggResult.modelUsed,
-          dailyEntryCount: entries.length,
-        },
-      );
-    });
+          stateJson: JSON.stringify(aggResult.state),
+          generatedByMode: aggResult.mode,
+          generatedModel: aggResult.modelUsed,
+          generatedAt: now,
+          copyFilePath: null,
+          updatedBy: ctx.adminId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        this.audit.record(
+          ctx,
+          AUDIT_ACTIONS.WEEKLY_MAINTENANCE_GENERATED,
+          { type: 'weekly_maintenance_report', id: lockKey },
+          {
+            startDate: weekRange.startDate,
+            endDate: weekRange.endDate,
+            mode: aggResult.mode,
+            modelUsed: aggResult.modelUsed,
+            dailyEntryCount: entries.length,
+          },
+        );
+      });
 
-    return {
-      view: this.getWeekView({ department, startDate: weekRange.startDate }),
-      mode: aggResult.mode,
-      modelUsed: aggResult.modelUsed,
-      fallbackReason: aggResult.fallbackReason,
-    };
+      return {
+        view: this.getWeekView({ department, startDate: weekRange.startDate }),
+        mode: aggResult.mode,
+        modelUsed: aggResult.modelUsed,
+        fallbackReason: aggResult.fallbackReason,
+      };
+    } finally {
+      this.activeGenerations.delete(lockKey);
+    }
   }
 
   saveState(
@@ -387,8 +398,8 @@ export class WeeklyMaintenanceService {
     const copyPath = path.join(copiesDir, fileName);
     fs.writeFileSync(copyPath, buffer);
 
-    this.backupService?.scheduleMirrorExportedFile('DAILY_REPORT', copyPath, {
-      subFolders: ['weekly-maintenance', String(view.weekRange.year)],
+    this.backupService?.scheduleMirrorExportedFile('WEEKLY_MAINTENANCE', copyPath, {
+      subFolders: [String(view.weekRange.year)],
     });
 
     return { buffer, fileName };

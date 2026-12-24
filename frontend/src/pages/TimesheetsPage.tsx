@@ -777,9 +777,9 @@ export function TimesheetsPage() {
             loading && 'opacity-60 pointer-events-none'
           )}
         >
-          <div className="overflow-x-auto">
+          <div className="max-h-[70vh] overflow-auto">
             <table className="w-max min-w-full border-collapse text-[11px] text-slate-900">
-              <thead>
+              <thead className="sticky top-0 z-20">
                 <tr className="bg-slate-100 font-bold text-slate-900">
                   <th
                     rowSpan={3}
@@ -801,7 +801,7 @@ export function TimesheetsPage() {
                   </th>
                   <th
                     rowSpan={3}
-                    className="sticky left-[360px] z-30 w-16 min-w-16 border-b border-r border-slate-300 bg-slate-100 px-1.5 py-2 text-center"
+                    className="sticky left-[360px] z-30 w-16 min-w-16 border-b border-r border-slate-300 bg-slate-100 px-1.5 py-2 text-center shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]"
                   >
                     Mã NV
                   </th>
@@ -928,14 +928,17 @@ export function TimesheetsPage() {
                 ) : (
                   filteredRows.map((row) => {
                     const isMismatch = row.summary.mismatchStatus !== 'MATCH';
-                    const stickyBg = isMismatch ? 'bg-red-50' : 'bg-white';
+                    const stickyBg = isMismatch
+                      ? 'bg-red-50 group-hover:bg-red-100'
+                      : 'bg-white group-hover:bg-slate-50';
                     return (
                     <tr
                       key={`${row.stt}-${row.employeeCode}-${row.fullName}`}
                       className={cn(
+                        'group',
                         isMismatch
                           ? 'bg-red-50/90 hover:bg-red-100/80'
-                          : 'hover:bg-slate-50/70'
+                          : 'hover:bg-slate-50/80'
                       )}
                     >
                       <td
@@ -966,7 +969,7 @@ export function TimesheetsPage() {
                       </td>
                       <td
                         className={cn(
-                          'sticky left-[360px] z-10 border-b border-r border-slate-200 px-1.5 py-1.5 text-center font-mono text-[10px] text-slate-700',
+                          'sticky left-[360px] z-10 border-b border-r border-slate-200 px-1.5 py-1.5 text-center font-mono text-[10px] text-slate-700 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]',
                           stickyBg
                         )}
                       >

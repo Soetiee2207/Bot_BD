@@ -184,6 +184,18 @@ function findMatchingRoutineItem(
 }
 
 /**
+ * Pure attendance/leave lines that occasionally appear inside daily team work reports
+ * (e.g. "Nghỉ phép 0,5 sáng", "Nghỉ tuần") — not maintenance work items.
+ */
+export function isNonWorkEntry(content: string): boolean {
+  const n = norm(content);
+  if (!n) return true;
+  return /^(?:nghi\s+(?:phep|tuan|bu|le|om|khong luong|viec rieng|che do|bh|thai san|ca ngay|sang|chieu|0[.,]5)|xin\s+nghi|off\b)/.test(
+    n,
+  );
+}
+
+/**
  * Deterministic offline Rule-based aggregator (Tier 1 & fallback when AI is unavailable).
  */
 export function aggregateWeeklyMaintenanceRuleBased(
@@ -210,18 +222,6 @@ export function aggregateWeeklyMaintenanceRuleBased(
       assignee: item.defaultAssignee,
     };
   }
-
-/**
- * Pure attendance/leave lines that occasionally appear inside daily team work reports
- * (e.g. "Nghỉ phép 0,5 sáng", "Nghỉ tuần") — not maintenance work items.
- */
-function isNonWorkEntry(content: string): boolean {
-  const n = norm(content);
-  if (!n) return true;
-  return /^(?:nghi\s+(?:phep|tuan|bu|le|om|khong luong|viec rieng|che do|bh|thai san|ca ngay|sang|chieu|0[.,]5)|xin\s+nghi|off\b)/.test(
-    n,
-  );
-}
 
   for (const entry of entries) {
     const dayIdx = dateToIdx.get(entry.reportDate);
@@ -291,9 +291,9 @@ function isNonWorkEntry(content: string): boolean {
 }
 
 const aiCompactResponseSchema = z.object({
-  m: z.array(z.tuple([z.number().int().min(0), z.string()])).optional(),
-  e: z.array(z.tuple([z.number().int().min(0), z.string().min(1)])).optional(),
-  i: z.array(z.number().int().min(0)).optional(),
+  m: z.array(z.tuple([z.coerce.number().int().min(0), z.string()])).optional(),
+  e: z.array(z.tuple([z.coerce.number().int().min(0), z.string().min(1)])).optional(),
+  i: z.array(z.coerce.number().int().min(0)).optional(),
 });
 
 const aiResponseSchema = z.object({
@@ -329,7 +329,7 @@ const aiResponseSchema = z.object({
       }),
     )
     .optional(),
-  unmappedIndices: z.array(z.number().int().min(0)).optional(),
+  unmappedIndices: z.array(z.coerce.number().int().min(0)).optional(),
 });
 
 function extractJsonObject(rawText: string): unknown {
@@ -642,14 +642,18 @@ export async function aggregateWeeklyMaintenanceWithAi(
 
       // Remaining unmapped entries (deduplicated)
       const remainingUnmapped: WeeklyMaintenanceUnmappedEntry[] = [];
-      for (const item of deduped) {
+      for (let idx = 0; idx < deduped.length; idx++) {
+        const item = deduped[idx]!;
         if (classifiedNormKeys.has(item.normKey)) continue;
+        const exceededBatch = idx >= batchForAi.length;
         remainingUnmapped.push({
           reportDate: item.reportDate,
           teamKey: item.teamKey,
           content: item.content,
           completionPct: item.completionPct,
-          reason: 'Chưa rõ nhóm tác nghiệp (có thể tự chọn hoặc thêm vào việc ngoài)',
+          reason: exceededBatch
+            ? `Vượt giới hạn batch AI (${batchForAi.length} mục/lần) — vui lòng gán hoặc thêm vào Mục A`
+            : 'Chưa rõ nhóm tác nghiệp (có thể tự chọn hoặc thêm vào việc ngoài)',
         });
       }
 

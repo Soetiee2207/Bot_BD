@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   ArrowDown,
   ArrowUp,
@@ -174,10 +175,16 @@ function getDateRangePreset(preset: 'today' | 'week' | 'month' | 'payroll'): {
 }
 
 export function OvertimePage() {
-  const [activeTab, setActiveTab] = useState<'pending' | 'processed'>('pending');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState<'pending' | 'processed'>(() =>
+    searchParams.get('tab') === 'processed' ? 'processed' : 'pending',
+  );
   const [processedStatusFilter, setProcessedStatusFilter] = useState<
     'PROCESSED' | 'APPROVED' | 'REJECTED'
-  >('APPROVED');
+  >(() => {
+    const s = searchParams.get('status');
+    return s === 'PROCESSED' || s === 'REJECTED' || s === 'APPROVED' ? s : 'APPROVED';
+  });
 
   const [records, setRecords] = useState<OvertimeRecordItem[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -188,17 +195,53 @@ export function OvertimePage() {
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(20);
 
-  const [searchInput, setSearchInput] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [exportStatusFilter, setExportStatusFilter] = useState<'all' | 'unexported' | 'exported'>('all');
-  const [teamFilter, setTeamFilter] = useState('all');
-  const [positionFilter, setPositionFilter] = useState('all');
-  const [employeeFilter, setEmployeeFilter] = useState('all');
-  const [sourceFilter, setSourceFilter] = useState<'all' | 'ZALO' | 'ADMIN'>('all');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
+  const [searchInput, setSearchInput] = useState(() => searchParams.get('q') || '');
+  const [debouncedSearch, setDebouncedSearch] = useState(() => searchParams.get('q') || '');
+  const [exportStatusFilter, setExportStatusFilter] = useState<'all' | 'unexported' | 'exported'>(() => {
+    const e = searchParams.get('exportStatus');
+    return e === 'unexported' || e === 'exported' ? e : 'all';
+  });
+  const [teamFilter, setTeamFilter] = useState(() => searchParams.get('team') || 'all');
+  const [positionFilter, setPositionFilter] = useState(() => searchParams.get('position') || 'all');
+  const [employeeFilter, setEmployeeFilter] = useState(() => searchParams.get('employeeId') || 'all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'ZALO' | 'ADMIN'>(() => {
+    const src = searchParams.get('source');
+    return src === 'ZALO' || src === 'ADMIN' ? src : 'all';
+  });
+  const [fromDate, setFromDate] = useState(() => searchParams.get('from') || '');
+  const [toDate, setToDate] = useState(() => searchParams.get('to') || '');
   const [sortBy, setSortBy] = useState<OvertimeSortBy>('workDate');
   const [sortDir, setSortDir] = useState<OvertimeSortDir>('desc');
+
+  // Keep key filters persisted in URL so F5 preserves view state
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (activeTab !== 'pending') next.set('tab', activeTab);
+    if (activeTab === 'processed' && processedStatusFilter !== 'APPROVED') {
+      next.set('status', processedStatusFilter);
+    }
+    if (debouncedSearch) next.set('q', debouncedSearch);
+    if (exportStatusFilter !== 'all') next.set('exportStatus', exportStatusFilter);
+    if (teamFilter !== 'all') next.set('team', teamFilter);
+    if (positionFilter !== 'all') next.set('position', positionFilter);
+    if (employeeFilter !== 'all') next.set('employeeId', employeeFilter);
+    if (sourceFilter !== 'all') next.set('source', sourceFilter);
+    if (fromDate) next.set('from', fromDate);
+    if (toDate) next.set('to', toDate);
+    setSearchParams(next, { replace: true });
+  }, [
+    activeTab,
+    processedStatusFilter,
+    debouncedSearch,
+    exportStatusFilter,
+    teamFilter,
+    positionFilter,
+    employeeFilter,
+    sourceFilter,
+    fromDate,
+    toDate,
+    setSearchParams,
+  ]);
 
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -1090,6 +1133,76 @@ export function OvertimePage() {
           />
         ) : (
           <>
+            {/* Mobile card list (< md) for thumb-friendly approval */}
+            <div className="divide-y md:hidden">
+              {records.map((rec) => {
+                const isApprovingThis = approvingId === rec.id;
+                return (
+                  <div key={`mo-${rec.id}`} className="space-y-2 p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        {activeTab === 'pending' && (
+                          <input
+                            type="checkbox"
+                            className="mt-1 h-4 w-4 shrink-0 cursor-pointer rounded border-input accent-primary"
+                            checked={selectedIds.includes(rec.id)}
+                            onChange={() => toggleSelectOne(rec.id)}
+                            aria-label={`Chọn bản ghi tăng ca của ${rec.employee?.fullName ?? rec.employeeId}`}
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-semibold">{rec.employee?.fullName ?? rec.employeeId}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {rec.employee?.employeeCode ?? '—'} • {rec.workDate}
+                          </div>
+                        </div>
+                      </div>
+                      <Badge variant="default">+{rec.hours}h</Badge>
+                    </div>
+                    <div className="line-clamp-2 text-xs text-slate-700">{rec.workDescription}</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <OvertimeStatusBadge status={rec.status} />
+                      <Badge variant="outline" className="text-[10px]">
+                        {rec.source}
+                      </Badge>
+                    </div>
+                    {rec.status === 'PENDING' && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-9 flex-1 border-emerald-300 text-xs text-emerald-700 hover:bg-emerald-50"
+                          disabled={Boolean(approvingId) || batchApproving}
+                          onClick={() => void handleApproveOne(rec)}
+                        >
+                          {isApprovingThis ? (
+                            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Check className="mr-1 h-3.5 w-3.5" />
+                          )}
+                          Duyệt
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-9 flex-1 border-destructive/40 text-xs text-destructive hover:bg-destructive/10"
+                          disabled={Boolean(approvingId) || batchApproving}
+                          onClick={() => {
+                            setRejectRecord(rec);
+                            setRejectOpen(true);
+                          }}
+                        >
+                          <X className="mr-1 h-3.5 w-3.5" />
+                          Từ chối
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="hidden md:block">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -1310,6 +1423,7 @@ export function OvertimePage() {
                 })}
               </TableBody>
             </Table>
+            </div>
           </>
         )}
 

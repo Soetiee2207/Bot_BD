@@ -10,6 +10,7 @@ import { runMigrations } from '../src/database/migrations/index.js';
 import {
   aggregateWeeklyMaintenanceRuleBased,
   aggregateWeeklyMaintenanceWithAi,
+  isNonWorkEntry,
   shouldSkipXMark,
 } from '../src/integrations/work-reports/weekly-maintenance.aggregator.js';
 import {
@@ -20,6 +21,7 @@ import {
 } from '../src/integrations/work-reports/weekly-maintenance.excel.js';
 import { SYSTEM_ACTOR } from '../src/services/audit.service.js';
 import { fixedClock } from '../src/shared/clock.js';
+import { assertValidXlsxBuffer } from '../src/shared/excel.js';
 
 const tempDirs: string[] = [];
 
@@ -323,5 +325,104 @@ describe('Weekly Maintenance Report (T5 -> T4) & Optional Leave Reasons', () => 
     const countFormula = ws.getCell(cutGreen.rowNumber, 10).value as ExcelJS.CellFormulaValue;
     expect(countFormula.formula).toBe(`COUNTIF(C${cutGreen.rowNumber}:I${cutGreen.rowNumber},"X")`);
     expect(countFormula.result).toBe(6);
+  });
+
+  it('enforces upload magic bytes, non-work filter, coerced AI indices, and concurrent generate lock', async () => {
+    // 1. XLSX magic bytes guard
+    expect(() => assertValidXlsxBuffer(Buffer.from('not-a-zip-file'))).toThrow(/\.xlsx/);
+    expect(() => assertValidXlsxBuffer(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]))).not.toThrow();
+
+    // 2. Non-work line filter
+    expect(isNonWorkEntry('Nghỉ phép 0,5 sáng')).toBe(true);
+    expect(isNonWorkEntry('Nghỉ tuần')).toBe(true);
+    expect(isNonWorkEntry('Cắt green 18 hố')).toBe(false);
+
+    // 3. String-coerced AI compact indices
+    const catalog = createDefaultWeeklyMaintenanceCatalog();
+    const week = resolveMaintenanceWeekRange('2026-12-10');
+    const targetRoutine = catalog.routineItems[0]!;
+    const mockFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  m: [['0', targetRoutine.rowId]],
+                  e: [['1', 'Làm xương cá hố 8']],
+                  i: ['2'],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+
+    const res = await aggregateWeeklyMaintenanceWithAi(
+      [
+        { reportDate: '2026-12-10', teamKey: 'TO_MAY', content: 'Cắt đặc biệt khu A', completionPct: '100%', adjustmentNote: null },
+        { reportDate: '2026-12-11', teamKey: 'TO_CO', content: 'Đào rãnh xương cá hố 8', completionPct: '100%', adjustmentNote: null },
+        { reportDate: '2026-12-12', teamKey: 'TO_MAY', content: 'Xe điện số 5 chập điện', completionPct: '100%', adjustmentNote: null },
+      ],
+      catalog,
+      week,
+      { apiBaseUrl: 'https://openrouter.ai/api/v1', apiKey: 'test-key', model: 'test-model', fallbackModels: [], timeoutMs: 5000 },
+      mockFetch,
+    );
+    expect(res.mode).toBe('AI_OPENROUTER');
+    expect(res.state.routineMarks[targetRoutine.rowId]?.days[0]).toBe(1);
+    expect(res.state.extraTasks).toHaveLength(1);
+    expect(res.state.machineIssues).toHaveLength(1);
+
+    // 4. Concurrency lock (409 Conflict)
+    const tmpRoot = makeTempDir('wm-lock-');
+    const db = openDatabase(path.join(tmpRoot, 'test.db'));
+    try {
+      runMigrations(db);
+      const config = loadConfig({
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        DATABASE_PATH: path.join(tmpRoot, 'test.db'),
+        ZALO_MODE: 'disabled',
+        BACKUP_ENABLED: 'false',
+        WEEKLY_MAINTENANCE_STORAGE_DIR: path.join(tmpRoot, 'wm'),
+        AI_API_KEY: 'test-key',
+      });
+      const container = createContainer(db, config, fixedClock('2026-12-16T08:00:00.000Z'));
+      container.services.workReports.createEntry(
+        { reportDate: '2026-12-10', teamKey: 'TO_MAY', entryType: 'DONE', content: 'Việc phát sinh lạ', completionPct: '100%' },
+        SYSTEM_ACTOR,
+      );
+
+      let releaseFetch!: () => void;
+      const slowFetch: typeof fetch = () =>
+        new Promise<Response>((resolve) => {
+          releaseFetch = () =>
+            resolve(
+              new Response(JSON.stringify({ choices: [{ message: { content: '{}' } }] }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            );
+        });
+
+      const first = container.services.weeklyMaintenance.generateWeek(
+        { startDate: '2026-12-10', mode: 'AUTO' },
+        SYSTEM_ACTOR,
+        slowFetch,
+      );
+      await expect(
+        container.services.weeklyMaintenance.generateWeek(
+          { startDate: '2026-12-10', mode: 'AUTO' },
+          SYSTEM_ACTOR,
+          slowFetch,
+        ),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      releaseFetch();
+      await first;
+    } finally {
+      db.close();
+    }
   });
 });

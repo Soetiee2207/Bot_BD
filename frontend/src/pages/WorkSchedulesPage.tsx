@@ -582,7 +582,7 @@ export function WorkSchedulesPage() {
                     </th>
                     <th
                       rowSpan={3}
-                      className="sticky left-[312px] z-30 w-40 min-w-40 border-t border-b border-r border-slate-400 bg-[#FFFF00] px-2 py-1.5 text-left"
+                      className="sticky left-[312px] z-30 w-40 min-w-40 border-t border-b border-r border-slate-400 bg-[#FFFF00] px-2 py-1.5 text-left shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]"
                     >
                       CHỨC VỤ
                     </th>
@@ -660,11 +660,11 @@ export function WorkSchedulesPage() {
                     </tr>
                   ) : (
                     filteredRows.map((row) => (
-                      <tr key={row.rowNumber} className="hover:bg-slate-50/80">
-                        <td className="sticky left-0 z-10 border-b border-l border-r border-slate-300 bg-white px-1.5 py-1.5 text-center">
+                      <tr key={row.rowNumber} className="group hover:bg-sky-50/60">
+                        <td className="sticky left-0 z-10 border-b border-l border-r border-slate-300 bg-white px-1.5 py-1.5 text-center group-hover:bg-sky-50/80">
                           {row.stt}
                         </td>
-                        <td className="sticky left-10 z-10 border-b border-r border-slate-300 bg-white px-2 py-1.5 font-medium whitespace-nowrap">
+                        <td className="sticky left-10 z-10 border-b border-r border-slate-300 bg-white px-2 py-1.5 font-medium whitespace-nowrap group-hover:bg-sky-50/80">
                           <span className="inline-flex items-center gap-1.5">
                             <span>{row.fullName}</span>
                             {row.isDynamicEmployee && (
@@ -678,10 +678,10 @@ export function WorkSchedulesPage() {
                             )}
                           </span>
                         </td>
-                        <td className="sticky left-[216px] z-10 border-b border-r border-slate-300 bg-white px-2 py-1.5 text-center">
+                        <td className="sticky left-[216px] z-10 border-b border-r border-slate-300 bg-white px-2 py-1.5 text-center group-hover:bg-sky-50/80">
                           {row.employeeCode || '—'}
                         </td>
-                        <td className="sticky left-[312px] z-10 border-b border-r border-slate-300 bg-white px-2 py-1.5 text-slate-700 whitespace-nowrap">
+                        <td className="sticky left-[312px] z-10 border-b border-r border-slate-300 bg-white px-2 py-1.5 text-slate-700 whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] group-hover:bg-sky-50/80">
                           {row.position || '—'}
                         </td>
 
