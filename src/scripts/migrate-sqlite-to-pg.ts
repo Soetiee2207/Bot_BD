@@ -101,8 +101,16 @@ async function migrateTemplatesToSupabase(params: {
       .all() as Array<{ id: string; file_path: string; original_file_name: string }>;
 
     const allowedRoot = path.resolve(params.dataDir, cfg.localRootSubdir);
+    const searchDirs = [allowedRoot];
+    if (fs.existsSync(allowedRoot)) {
+      for (const entry of fs.readdirSync(allowedRoot, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          searchDirs.push(path.join(allowedRoot, entry.name));
+        }
+      }
+    }
     for (const row of rows) {
-      const localPath = resolveExistingStoragePath(row.file_path, [allowedRoot]);
+      const localPath = resolveExistingStoragePath(row.file_path, searchDirs);
       if (!localPath || !fs.existsSync(localPath)) {
         console.warn(`  [SKIP] ${cfg.table} (${row.id}): local file not found (${row.file_path})`);
         continue;
