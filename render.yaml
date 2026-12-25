@@ -5,7 +5,7 @@ services:
     plan: free
     region: singapore
     branch: main
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     autoDeploy: true
@@ -26,6 +26,8 @@ services:
         value: "true"
       - key: BUSINESS_TIMEZONE
         value: Asia/Ho_Chi_Minh
+      - key: DB_DRIVER
+        value: postgres
       - key: STORAGE_PROVIDER
         value: supabase
       - key: SUPABASE_STORAGE_BUCKET
