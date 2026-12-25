@@ -117,7 +117,7 @@ export class ZaloRelayPuller {
       return 0;
     }
 
-    const secrets = this.botManager.getAllSecretsToRedact();
+    const secrets = await this.botManager.getAllSecretsToRedact();
     const ackIds: number[] = [];
     let enqueuedCount = 0;
 
@@ -126,8 +126,8 @@ export class ZaloRelayPuller {
       if (payload && typeof payload === 'object' && typeof payload.event_name === 'string') {
         const cleanBotCode = typeof item.botCode === 'string' ? item.botCode.trim() : '';
         const targetBot = cleanBotCode
-          ? this.botManager.getBotByCode(cleanBotCode)
-          : this.botManager.getDefaultBot();
+          ? await this.botManager.getBotByCode(cleanBotCode)
+          : await this.botManager.getDefaultBot();
 
         if (cleanBotCode && !targetBot) {
           this.logger?.warn(
@@ -139,7 +139,7 @@ export class ZaloRelayPuller {
         }
 
         const msg = payload.message;
-        const result = this.inbox.enqueue({
+        const result = await this.inbox.enqueue({
           botId: targetBot?.id ?? null,
           source: 'WEBHOOK',
           eventName: payload.event_name,

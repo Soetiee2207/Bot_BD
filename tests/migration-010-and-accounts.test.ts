@@ -134,7 +134,7 @@ describe('Task 08.1 – Migration 010, Account Reset & WorkScheduleRepository', 
       },
       ctx.adminActor,
     );
-    const created = services.leaveRequests.create(
+    const created = await services.leaveRequests.create(
       {
         employeeCode: 'NV01',
         leaveType: 'ANNUAL',
@@ -144,25 +144,25 @@ describe('Task 08.1 – Migration 010, Account Reset & WorkScheduleRepository', 
       },
       ctx.adminActor,
     );
-    services.approvals.approve(created.request.id, ctx.adminActor);
+    await services.approvals.approve(created.request.id, ctx.adminActor);
 
-    const legacyBefore = ctx.container.repositories.admins.findByUsername('hcns_admin')!;
+    const legacyBefore = (await ctx.container.repositories.admins.findByUsername('hcns_admin'))!;
     expect(legacyBefore).not.toBeNull();
 
     const result = await resetAdminAccounts(db);
     expect(result.removedLegacyHcnsAdmin).toBe(true);
 
-    expect(ctx.container.repositories.admins.findByUsername('hcns_admin')).toBeNull();
-    expect(ctx.container.repositories.admins.findByUsername('hcns')).toBeNull();
-    expect(ctx.container.repositories.admins.findByUsername('baotribaoduong')).toBeNull();
+    expect(await ctx.container.repositories.admins.findByUsername('hcns_admin')).toBeNull();
+    expect(await ctx.container.repositories.admins.findByUsername('hcns')).toBeNull();
+    expect(await ctx.container.repositories.admins.findByUsername('baotribaoduong')).toBeNull();
 
-    const admin = ctx.container.repositories.admins.findByUsername('admin')!;
+    const admin = (await ctx.container.repositories.admins.findByUsername('admin'))!;
     expect(admin).not.toBeNull();
     expect(admin.role).toBe('SUPER_ADMIN');
     expect(admin.department).toBeNull();
     expect(await verifyPassword(admin.passwordHash, 'Password123456')).toBe(true);
 
-    const bdMgr = ctx.container.repositories.admins.findByUsername('baoduong')!;
+    const bdMgr = (await ctx.container.repositories.admins.findByUsername('baoduong'))!;
     expect(bdMgr).not.toBeNull();
     expect(bdMgr.id).toBe(result.baoduongId);
     expect(bdMgr.role).toBe('DEPARTMENT_MANAGER');
@@ -170,16 +170,16 @@ describe('Task 08.1 – Migration 010, Account Reset & WorkScheduleRepository', 
     expect(await verifyPassword(bdMgr.passwordHash, 'Password123456')).toBe(true);
 
     // Verify FK references transferred to new `admin`
-    const reqAfter = ctx.container.repositories.leaveRequests.findById(created.request.id)!;
+    const reqAfter = (await ctx.container.repositories.leaveRequests.findById(created.request.id))!;
     expect(reqAfter.decidedBy).toBe(admin.id);
   });
 
   it('WorkScheduleRepository stores and queries templates and weekly copies by department', async () => {
     ctx = await createTestContext();
     const repo = new WorkScheduleRepository(ctx.container.db);
-    const admin = ctx.container.repositories.admins.findFirst()!;
+    const admin = (await ctx.container.repositories.admins.findFirst())!;
 
-    repo.insertTemplate({
+    await repo.insertTemplate({
       id: 'tpl-1',
       department: 'BD',
       name: 'Lịch mẫu BD',
@@ -193,10 +193,10 @@ describe('Task 08.1 – Migration 010, Account Reset & WorkScheduleRepository', 
       updatedAt: '2026-11-20T00:00:00Z',
     });
 
-    const active = repo.findActiveTemplateByDepartment(' bd ');
+    const active = await repo.findActiveTemplateByDepartment(' bd ');
     expect(active?.id).toBe('tpl-1');
 
-    repo.upsertWeek({
+    await repo.upsertWeek({
       id: 'wk-1',
       templateId: 'tpl-1',
       department: 'BD',
@@ -209,10 +209,10 @@ describe('Task 08.1 – Migration 010, Account Reset & WorkScheduleRepository', 
       updatedAt: '2026-11-20T01:00:00Z',
     });
 
-    expect(repo.findWeek('BD', '2026-W47')?.copyFilePath).toBe('./data/schedules/copies/BD_2026-W47.xlsx');
-    expect(repo.listWeeksByDepartment('BD')).toHaveLength(1);
+    expect((await repo.findWeek('BD', '2026-W47'))?.copyFilePath).toBe('./data/schedules/copies/BD_2026-W47.xlsx');
+    expect(await repo.listWeeksByDepartment('BD')).toHaveLength(1);
 
-    repo.deactivateByDepartment('BD', '2026-11-21T00:00:00Z');
-    expect(repo.findActiveTemplateByDepartment('BD')).toBeNull();
+    await repo.deactivateByDepartment('BD', '2026-11-21T00:00:00Z');
+    expect(await repo.findActiveTemplateByDepartment('BD')).toBeNull();
   });
 });

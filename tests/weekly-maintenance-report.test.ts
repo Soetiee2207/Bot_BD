@@ -228,14 +228,14 @@ describe('Weekly Maintenance Report (T5 -> T4) & Optional Leave Reasons', () => 
       const clock = fixedClock('2026-12-16T08:00:00.000Z');
       const container = createContainer(db, config, clock);
 
-      container.services.employees.create(
+      await container.services.employees.create(
         { employeeCode: '3001', fullName: 'Trần Thị Thơm', department: 'BD', position: 'Tổ Máy' },
         SYSTEM_ACTOR,
       );
 
       // Creating HOLIDAY, HOLIDAY_COMP, WEEKLY_COMP with reason: null MUST succeed
       for (const lt of ['HOLIDAY', 'HOLIDAY_COMP', 'WEEKLY_COMP'] as const) {
-        const res = container.services.leaveRequests.create(
+        const res = await container.services.leaveRequests.create(
           {
             employeeCode: '3001',
             leaveType: lt,
@@ -252,7 +252,7 @@ describe('Weekly Maintenance Report (T5 -> T4) & Optional Leave Reasons', () => 
       }
 
       // Seed a daily work report entry and generate weekly maintenance report
-      container.services.workReports.createEntry(
+      await container.services.workReports.createEntry(
         {
           reportDate: '2026-12-10',
           teamKey: 'TO_MAY',
@@ -390,7 +390,7 @@ describe('Weekly Maintenance Report (T5 -> T4) & Optional Leave Reasons', () => 
         AI_API_KEY: 'test-key',
       });
       const container = createContainer(db, config, fixedClock('2026-12-16T08:00:00.000Z'));
-      container.services.workReports.createEntry(
+      await container.services.workReports.createEntry(
         { reportDate: '2026-12-10', teamKey: 'TO_MAY', entryType: 'DONE', content: 'Việc phát sinh lạ', completionPct: '100%' },
         SYSTEM_ACTOR,
       );

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import { todayIn } from '../domain/calendar.js';
 import type { LeaveRequest, WorkScheduleTemplate } from '../domain/entities.js';
 import type { LeaveSession, LeaveType } from '../domain/leave.js';
@@ -161,17 +161,17 @@ export class WorkScheduleService {
     return parsed;
   }
 
-  private getMergedParsedTemplate(tpl: WorkScheduleTemplate): {
+  private async getMergedParsedTemplate(tpl: WorkScheduleTemplate): Promise<{
     merged: ParsedWorkScheduleTemplate;
     hiddenTemplateRowNumbers: number[];
-  } {
+  }> {
     const baseParsed = this.getParsedTemplate(tpl);
-    const deptEmployees = this.employees.listAllByDepartmentIncludingDeleted(tpl.department);
+    const deptEmployees = await this.employees.listAllByDepartmentIncludingDeleted(tpl.department);
     return mergeEmployeesIntoWorkSchedule(baseParsed, deptEmployees);
   }
 
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly workSchedules: WorkScheduleRepository,
     private readonly employees: EmployeeRepository,
     private readonly leaveRequests: LeaveRequestRepository,
@@ -217,8 +217,9 @@ export class WorkScheduleService {
     };
   }
 
-  listTemplates(department?: string): WorkScheduleTemplateSummary[] {
-    return this.workSchedules.listActiveTemplates(department).map((t) => this.summarizeTemplate(t));
+  async listTemplates(department?: string): Promise<WorkScheduleTemplateSummary[]> {
+    const templates = await this.workSchedules.listActiveTemplates(department);
+    return templates.map((t) => this.summarizeTemplate(t));
   }
 
   async uploadTemplate(
@@ -280,18 +281,20 @@ export class WorkScheduleService {
     try {
       const distinctPositions = extractDistinctPositions(parsed.rows);
 
-      inImmediateTransaction(this.db, () => {
-        this.workSchedules.deactivateByDepartment(department, now);
-        this.workSchedules.insertTemplate(template);
-        this.workSchedules.deleteWeeksByDepartment(department);
-        this.workSchedules.replaceDepartmentPositions(department, distinctPositions, now);
+      await inAsyncTransaction(this.db, async () => {
+        await this.workSchedules.deactivateByDepartment(department, now);
+        await this.workSchedules.insertTemplate(template);
+        await this.workSchedules.deleteWeeksByDepartment(department);
+        await this.workSchedules.replaceDepartmentPositions(department, distinctPositions, now);
 
         // Sync employees.position for matching department employees
-        const deptEmployees = this.employees.search({
-          department,
-          limit: 5000,
-          offset: 0,
-        }).items;
+        const deptEmployees = (
+          await this.employees.search({
+            department,
+            limit: 5000,
+            offset: 0,
+          })
+        ).items;
         const empByCode = new Map(
           deptEmployees.map((e) => [normalizeEmployeeCodeKey(e.employeeCode), e]),
         );
@@ -310,12 +313,12 @@ export class WorkScheduleService {
           if (matchedEmp && !syncedEmpIds.has(matchedEmp.id)) {
             syncedEmpIds.add(matchedEmp.id);
             if ((matchedEmp.position ?? '') !== cleanPos) {
-              this.employees.updatePositionById(matchedEmp.id, cleanPos, now);
+              await this.employees.updatePositionById(matchedEmp.id, cleanPos, now);
             }
           }
         }
 
-        this.audit.record(
+        await this.audit.record(
           ctx,
           AUDIT_ACTIONS.WORK_SCHEDULE_TEMPLATE_UPLOADED,
           { type: 'work_schedule_template', id },
@@ -351,18 +354,20 @@ export class WorkScheduleService {
     return this.summarizeTemplate(template);
   }
 
-  private getOvertimeForDepartmentWeek(
+  private async getOvertimeForDepartmentWeek(
     department: string,
     weekRange: WorkScheduleWeekRange,
-  ): ApprovedOvertimeWithEmployee[] {
+  ): Promise<ApprovedOvertimeWithEmployee[]> {
     if (!this.overtimeRepo) return [];
-    const records = this.overtimeRepo.listRecords({
-      status: 'APPROVED',
-      from: weekRange.weekStart,
-      to: weekRange.weekEnd,
-      limit: 5000,
-      offset: 0,
-    }).items;
+    const records = (
+      await this.overtimeRepo.listRecords({
+        status: 'APPROVED',
+        from: weekRange.weekStart,
+        to: weekRange.weekEnd,
+        limit: 5000,
+        offset: 0,
+      })
+    ).items;
     if (records.length === 0) return [];
 
     const deptKey = department.trim().toLowerCase();
@@ -371,7 +376,7 @@ export class WorkScheduleService {
     for (const rec of records) {
       let info = empCache.get(rec.employeeId);
       if (info === undefined) {
-        const emp = this.employees.findById(rec.employeeId);
+        const emp = await this.employees.findById(rec.employeeId);
         info = emp
           ? { employeeCode: emp.employeeCode, fullName: emp.fullName, department: emp.department }
           : null;
@@ -393,18 +398,20 @@ export class WorkScheduleService {
     return results;
   }
 
-  private getApprovedLeavesForDepartmentWeek(
+  private async getApprovedLeavesForDepartmentWeek(
     department: string,
     weekRange: WorkScheduleWeekRange,
-  ): ApprovedLeaveWithEmployee[] {
-    const allApproved = this.leaveRequests.list({
-      status: 'APPROVED',
-      department,
-      from: weekRange.weekStart,
-      to: weekRange.weekEnd,
-      limit: 5000,
-      offset: 0,
-    }).items;
+  ): Promise<ApprovedLeaveWithEmployee[]> {
+    const allApproved = (
+      await this.leaveRequests.list({
+        status: 'APPROVED',
+        department,
+        from: weekRange.weekStart,
+        to: weekRange.weekEnd,
+        limit: 5000,
+        offset: 0,
+      })
+    ).items;
 
     const empCache = new Map<string, { employeeCode: string; fullName: string }>();
     const results: ApprovedLeaveWithEmployee[] = [];
@@ -412,7 +419,7 @@ export class WorkScheduleService {
     for (const req of allApproved) {
       let info = empCache.get(req.employeeId);
       if (!info) {
-        const emp = this.employees.findById(req.employeeId);
+        const emp = await this.employees.findById(req.employeeId);
         if (!emp) continue;
         info = { employeeCode: emp.employeeCode, fullName: emp.fullName };
         empCache.set(req.employeeId, info);
@@ -433,7 +440,7 @@ export class WorkScheduleService {
     date?: string;
   }): Promise<WorkScheduleWeekViewResponse> {
     const weekRange = this.resolveWeekRange({ weekKey: params.weekKey, date: params.date });
-    const tpl = this.workSchedules.findActiveTemplateByDepartment(params.department);
+    const tpl = await this.workSchedules.findActiveTemplateByDepartment(params.department);
 
     if (!tpl) {
       return {
@@ -449,9 +456,9 @@ export class WorkScheduleService {
       };
     }
 
-    const { merged: parsed } = this.getMergedParsedTemplate(tpl);
-    const approvedLeaves = this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
-    const overtimeRecords = this.getOvertimeForDepartmentWeek(tpl.department, weekRange);
+    const { merged: parsed } = await this.getMergedParsedTemplate(tpl);
+    const approvedLeaves = await this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
+    const overtimeRecords = await this.getOvertimeForDepartmentWeek(tpl.department, weekRange);
     const { overridesByRowDay, totalsByRow, weeklySwapsByRowDay } = buildLeaveOverridesMap(
       parsed,
       weekRange,
@@ -518,7 +525,7 @@ export class WorkScheduleService {
       };
     });
 
-    const weekRecord = this.workSchedules.findWeek(tpl.department, weekRange.weekKey);
+    const weekRecord = await this.workSchedules.findWeek(tpl.department, weekRange.weekKey);
 
     return {
       hasTemplate: true,
@@ -554,7 +561,7 @@ export class WorkScheduleService {
     weekKey: string,
     ctx: ActorContext = SYSTEM_ACTOR,
   ): Promise<{ filePath: string; fileName: string; lastSyncedAt: string }> {
-    const tpl = this.workSchedules.findActiveTemplateByDepartment(department);
+    const tpl = await this.workSchedules.findActiveTemplateByDepartment(department);
     if (!tpl) {
       throw new NotFoundError(
         `Phòng ban "${department}" chưa có mẫu lịch làm việc cố định.`,
@@ -570,9 +577,9 @@ export class WorkScheduleService {
     }
 
     const weekRange = this.resolveWeekRange({ weekKey });
-    const { merged: parsed, hiddenTemplateRowNumbers } = this.getMergedParsedTemplate(tpl);
-    const approvedLeaves = this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
-    const overtimeRecords = this.getOvertimeForDepartmentWeek(tpl.department, weekRange);
+    const { merged: parsed, hiddenTemplateRowNumbers } = await this.getMergedParsedTemplate(tpl);
+    const approvedLeaves = await this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
+    const overtimeRecords = await this.getOvertimeForDepartmentWeek(tpl.department, weekRange);
 
     const buffer = await buildWeeklyScheduleCopy({
       templateFilePath,
@@ -595,8 +602,8 @@ export class WorkScheduleService {
     fs.renameSync(tmpPath, copyFilePath);
 
     const now = this.clock.now().toISOString();
-    inImmediateTransaction(this.db, () => {
-      this.workSchedules.upsertWeek({
+    await inAsyncTransaction(this.db, async () => {
+      await this.workSchedules.upsertWeek({
         id: newId(),
         templateId: tpl.id,
         department: tpl.department,
@@ -608,7 +615,7 @@ export class WorkScheduleService {
         createdAt: now,
         updatedAt: now,
       });
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.WORK_SCHEDULE_WEEK_SYNCED,
         { type: 'work_schedule_week', id: `${safeDept}:${weekRange.weekKey}` },
@@ -658,9 +665,9 @@ export class WorkScheduleService {
   }
 
   async syncAffectedWeeksForLeave(leaveRequest: LeaveRequest): Promise<void> {
-    const emp = this.employees.findById(leaveRequest.employeeId);
+    const emp = await this.employees.findById(leaveRequest.employeeId);
     if (!emp || !emp.department) return;
-    const tpl = this.workSchedules.findActiveTemplateByDepartment(emp.department);
+    const tpl = await this.workSchedules.findActiveTemplateByDepartment(emp.department);
     if (!tpl) return;
 
     const weekKeys = listWeekKeysInRange(leaveRequest.startDate, leaveRequest.endDate);
@@ -687,16 +694,17 @@ export class WorkScheduleService {
   }
 
   scheduleSyncForEmployeeDate(employeeId: string, workDate: string): void {
-    const emp = this.employees.findById(employeeId);
-    if (!emp?.department) return;
-    const tpl = this.workSchedules.findActiveTemplateByDepartment(emp.department);
-    if (!tpl) return;
-    const weekRange = getWorkScheduleWeekRangeForDate(workDate);
-    const p = this.syncWeekCopy(tpl.department, weekRange.weekKey, SYSTEM_ACTOR)
-      .then(() => undefined)
+    const p = (async () => {
+      const emp = await this.employees.findById(employeeId);
+      if (!emp?.department) return;
+      const tpl = await this.workSchedules.findActiveTemplateByDepartment(emp.department);
+      if (!tpl) return;
+      const weekRange = getWorkScheduleWeekRangeForDate(workDate);
+      await this.syncWeekCopy(tpl.department, weekRange.weekKey, SYSTEM_ACTOR);
+    })()
       .catch((err) => {
         workScheduleLogger.warn(
-          { err, employeeId, workDate, weekKey: weekRange.weekKey },
+          { err, employeeId, workDate },
           'Failed to auto-sync work schedule for overtime change',
         );
       })
@@ -709,26 +717,27 @@ export class WorkScheduleService {
   scheduleSyncCurrentWeekForDepartment(department: string, position?: string | null): void {
     const cleanDept = department.trim();
     if (!cleanDept) return;
-    if (position && position.trim()) {
-      try {
-        this.workSchedules.ensureDepartmentPosition(
-          cleanDept,
-          position.trim(),
-          this.clock.now().toISOString(),
-        );
-      } catch {
-        // ignore best-effort position catalog update
+    const p = (async () => {
+      if (position && position.trim()) {
+        try {
+          await this.workSchedules.ensureDepartmentPosition(
+            cleanDept,
+            position.trim(),
+            this.clock.now().toISOString(),
+          );
+        } catch {
+          // ignore best-effort position catalog update
+        }
       }
-    }
-    const tpl = this.workSchedules.findActiveTemplateByDepartment(cleanDept);
-    if (!tpl) return;
-    const todayIso = todayIn(this.options.businessTimezone, this.clock.now());
-    const currentWeek = getWorkScheduleWeekRangeForDate(todayIso);
-    const p = this.syncWeekCopy(tpl.department, currentWeek.weekKey, SYSTEM_ACTOR)
-      .then(() => undefined)
+      const tpl = await this.workSchedules.findActiveTemplateByDepartment(cleanDept);
+      if (!tpl) return;
+      const todayIso = todayIn(this.options.businessTimezone, this.clock.now());
+      const currentWeek = getWorkScheduleWeekRangeForDate(todayIso);
+      await this.syncWeekCopy(tpl.department, currentWeek.weekKey, SYSTEM_ACTOR);
+    })()
       .catch((err) => {
         workScheduleLogger.warn(
-          { err, department: tpl.department, weekKey: currentWeek.weekKey },
+          { err, department: cleanDept },
           'Failed to auto-sync work schedule for employee change',
         );
       })
@@ -739,7 +748,7 @@ export class WorkScheduleService {
   }
 
   async ensureCurrentWeekSynced(department?: string): Promise<void> {
-    const templates = this.workSchedules.listActiveTemplates(department);
+    const templates = await this.workSchedules.listActiveTemplates(department);
     const todayIso = todayIn(this.options.businessTimezone, this.clock.now());
     const currentWeek = getWorkScheduleWeekRangeForDate(todayIso);
     for (const tpl of templates) {
@@ -764,20 +773,24 @@ export class WorkScheduleService {
    * Return active employees whose fixed schedule cell for `dateIso` is `NT` (nghỉ tuần)
    * and has not been overridden by a leave request or swapped to another day in the week.
    */
-  getWeeklyOffEmployeesForDate(dateIso: string): Array<{
-    employeeId: string;
-    employeeCode: string;
-    fullName: string;
-    teamName: string | null;
-  }> {
-    const templates = this.workSchedules.listActiveTemplates();
+  async getWeeklyOffEmployeesForDate(dateIso: string): Promise<
+    Array<{
+      employeeId: string;
+      employeeCode: string;
+      fullName: string;
+      teamName: string | null;
+    }>
+  > {
+    const templates = await this.workSchedules.listActiveTemplates();
     if (templates.length === 0) return [];
 
     const weekRange = this.resolveWeekRange({ date: dateIso });
     const dayIdx = weekRange.dates.indexOf(dateIso);
     if (dayIdx === -1) return [];
 
-    const allEmployees = this.employees.search({ isActive: true, limit: 5000, offset: 0 }).items;
+    const allEmployees = (
+      await this.employees.search({ isActive: true, limit: 5000, offset: 0 })
+    ).items;
     const empByCode = new Map(
       allEmployees.map((e) => [normalizeEmployeeCodeKey(e.employeeCode), e]),
     );
@@ -794,8 +807,8 @@ export class WorkScheduleService {
     const seenEmpIds = new Set<string>();
 
     for (const tpl of templates) {
-      const { merged: parsed } = this.getMergedParsedTemplate(tpl);
-      const approvedLeaves = this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
+      const { merged: parsed } = await this.getMergedParsedTemplate(tpl);
+      const approvedLeaves = await this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
       const { overridesByRowDay, weeklySwapsByRowDay } = buildLeaveOverridesMap(
         parsed,
         weekRange,

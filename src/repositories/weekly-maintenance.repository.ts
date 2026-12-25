@@ -1,4 +1,4 @@
-import type { Db } from '../database/connection.js';
+import type { AsyncDb } from '../database/async-db.js';
 import type { DailyEntryForWeeklyAggregation } from '../integrations/work-reports/weekly-maintenance.aggregator.js';
 
 export interface WeeklyMaintenanceTemplateRecord {
@@ -81,7 +81,7 @@ function mapReport(r: ReportRow): WeeklyMaintenanceReportRecord {
   return {
     id: r.id,
     department: r.department,
-    weekNumber: r.week_number,
+    weekNumber: Number(r.week_number),
     startDate: r.start_date,
     endDate: r.end_date,
     stateJson: r.state_json,
@@ -96,123 +96,102 @@ function mapReport(r: ReportRow): WeeklyMaintenanceReportRecord {
 }
 
 export class WeeklyMaintenanceRepository {
-  constructor(private readonly db: Db) {}
+  constructor(private readonly db: AsyncDb) {}
 
-  findActiveTemplate(department = 'BD'): WeeklyMaintenanceTemplateRecord | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM weekly_maintenance_templates
-         WHERE lower(trim(department)) = lower(trim(?)) AND is_active = 1
-         ORDER BY created_at DESC LIMIT 1`,
-      )
-      .get(department) as TemplateRow | undefined;
+  async findActiveTemplate(department = 'BD'): Promise<WeeklyMaintenanceTemplateRecord | null> {
+    const row = await this.db.queryOne<TemplateRow>(
+      `SELECT * FROM weekly_maintenance_templates
+       WHERE lower(trim(department)) = lower(trim(?)) AND is_active = 1
+       ORDER BY created_at DESC LIMIT 1`,
+      [department],
+    );
     return row ? mapTemplate(row) : null;
   }
 
-  deactivateTemplates(department: string, nowIso: string): void {
-    this.db
-      .prepare(
-        `UPDATE weekly_maintenance_templates
-         SET is_active = 0, updated_at = ?
-         WHERE lower(trim(department)) = lower(trim(?)) AND is_active = 1`,
-      )
-      .run(nowIso, department);
+  async deactivateTemplates(department: string, nowIso: string): Promise<void> {
+    await this.db.execute(
+      `UPDATE weekly_maintenance_templates
+       SET is_active = 0, updated_at = ?
+       WHERE lower(trim(department)) = lower(trim(?)) AND is_active = 1`,
+      [nowIso, department],
+    );
   }
 
-  insertTemplate(tpl: WeeklyMaintenanceTemplateRecord): void {
-    this.db
-      .prepare(
-        `INSERT INTO weekly_maintenance_templates (
-          id, department, name, original_file_name, sheet_name, file_path,
-          parsed_catalog_json, is_active, uploaded_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        tpl.id,
-        tpl.department,
-        tpl.name,
-        tpl.originalFileName,
-        tpl.sheetName,
-        tpl.filePath,
-        tpl.parsedCatalogJson,
-        tpl.isActive ? 1 : 0,
-        tpl.uploadedBy,
-        tpl.createdAt,
-        tpl.updatedAt,
-      );
+  async insertTemplate(tpl: WeeklyMaintenanceTemplateRecord): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO weekly_maintenance_templates (
+         id, department, name, original_file_name, sheet_name, file_path,
+         parsed_catalog_json, is_active, uploaded_by, created_at, updated_at
+       ) VALUES (
+         @id, @department, @name, @originalFileName, @sheetName, @filePath,
+         @parsedCatalogJson, @isActive, @uploadedBy, @createdAt, @updatedAt
+       )`,
+      { ...tpl, isActive: tpl.isActive ? 1 : 0 },
+    );
   }
 
-  findReportByStartDate(department: string, startDate: string): WeeklyMaintenanceReportRecord | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM weekly_maintenance_reports
-         WHERE lower(trim(department)) = lower(trim(?)) AND start_date = ?
-         LIMIT 1`,
-      )
-      .get(department, startDate) as ReportRow | undefined;
+  async findReportByStartDate(
+    department: string,
+    startDate: string,
+  ): Promise<WeeklyMaintenanceReportRecord | null> {
+    const row = await this.db.queryOne<ReportRow>(
+      `SELECT * FROM weekly_maintenance_reports
+       WHERE lower(trim(department)) = lower(trim(?)) AND start_date = ?
+       LIMIT 1`,
+      [department, startDate],
+    );
     return row ? mapReport(row) : null;
   }
 
-  upsertReport(rec: WeeklyMaintenanceReportRecord): void {
-    this.db
-      .prepare(
-        `INSERT INTO weekly_maintenance_reports (
-          id, department, week_number, start_date, end_date, state_json,
-          generated_by_mode, generated_model, generated_at, copy_file_path,
-          updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(department, start_date) DO UPDATE SET
-          week_number = excluded.week_number,
-          end_date = excluded.end_date,
-          state_json = excluded.state_json,
-          generated_by_mode = excluded.generated_by_mode,
-          generated_model = excluded.generated_model,
-          generated_at = excluded.generated_at,
-          copy_file_path = COALESCE(excluded.copy_file_path, weekly_maintenance_reports.copy_file_path),
-          updated_by = excluded.updated_by,
-          updated_at = excluded.updated_at`,
-      )
-      .run(
-        rec.id,
-        rec.department,
-        rec.weekNumber,
-        rec.startDate,
-        rec.endDate,
-        rec.stateJson,
-        rec.generatedByMode,
-        rec.generatedModel,
-        rec.generatedAt,
-        rec.copyFilePath,
-        rec.updatedBy,
-        rec.createdAt,
-        rec.updatedAt,
-      );
+  async upsertReport(r: WeeklyMaintenanceReportRecord): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO weekly_maintenance_reports (
+         id, department, week_number, start_date, end_date, state_json,
+         generated_by_mode, generated_model, generated_at, copy_file_path,
+         updated_by, created_at, updated_at
+       ) VALUES (
+         @id, @department, @weekNumber, @startDate, @endDate, @stateJson,
+         @generatedByMode, @generatedModel, @generatedAt, @copyFilePath,
+         @updatedBy, @createdAt, @updatedAt
+       )
+       ON CONFLICT (department, start_date) DO UPDATE SET
+         week_number = EXCLUDED.week_number,
+         end_date = EXCLUDED.end_date,
+         state_json = EXCLUDED.state_json,
+         generated_by_mode = EXCLUDED.generated_by_mode,
+         generated_model = EXCLUDED.generated_model,
+         generated_at = EXCLUDED.generated_at,
+         copy_file_path = COALESCE(EXCLUDED.copy_file_path, weekly_maintenance_reports.copy_file_path),
+         updated_by = EXCLUDED.updated_by,
+         updated_at = EXCLUDED.updated_at`,
+      { ...r },
+    );
   }
 
-  listDailyDoneEntriesInRange(startDate: string, endDate: string): DailyEntryForWeeklyAggregation[] {
-    const rows = this.db
-      .prepare(
-        `SELECT r.report_date, e.team_key, e.content, e.completion_pct, e.adjustment_note
-         FROM daily_work_report_entries e
-         INNER JOIN daily_work_reports r ON r.id = e.report_id
-         WHERE r.report_date >= ? AND r.report_date <= ?
-           AND e.entry_type = 'DONE'
-         ORDER BY r.report_date ASC, e.team_key ASC, e.sort_order ASC`,
-      )
-      .all(startDate, endDate) as Array<{
+  async listDailyDoneEntriesInRange(
+    startDate: string,
+    endDate: string,
+  ): Promise<DailyEntryForWeeklyAggregation[]> {
+    const rows = await this.db.query<{
       report_date: string;
       team_key: string;
       content: string;
       completion_pct: string | null;
       adjustment_note: string | null;
-    }>;
-
-    return rows.map((r) => ({
-      reportDate: r.report_date,
-      teamKey: r.team_key,
-      content: r.content,
-      completionPct: r.completion_pct,
-      adjustmentNote: r.adjustment_note,
+    }>(
+      `SELECT r.report_date, e.team_key, e.content, e.completion_pct, e.adjustment_note
+       FROM daily_work_report_entries e
+       JOIN daily_work_reports r ON r.id = e.report_id
+       WHERE r.report_date >= ? AND r.report_date <= ? AND e.entry_type = 'DONE'
+       ORDER BY r.report_date ASC, e.team_key ASC, e.sort_order ASC, e.created_at ASC`,
+      [startDate, endDate],
+    );
+    return rows.map((row) => ({
+      reportDate: row.report_date,
+      teamKey: row.team_key,
+      content: row.content,
+      completionPct: row.completion_pct,
+      adjustmentNote: row.adjustment_note,
     }));
   }
 }

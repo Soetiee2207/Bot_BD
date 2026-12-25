@@ -123,7 +123,7 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
       superActor,
     );
 
-    const empBd = container.services.employees.create(
+    const empBd = await container.services.employees.create(
       {
         employeeCode: '2026',
         fullName: 'Lưu Văn Công',
@@ -133,7 +133,7 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
       },
       superActor,
     );
-    const empOther = container.services.employees.create(
+    const empOther = await container.services.employees.create(
       {
         employeeCode: '3001',
         fullName: 'Trần Thị B',
@@ -143,13 +143,13 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
       superActor,
     );
 
-    container.services.balances.postManualTransaction(
+    await container.services.balances.postManualTransaction(
       empBd.id,
       2026,
       { type: 'ADJUSTMENT', amountDays: 12, notes: 'Seed balance' },
       superActor,
     );
-    container.services.balances.postManualTransaction(
+    await container.services.balances.postManualTransaction(
       empOther.id,
       2026,
       { type: 'ADJUSTMENT', amountDays: 12, notes: 'Seed balance' },
@@ -157,7 +157,7 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
     );
 
     // 1. Approved BD request
-    const approvedBd = container.services.leaveRequests.create(
+    const approvedBd = await container.services.leaveRequests.create(
       {
         employeeCode: '2026',
         leaveType: 'ANNUAL',
@@ -169,10 +169,10 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
       },
       superActor,
     );
-    container.services.approvals.approve(approvedBd.request.id, superActor);
+    await container.services.approvals.approve(approvedBd.request.id, superActor);
 
     // 2. Pending BD request (must NOT be exported)
-    container.services.leaveRequests.create(
+    await container.services.leaveRequests.create(
       {
         employeeCode: '2026',
         leaveType: 'UNPAID',
@@ -186,7 +186,7 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
     );
 
     // 3. Rejected BD request (must NOT be exported)
-    const rejectedBd = container.services.leaveRequests.create(
+    const rejectedBd = await container.services.leaveRequests.create(
       {
         employeeCode: '2026',
         leaveType: 'UNPAID',
@@ -198,14 +198,14 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
       },
       superActor,
     );
-    container.services.approvals.reject(
+    await container.services.approvals.reject(
       rejectedBd.request.id,
       { rejectionReason: 'Thiếu nhân sự' },
       superActor,
     );
 
     // 4. Approved HCNS request (must NOT appear when DEPT_ADMIN of BD exports)
-    const approvedOther = container.services.leaveRequests.create(
+    const approvedOther = await container.services.leaveRequests.create(
       {
         employeeCode: '3001',
         leaveType: 'ANNUAL',
@@ -217,7 +217,7 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
       },
       superActor,
     );
-    container.services.approvals.approve(approvedOther.request.id, superActor);
+    await container.services.approvals.approve(approvedOther.request.id, superActor);
 
     const server = await buildApp(container);
     app = server;
@@ -339,7 +339,7 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
       ipAddress: '127.0.0.1',
     };
 
-    const emp = container.services.employees.create(
+    const emp = await container.services.employees.create(
       {
         employeeCode: '2026',
         fullName: 'Lưu Văn Công',
@@ -349,7 +349,7 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
       },
       superActor,
     );
-    container.services.balances.postManualTransaction(
+    await container.services.balances.postManualTransaction(
       emp.id,
       2026,
       { type: 'ADJUSTMENT', amountDays: 12, notes: 'Seed balance' },
@@ -370,7 +370,7 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
     const cookies = { [SESSION_COOKIE_NAME]: sessionCookie, hrmb_csrf: csrfCookie };
 
     // 1. Approve request on 25/12
-    const r25 = container.services.leaveRequests.create(
+    const r25 = await container.services.leaveRequests.create(
       {
         employeeCode: '2026',
         leaveType: 'ANNUAL',
@@ -381,7 +381,7 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
       },
       superActor,
     );
-    container.services.approvals.approve(r25.request.id, superActor);
+    await container.services.approvals.approve(r25.request.id, superActor);
 
     // Export onlyUnexported=true -> contains 25/12 only and marks exported_at
     const exp1 = await server.inject({
@@ -396,10 +396,10 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
     const ws1 = wb1.worksheets[0]!;
     expect(ws1.getCell(6, 7).value).toBe('25/12/2026');
     expect(ws1.getCell(7, 1).value).toBe('TỔNG CỘNG');
-    expect(container.services.leaveRequests.getById(r25.request.id).exportedAt).toBeTruthy();
+    expect((await container.services.leaveRequests.getById(r25.request.id)).exportedAt).toBeTruthy();
 
     // 2. Approve another request on 22/12
-    const r22 = container.services.leaveRequests.create(
+    const r22 = await container.services.leaveRequests.create(
       {
         employeeCode: '2026',
         leaveType: 'ANNUAL',
@@ -410,7 +410,7 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
       },
       superActor,
     );
-    container.services.approvals.approve(r22.request.id, superActor);
+    await container.services.approvals.approve(r22.request.id, superActor);
 
     // Export onlyUnexported=true -> MUST contain ONLY 22/12 (no duplicate 25/12!)
     const exp2 = await server.inject({
@@ -454,7 +454,7 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
     });
     expect(resetRes.statusCode).toBe(200);
     expect(resetRes.json().data.resetCount).toBe(1);
-    expect(container.services.leaveRequests.getById(r25.request.id).exportedAt).toBeNull();
+    expect((await container.services.leaveRequests.getById(r25.request.id)).exportedAt).toBeNull();
 
     const expAfterReset = await server.inject({
       method: 'GET',
@@ -468,11 +468,11 @@ describe('Approved Leave Requests Excel Export (buildApprovedLeaveExcelBuffer & 
     expect(wbReset.worksheets[0]!.getCell(6, 7).value).toBe('25/12/2026');
 
     // 6. Editing an approved & exported leave request automatically resets exportedAt
-    container.services.leaveRequests.updateByAdmin(
+    await container.services.leaveRequests.updateByAdmin(
       r22.request.id,
       { reason: 'Cập nhật lý do nghỉ 22/12' },
       superActor,
     );
-    expect(container.services.leaveRequests.getById(r22.request.id).exportedAt).toBeNull();
+    expect((await container.services.leaveRequests.getById(r22.request.id)).exportedAt).toBeNull();
   });
 });

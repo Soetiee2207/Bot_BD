@@ -66,15 +66,15 @@ describe('Tạm hoãn quỹ giờ nghỉ bù (xnb) trước 2027-01-01', () => {
       fullName: 'Admin BD',
     });
     const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       { zaloGroupId: 'grp-bd-1', name: 'Nhóm Bảo Dưỡng', groupType: 'LEAVE', isActive: true },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       { employeeCode: '2003', fullName: 'Nguyễn Thị Kim Ngân', department: 'BD', zaloUserId: 'z-2003', canRegisterZalo: true },
       adminActor,
     );
-    const worker = container.services.employees.create(
+    const worker = await container.services.employees.create(
       { employeeCode: '3012', fullName: 'Nguyễn Nhật Minh', department: 'BD' },
       adminActor,
     );
@@ -92,7 +92,7 @@ describe('Tạm hoãn quỹ giờ nghỉ bù (xnb) trước 2027-01-01', () => {
     const { zaloInbox } = container.repositories;
 
     // Nhân viên có 0h nghỉ bù vẫn tạo được đơn xnb 4h ngày 20/11/2026.
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-xnb-defer',
@@ -105,22 +105,22 @@ describe('Tạm hoãn quỹ giờ nghỉ bù (xnb) trước 2027-01-01', () => {
     await container.integrations.zaloWorker.drainAvailable();
     expect(sentMessages[0]).toContain('NB-4');
     expect(sentMessages[0]).not.toContain('không đủ giờ nghỉ bù');
-    expect(container.services.overtime.getBalance(worker.id)).toMatchObject({
+    expect(await container.services.overtime.getBalance(worker.id)).toMatchObject({
       availableHours: 0,
       pendingHours: 0,
       usableHours: 0,
     });
 
-    const req = container.services.leaveRequests.list({ employeeId: worker.id, page: 1, limit: 10 }).items[0]!;
+    const req = (await container.services.leaveRequests.list({ employeeId: worker.id, page: 1, limit: 10 })).items[0]!;
     expect(req.status).toBe('PENDING');
-    container.services.approvals.approve(req.id, adminActor);
-    expect(container.services.overtime.getBalance(worker.id).availableHours).toBe(0);
-    expect(container.services.overtime.getEmployeeCompHourDetail(worker.id).transactions).toHaveLength(0);
+    await container.services.approvals.approve(req.id, adminActor);
+    expect((await container.services.overtime.getBalance(worker.id)).availableHours).toBe(0);
+    expect((await container.services.overtime.getEmployeeCompHourDetail(worker.id)).transactions).toHaveLength(0);
   });
 
   it('xnb từ 2027-01-01 vẫn kiểm tra quỹ giờ nghỉ bù như cũ', async () => {
     const { container, adminActor } = await setup();
-    expect(() =>
+    await expect(
       container.services.leaveRequests.create(
         {
           employeeCode: '3012',
@@ -133,7 +133,7 @@ describe('Tạm hoãn quỹ giờ nghỉ bù (xnb) trước 2027-01-01', () => {
         },
         adminActor,
       ),
-    ).toThrow(/không đủ giờ nghỉ bù/);
+    ).rejects.toThrow(/không đủ giờ nghỉ bù/);
   });
 
   it('hỗ trợ xnb [Tên] [Ngày] [Số giờ] và giới hạn giờ hợp lệ 0.5 <= giờ < 24', () => {

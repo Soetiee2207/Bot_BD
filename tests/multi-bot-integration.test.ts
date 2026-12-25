@@ -214,11 +214,11 @@ describe('Task 07.3 – Multi-Bot Polling, Department Routing & Role-Based Templ
       payload: itEv,
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
-      secretsToRedact: container.integrations.zaloBotManager.getAllSecretsToRedact(),
+      secretsToRedact: await container.integrations.zaloBotManager.getAllSecretsToRedact(),
     });
 
     const hcnsEv = await hcnsMock.client.getUpdates();
-    container.repositories.zaloInbox.enqueue({
+    await container.repositories.zaloInbox.enqueue({
       botId: botHCNS.id,
       source: 'POLLING',
       eventName: hcnsEv!.event_name,
@@ -228,7 +228,7 @@ describe('Task 07.3 – Multi-Bot Polling, Department Routing & Role-Based Templ
       payload: hcnsEv,
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
-      secretsToRedact: container.integrations.zaloBotManager.getAllSecretsToRedact(),
+      secretsToRedact: await container.integrations.zaloBotManager.getAllSecretsToRedact(),
     });
 
     await container.integrations.zaloWorker.drainAvailable();
@@ -265,7 +265,7 @@ describe('Task 07.3 – Multi-Bot Polling, Department Routing & Role-Based Templ
     expect(itMock.sentMessages[1]!.text).toContain('không thuộc bộ phận IT');
 
     // Custom template override for IT bot
-    container.repositories.botTemplates.upsert(
+    await container.repositories.botTemplates.upsert(
       botIT.id,
       'approval_approved',
       '🎉 [IT APPROVED] Chào {{employeeText}}, đơn {{leaveTypeLabel}} ngày {{dateText}} đã được duyệt!\n{{footer}}',
@@ -308,7 +308,7 @@ describe('Task 07.3 – Multi-Bot Polling, Department Routing & Role-Based Templ
     expect(hcnsMock.sentMessages).toHaveLength(1);
 
     // Webhook route /:botCode works per-bot when switched to webhook mode
-    container.repositories.zaloBots.update({ ...botIT, mode: 'webhook', restrictToDepartment: false });
+    await container.repositories.zaloBots.update({ ...botIT, mode: 'webhook', restrictToDepartment: false });
     await container.integrations.zaloBotManager.reloadBot(botIT.id);
 
     const badSecret = await app.inject({
@@ -374,8 +374,8 @@ describe('Task 07.3 – Multi-Bot Polling, Department Routing & Role-Based Templ
     expect(itMock.sentMessages[6]!.text).toContain('HR001 - Trần Thị HCNS');
 
     // Approve that request and ensure 1-1 DM goes to zuser-hr001-on-bot-it (NOT zuser-hcns-1)
-    const hr001Reqs = container.services.leaveRequests
-      .list({ page: 1, limit: 20 })
+    const hr001Reqs = (await container.services.leaveRequests
+      .list({ page: 1, limit: 20 }))
       .items.filter((r) => r.zaloBotId === botIT.id && r.status === 'PENDING');
     expect(hr001Reqs.length).toBeGreaterThanOrEqual(1);
     const crossApproveRes = await app.inject({
@@ -390,7 +390,7 @@ describe('Task 07.3 – Multi-Bot Polling, Department Routing & Role-Based Templ
     expect(itMock.sentMessages.some((m) => m.chat_id === 'zuser-hr001-on-bot-it')).toBe(true);
 
     // 9. Verify GET /api/employees/:id returns per-bot zaloLinks for multi-bot tracking
-    const hr001Emp = container.services.employees.findByCode('HR001')!;
+    const hr001Emp = (await container.services.employees.findByCode('HR001'))!;
     const detailRes = await app.inject({
       method: 'GET',
       url: `/api/employees/${hr001Emp.id}`,

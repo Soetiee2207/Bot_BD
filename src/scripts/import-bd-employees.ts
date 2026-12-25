@@ -1,8 +1,10 @@
 import ExcelJS from 'exceljs';
 import { loadConfig } from '../config/env.js';
 import { createContainer } from '../container.js';
+import { wrapSqliteDb, type AsyncDb } from '../database/async-db.js';
 import { openDatabase } from '../database/connection.js';
 import { runMigrations } from '../database/migrations/index.js';
+import { openPostgresDatabase } from '../database/pg.js';
 import { SYSTEM_ACTOR } from '../services/audit.service.js';
 
 function cellStr(cell: ExcelJS.Cell): string {
@@ -49,10 +51,20 @@ async function main(): Promise<void> {
   }
 
   const config = loadConfig();
-  const db = openDatabase(config.databasePath, { busyTimeoutMs: config.dbBusyTimeoutMs });
+  let asyncDb: AsyncDb;
+  if (config.dbDriver === 'postgres') {
+    if (!config.databaseUrl) {
+      throw new Error('DATABASE_URL is required when DB_DRIVER=postgres');
+    }
+    asyncDb = openPostgresDatabase(config.databaseUrl);
+  } else {
+    const sqliteDb = openDatabase(config.databasePath, { busyTimeoutMs: config.dbBusyTimeoutMs });
+    runMigrations(sqliteDb);
+    asyncDb = wrapSqliteDb(sqliteDb);
+  }
   try {
-    runMigrations(db);
-    const container = createContainer(db, config);
+    const container = createContainer(asyncDb, config);
+    await container.init();
 
     let createdCount = 0;
     let updatedCount = 0;
@@ -70,9 +82,9 @@ async function main(): Promise<void> {
         tempAssigned.push({ code: employeeCode, fullName: item.fullName, position: item.position });
       }
 
-      const existing = container.services.employees.findByCode(employeeCode);
+      const existing = await container.services.employees.findByCode(employeeCode);
       if (existing) {
-        container.services.employees.update(
+        await container.services.employees.update(
           existing.id,
           {
             fullName: item.fullName,
@@ -83,7 +95,7 @@ async function main(): Promise<void> {
         );
         updatedCount += 1;
       } else {
-        container.services.employees.create(
+        await container.services.employees.create(
           {
             employeeCode,
             fullName: item.fullName,
@@ -107,7 +119,7 @@ async function main(): Promise<void> {
       }
     }
   } finally {
-    db.close();
+    await asyncDb.close();
   }
 }
 

@@ -164,7 +164,7 @@ describe('Task 05.6.2 – Google Sheets Integration', () => {
     );
 
     // Seed 1 employee, balance 2026, and 1 approved annual leave
-    const emp = ctx.container.services.employees.create(
+    await ctx.container.services.employees.create(
       {
         employeeCode: 'NV501',
         fullName: 'Nguyễn Văn Đồng Bộ',
@@ -172,7 +172,7 @@ describe('Task 05.6.2 – Google Sheets Integration', () => {
       },
       SYSTEM_ACTOR,
     );
-    const req = ctx.container.services.leaveRequests.create(
+    const req = await ctx.container.services.leaveRequests.create(
       {
         employeeCode: 'NV501',
         leaveType: 'ANNUAL',
@@ -183,7 +183,7 @@ describe('Task 05.6.2 – Google Sheets Integration', () => {
       },
       SYSTEM_ACTOR,
     );
-    ctx.container.services.approvals.approve(req.request.id, ctx.adminActor);
+    await ctx.container.services.approvals.approve(req.request.id, ctx.adminActor);
 
     // Sync #1
     const snap1 = await sync.syncNow(SYSTEM_ACTOR);
@@ -208,7 +208,7 @@ describe('Task 05.6.2 – Google Sheets Integration', () => {
     expect(empRange?.values.length).toBe(2); // 1 header + 1 employee row
 
     // Update data & Sync #3 -> reflects new employee
-    ctx.container.services.employees.create(
+    await ctx.container.services.employees.create(
       { employeeCode: 'NV502', fullName: 'Trần Thị Mới' },
       SYSTEM_ACTOR,
     );
@@ -221,7 +221,7 @@ describe('Task 05.6.2 – Google Sheets Integration', () => {
     await expect(sync.syncNow(SYSTEM_ACTOR)).rejects.toThrow('Mất kết nối mạng');
     expect(sync.getStatus().status).toBe('FAILED');
     // SQLite still intact
-    expect(ctx.container.services.employees.search({ page: 1, limit: 50 }).total).toBe(2);
+    expect((await ctx.container.services.employees.search({ page: 1, limit: 50 })).total).toBe(2);
 
     // Recover on next sync + verify status restored from audit_logs on restart
     mock.setFailure(null);
@@ -239,6 +239,7 @@ describe('Task 05.6.2 – Google Sheets Integration', () => {
         businessTimezone: 'Asia/Ho_Chi_Minh',
       },
     );
+    await new Promise((r) => setTimeout(r, 10));
     expect(restartedSync.getStatus().status).toBe('SUCCEEDED');
     expect(restartedSync.getStatus().lastSummary?.employeeRows).toBe(2);
   });

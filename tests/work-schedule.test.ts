@@ -105,7 +105,7 @@ describe('Task 08.3 – Work Schedule Excel Engine, Auto-Sync & RBAC API', () =>
     expect(tplSummary.employeeCount).toBe(parsed.rows.length);
 
     const savedTemplateRecord =
-      ctx.container.repositories.workSchedules.findActiveTemplateByDepartment('BD')!;
+      (await ctx.container.repositories.workSchedules.findActiveTemplateByDepartment('BD'))!;
     const masterHashBefore = sha256File(savedTemplateRecord.filePath);
 
     // Create employees matching Book1.xlsx (by code and by name for blank code)
@@ -141,7 +141,7 @@ describe('Task 08.3 – Work Schedule Excel Engine, Auto-Sync & RBAC API', () =>
     );
 
     // 1. Half-day ANNUAL approved -> '1/2NP' on Tue 2026-11-24 (row 11, col G)
-    const rAnnualHalf = ctx.container.services.leaveRequests.create(
+    const rAnnualHalf = await ctx.container.services.leaveRequests.create(
       {
         employeeCode: '2003',
         leaveType: 'ANNUAL',
@@ -151,10 +151,10 @@ describe('Task 08.3 – Work Schedule Excel Engine, Auto-Sync & RBAC API', () =>
       },
       ctx.adminActor,
     );
-    ctx.container.services.approvals.approve(rAnnualHalf.request.id, ctx.adminActor);
+    await ctx.container.services.approvals.approve(rAnnualHalf.request.id, ctx.adminActor);
 
     // 2. Full-day UNPAID approved -> 'OL' on Mon 2026-11-23 for Bùi Văn Tiền (matched by name!)
-    const rUnpaid = ctx.container.services.leaveRequests.create(
+    const rUnpaid = await ctx.container.services.leaveRequests.create(
       {
         employeeCode: 'BD_NEW_01',
         leaveType: 'UNPAID',
@@ -164,10 +164,10 @@ describe('Task 08.3 – Work Schedule Excel Engine, Auto-Sync & RBAC API', () =>
       },
       ctx.adminActor,
     );
-    ctx.container.services.approvals.approve(rUnpaid.request.id, ctx.adminActor);
+    await ctx.container.services.approvals.approve(rUnpaid.request.id, ctx.adminActor);
 
     // 3. Half-day HOLIDAY approved -> '1/2L' on Wed 2026-11-25 for 2003
-    const rHolidayHalf = ctx.container.services.leaveRequests.create(
+    const rHolidayHalf = await ctx.container.services.leaveRequests.create(
       {
         employeeCode: '2003',
         leaveType: 'HOLIDAY',
@@ -177,10 +177,10 @@ describe('Task 08.3 – Work Schedule Excel Engine, Auto-Sync & RBAC API', () =>
       },
       ctx.adminActor,
     );
-    ctx.container.services.approvals.approve(rHolidayHalf.request.id, ctx.adminActor);
+    await ctx.container.services.approvals.approve(rHolidayHalf.request.id, ctx.adminActor);
 
     // 4. Full-day COMPENSATORY approved -> 'NB' on Thu 2026-11-26 for 2003
-    const rComp = ctx.container.services.leaveRequests.create(
+    const rComp = await ctx.container.services.leaveRequests.create(
       {
         employeeCode: '2003',
         leaveType: 'COMPENSATORY',
@@ -190,10 +190,10 @@ describe('Task 08.3 – Work Schedule Excel Engine, Auto-Sync & RBAC API', () =>
       },
       ctx.adminActor,
     );
-    ctx.container.services.approvals.approve(rComp.request.id, ctx.adminActor);
+    await ctx.container.services.approvals.approve(rComp.request.id, ctx.adminActor);
 
     // 5. PENDING request -> MUST NOT appear on web view or exported Excel!
-    ctx.container.services.leaveRequests.create(
+    await ctx.container.services.leaveRequests.create(
       {
         employeeCode: '2002',
         leaveType: 'ANNUAL',
@@ -265,7 +265,7 @@ describe('Task 08.3 – Work Schedule Excel Engine, Auto-Sync & RBAC API', () =>
     expect(sha256File(savedTemplateRecord.filePath)).toBe(masterHashBefore);
 
     // Cancel approved leave -> auto-sync restores default shift
-    ctx.container.services.leaveRequests.cancelRequest(
+    await ctx.container.services.leaveRequests.cancelRequest(
       {
         employeeCode: '2003',
         leaveType: 'ANNUAL',

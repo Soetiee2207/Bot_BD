@@ -109,7 +109,7 @@ describe('Overtime Excel Export (buildOvertimeExcelBuffer & GET /api/overtime/ex
     });
     const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
 
-    container.services.employees.create(
+    await container.services.employees.create(
       {
         employeeCode: '2026',
         fullName: 'Lưu Văn Công',
@@ -119,7 +119,7 @@ describe('Overtime Excel Export (buildOvertimeExcelBuffer & GET /api/overtime/ex
       },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       {
         employeeCode: '2047',
         fullName: 'Nguyễn Văn Tùng',
@@ -130,7 +130,7 @@ describe('Overtime Excel Export (buildOvertimeExcelBuffer & GET /api/overtime/ex
       adminActor,
     );
 
-    container.services.overtime.recordBatch(
+    await container.services.overtime.recordBatch(
       {
         employeeCodes: ['2026', '2047'],
         workDate: '2026-12-06',
@@ -200,7 +200,7 @@ describe('Overtime Excel Export (buildOvertimeExcelBuffer & GET /api/overtime/ex
     });
     const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
 
-    container.services.employees.create(
+    await container.services.employees.create(
       {
         employeeCode: '2026',
         fullName: 'Lưu Văn Công',
@@ -224,16 +224,18 @@ describe('Overtime Excel Export (buildOvertimeExcelBuffer & GET /api/overtime/ex
     const cookies = { [SESSION_COOKIE_NAME]: sessionCookie, hrmb_csrf: csrfCookie };
 
     // Record 1: 25/12
-    const ot1 = container.services.overtime.recordBatch(
-      {
-        employeeCodes: ['2026'],
-        workDate: '2026-12-25',
-        startTime: '17:00',
-        endTime: '20:00',
-        workDescription: 'Tăng ca 25/12',
-        source: 'ADMIN',
-      },
-      adminActor,
+    const ot1 = (
+      await container.services.overtime.recordBatch(
+        {
+          employeeCodes: ['2026'],
+          workDate: '2026-12-25',
+          startTime: '17:00',
+          endTime: '20:00',
+          workDescription: 'Tăng ca 25/12',
+          source: 'ADMIN',
+        },
+        adminActor,
+      )
     ).succeeded[0]!.record;
 
     const exp1 = await server.inject({
@@ -243,19 +245,21 @@ describe('Overtime Excel Export (buildOvertimeExcelBuffer & GET /api/overtime/ex
     });
     expect(exp1.statusCode).toBe(200);
     expect(exp1.headers['x-exported-count']).toBe('1');
-    expect(container.services.overtime.getById(ot1.id).exportedAt).toBeTruthy();
+    expect((await container.services.overtime.getById(ot1.id)).exportedAt).toBeTruthy();
 
     // Record 2: 22/12
-    const ot2 = container.services.overtime.recordBatch(
-      {
-        employeeCodes: ['2026'],
-        workDate: '2026-12-22',
-        startTime: '17:00',
-        endTime: '19:00',
-        workDescription: 'Tăng ca 22/12',
-        source: 'ADMIN',
-      },
-      adminActor,
+    const ot2 = (
+      await container.services.overtime.recordBatch(
+        {
+          employeeCodes: ['2026'],
+          workDate: '2026-12-22',
+          startTime: '17:00',
+          endTime: '19:00',
+          workDescription: 'Tăng ca 22/12',
+          source: 'ADMIN',
+        },
+        adminActor,
+      )
     ).succeeded[0]!.record;
 
     // Next unexported export MUST only contain 22/12
@@ -290,14 +294,14 @@ describe('Overtime Excel Export (buildOvertimeExcelBuffer & GET /api/overtime/ex
     });
     expect(resetRes.statusCode).toBe(200);
     expect(resetRes.json().data.resetCount).toBe(1);
-    expect(container.services.overtime.getById(ot1.id).exportedAt).toBeNull();
+    expect((await container.services.overtime.getById(ot1.id)).exportedAt).toBeNull();
 
     // Editing approved overtime ot2 resets exportedAt
-    container.services.overtime.updateRecord(
+    await container.services.overtime.updateRecord(
       ot2.id,
       { workDescription: 'Tăng ca 22/12 (cập nhật)' },
       adminActor,
     );
-    expect(container.services.overtime.getById(ot2.id).exportedAt).toBeNull();
+    expect((await container.services.overtime.getById(ot2.id)).exportedAt).toBeNull();
   });
 });

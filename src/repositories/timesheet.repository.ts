@@ -1,4 +1,4 @@
-import type { Db } from '../database/connection.js';
+import type { AsyncDb } from '../database/async-db.js';
 import type {
   TimesheetCellOverride,
   TimesheetPeriodRecord,
@@ -69,8 +69,8 @@ function mapPeriod(row: PeriodRow): TimesheetPeriodRecord {
     templateId: row.template_id,
     department: row.department,
     periodKey: row.period_key,
-    year: row.year,
-    month: row.month,
+    year: Number(row.year),
+    month: Number(row.month),
     startDate: row.start_date,
     endDate: row.end_date,
     copyFilePath: row.copy_file_path,
@@ -96,55 +96,48 @@ function mapOverride(row: OverrideRow): TimesheetCellOverride {
 }
 
 export class TimesheetRepository {
-  constructor(private readonly db: Db) {}
+  constructor(private readonly db: AsyncDb) {}
 
-  findActiveTemplateByDepartment(department: string): TimesheetTemplate | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM timesheet_templates
-         WHERE lower(trim(department)) = lower(trim(?)) AND is_active = 1
-         ORDER BY created_at DESC LIMIT 1`,
-      )
-      .get(department) as TemplateRow | undefined;
+  async findActiveTemplateByDepartment(department: string): Promise<TimesheetTemplate | null> {
+    const row = await this.db.queryOne<TemplateRow>(
+      `SELECT * FROM timesheet_templates
+       WHERE lower(trim(department)) = lower(trim(?)) AND is_active = 1
+       ORDER BY created_at DESC LIMIT 1`,
+      [department],
+    );
     return row ? mapTemplate(row) : null;
   }
 
-  listActiveTemplates(department?: string): TimesheetTemplate[] {
-    if (department) {
-      const rows = this.db
-        .prepare(
+  async listActiveTemplates(department?: string): Promise<TimesheetTemplate[]> {
+    const rows = department
+      ? await this.db.query<TemplateRow>(
           `SELECT * FROM timesheet_templates
            WHERE lower(trim(department)) = lower(trim(?)) AND is_active = 1
            ORDER BY created_at DESC`,
+          [department],
         )
-        .all(department) as TemplateRow[];
-      return rows.map(mapTemplate);
-    }
-    const rows = this.db
-      .prepare('SELECT * FROM timesheet_templates WHERE is_active = 1 ORDER BY department ASC, created_at DESC')
-      .all() as TemplateRow[];
+      : await this.db.query<TemplateRow>(
+          'SELECT * FROM timesheet_templates WHERE is_active = 1 ORDER BY department ASC, created_at DESC',
+        );
     return rows.map(mapTemplate);
   }
 
-  deactivateByDepartment(department: string, nowIso: string): void {
-    this.db
-      .prepare(
-        `UPDATE timesheet_templates
-         SET is_active = 0, updated_at = ?
-         WHERE lower(trim(department)) = lower(trim(?)) AND is_active = 1`,
-      )
-      .run(nowIso, department);
+  async deactivateByDepartment(department: string, nowIso: string): Promise<void> {
+    await this.db.execute(
+      `UPDATE timesheet_templates
+       SET is_active = 0, updated_at = ?
+       WHERE lower(trim(department)) = lower(trim(?)) AND is_active = 1`,
+      [nowIso, department],
+    );
   }
 
-  insertTemplate(tpl: TimesheetTemplate): void {
-    this.db
-      .prepare(
-        `INSERT INTO timesheet_templates (
-          id, department, name, original_file_name, sheet_name, file_path,
-          parsed_layout_json, is_active, uploaded_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
+  async insertTemplate(tpl: TimesheetTemplate): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO timesheet_templates (
+        id, department, name, original_file_name, sheet_name, file_path,
+        parsed_layout_json, is_active, uploaded_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
         tpl.id,
         tpl.department,
         tpl.name,
@@ -156,36 +149,34 @@ export class TimesheetRepository {
         tpl.uploadedBy,
         tpl.createdAt,
         tpl.updatedAt,
-      );
+      ],
+    );
   }
 
-  findPeriod(department: string, periodKey: string): TimesheetPeriodRecord | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM timesheet_periods
-         WHERE lower(trim(department)) = lower(trim(?)) AND period_key = ?
-         LIMIT 1`,
-      )
-      .get(department, periodKey) as PeriodRow | undefined;
+  async findPeriod(department: string, periodKey: string): Promise<TimesheetPeriodRecord | null> {
+    const row = await this.db.queryOne<PeriodRow>(
+      `SELECT * FROM timesheet_periods
+       WHERE lower(trim(department)) = lower(trim(?)) AND period_key = ?
+       LIMIT 1`,
+      [department, periodKey],
+    );
     return row ? mapPeriod(row) : null;
   }
 
-  upsertPeriod(rec: TimesheetPeriodRecord): void {
-    this.db
-      .prepare(
-        `INSERT INTO timesheet_periods (
-          id, template_id, department, period_key, year, month,
-          start_date, end_date, copy_file_path, last_synced_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(department, period_key) DO UPDATE SET
-          template_id = excluded.template_id,
-          start_date = excluded.start_date,
-          end_date = excluded.end_date,
-          copy_file_path = excluded.copy_file_path,
-          last_synced_at = excluded.last_synced_at,
-          updated_at = excluded.updated_at`,
-      )
-      .run(
+  async upsertPeriod(rec: TimesheetPeriodRecord): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO timesheet_periods (
+        id, template_id, department, period_key, year, month,
+        start_date, end_date, copy_file_path, last_synced_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(department, period_key) DO UPDATE SET
+        template_id = EXCLUDED.template_id,
+        start_date = EXCLUDED.start_date,
+        end_date = EXCLUDED.end_date,
+        copy_file_path = EXCLUDED.copy_file_path,
+        last_synced_at = EXCLUDED.last_synced_at,
+        updated_at = EXCLUDED.updated_at`,
+      [
         rec.id,
         rec.templateId,
         rec.department,
@@ -198,35 +189,37 @@ export class TimesheetRepository {
         rec.lastSyncedAt,
         rec.createdAt,
         rec.updatedAt,
-      );
+      ],
+    );
   }
 
-  listOverridesForRange(department: string, fromDate: string, toDate: string): TimesheetCellOverride[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM timesheet_cell_overrides
-         WHERE lower(trim(department)) = lower(trim(?))
-           AND work_date >= ? AND work_date <= ?
-         ORDER BY work_date ASC`,
-      )
-      .all(department, fromDate, toDate) as OverrideRow[];
+  async listOverridesForRange(
+    department: string,
+    fromDate: string,
+    toDate: string,
+  ): Promise<TimesheetCellOverride[]> {
+    const rows = await this.db.query<OverrideRow>(
+      `SELECT * FROM timesheet_cell_overrides
+       WHERE lower(trim(department)) = lower(trim(?))
+         AND work_date >= ? AND work_date <= ?
+       ORDER BY work_date ASC`,
+      [department, fromDate, toDate],
+    );
     return rows.map(mapOverride);
   }
 
-  upsertCellOverride(override: TimesheetCellOverride): void {
-    this.db
-      .prepare(
-        `INSERT INTO timesheet_cell_overrides (
-          id, department, employee_id, work_date, override_value, source_code, note, updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(department, employee_id, work_date) DO UPDATE SET
-          override_value = excluded.override_value,
-          source_code = excluded.source_code,
-          note = excluded.note,
-          updated_by = excluded.updated_by,
-          updated_at = excluded.updated_at`,
-      )
-      .run(
+  async upsertCellOverride(override: TimesheetCellOverride): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO timesheet_cell_overrides (
+        id, department, employee_id, work_date, override_value, source_code, note, updated_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(department, employee_id, work_date) DO UPDATE SET
+        override_value = EXCLUDED.override_value,
+        source_code = EXCLUDED.source_code,
+        note = EXCLUDED.note,
+        updated_by = EXCLUDED.updated_by,
+        updated_at = EXCLUDED.updated_at`,
+      [
         override.id,
         override.department,
         override.employeeId,
@@ -237,17 +230,21 @@ export class TimesheetRepository {
         override.updatedBy,
         override.createdAt,
         override.updatedAt,
-      );
+      ],
+    );
   }
 
-  deleteCellOverride(department: string, employeeId: string, workDate: string): boolean {
-    const res = this.db
-      .prepare(
-        `DELETE FROM timesheet_cell_overrides
-         WHERE lower(trim(department)) = lower(trim(?))
-           AND employee_id = ? AND work_date = ?`,
-      )
-      .run(department, employeeId, workDate);
-    return res.changes > 0;
+  async deleteCellOverride(
+    department: string,
+    employeeId: string,
+    workDate: string,
+  ): Promise<boolean> {
+    const res = await this.db.execute(
+      `DELETE FROM timesheet_cell_overrides
+       WHERE lower(trim(department)) = lower(trim(?))
+         AND employee_id = ? AND work_date = ?`,
+      [department, employeeId, workDate],
+    );
+    return res.rowCount > 0;
   }
 }

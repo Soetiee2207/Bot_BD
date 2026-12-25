@@ -11,7 +11,9 @@ export interface ZaloPollingRunnerOptions {
   maxAttempts: number;
   errorBackoffMs?: number;
   secretsToRedact?: Array<string | null | undefined>;
-  getSecretsToRedact?: () => Array<string | null | undefined>;
+  getSecretsToRedact?: () =>
+    | Array<string | null | undefined>
+    | Promise<Array<string | null | undefined>>;
   logger?: Logger;
 }
 
@@ -65,9 +67,9 @@ export class ZaloPollingRunner {
 
     const msg = event.message;
     const secrets = this.opts.getSecretsToRedact
-      ? this.opts.getSecretsToRedact()
+      ? await this.opts.getSecretsToRedact()
       : this.opts.secretsToRedact;
-    this.inbox.enqueue({
+    await this.inbox.enqueue({
       botId: this.opts.botId ?? null,
       source: 'POLLING',
       eventName: event.event_name ?? 'unknown',

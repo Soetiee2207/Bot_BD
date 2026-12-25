@@ -9,7 +9,7 @@ export class AdminUserController {
   constructor(private readonly container: AppContainer) {}
 
   list = async (_request: FastifyRequest, reply: FastifyReply) => {
-    const users = this.container.services.adminUsers.list();
+    const users = await this.container.services.adminUsers.list();
     return reply.code(200).send({ data: users });
   };
 
@@ -20,7 +20,7 @@ export class AdminUserController {
 
   update = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const updated = this.container.services.adminUsers.update(id, request.body, request.actor!);
+    const updated = await this.container.services.adminUsers.update(id, request.body, request.actor!);
     return reply.code(200).send({ data: updated });
   };
 
@@ -32,7 +32,7 @@ export class AdminUserController {
 
   remove = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    this.container.services.adminUsers.delete(id, request.actor!);
+    await this.container.services.adminUsers.delete(id, request.actor!);
     return reply.code(200).send({ ok: true });
   };
 
@@ -41,7 +41,7 @@ export class AdminUserController {
     if (scope) {
       return reply.code(200).send({ data: [scope] });
     }
-    const departments = this.container.services.adminUsers.listDepartments();
+    const departments = await this.container.services.adminUsers.listDepartments();
     return reply.code(200).send({ data: departments });
   };
 
@@ -56,10 +56,10 @@ export class AdminUserController {
           'DEPARTMENT_FORBIDDEN',
         );
       }
-      const positions = this.container.services.adminUsers.listPositions(scope);
+      const positions = await this.container.services.adminUsers.listPositions(scope);
       return reply.code(200).send({ data: positions });
     }
-    const positions = this.container.services.adminUsers.listPositions(requestedDept || undefined);
+    const positions = await this.container.services.adminUsers.listPositions(requestedDept || undefined);
     return reply.code(200).send({ data: positions });
   };
 }

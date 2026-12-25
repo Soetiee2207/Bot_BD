@@ -22,7 +22,7 @@ export class WorkReportController {
   };
 
   listTemplates = async (_request: FastifyRequest, reply: FastifyReply) => {
-    const items = this.container.services.workReports.listTemplates();
+    const items = await this.container.services.workReports.listTemplates();
     return reply.code(200).send({ data: items });
   };
 
@@ -33,7 +33,7 @@ export class WorkReportController {
 
   deleteTemplate = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    this.container.services.workReports.deleteTemplate(id);
+    await this.container.services.workReports.deleteTemplate(id);
     return reply.code(200).send({ ok: true });
   };
 
@@ -90,12 +90,12 @@ export class WorkReportController {
   };
 
   getDeadlineSettings = async (_request: FastifyRequest, reply: FastifyReply) => {
-    const data = this.container.services.workReports.getDeadlineSettings();
+    const data = await this.container.services.workReports.getDeadlineSettings();
     return reply.code(200).send({ data });
   };
 
   updateDeadlineSettings = async (request: FastifyRequest, reply: FastifyReply) => {
-    const data = this.container.services.workReports.updateDeadlineSettings(
+    const data = await this.container.services.workReports.updateDeadlineSettings(
       request.body,
       request.actor!,
     );

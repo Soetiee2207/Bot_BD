@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { inImmediateTransaction, type Db } from '../../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../../database/async-db.js';
 import type { Employee, LeaveRequest } from '../../domain/entities.js';
 import type { EmployeeRepository } from '../../repositories/employee.repository.js';
 import type { LeaveRequestRepository } from '../../repositories/leave-request.repository.js';
@@ -64,7 +64,7 @@ export class WeeklyReportService {
   private readonly excelBuilder: (input: WeeklyExcelInput) => Promise<Buffer>;
 
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly reports: WeeklyReportRepository,
     private readonly employees: EmployeeRepository,
     private readonly leaveRequests: LeaveRequestRepository,
@@ -76,20 +76,22 @@ export class WeeklyReportService {
     this.excelBuilder = options.excelBuilder ?? buildWeeklyExcelBuffer;
   }
 
-  listReports(): WeeklyReportPublicDto[] {
-    return this.reports.listAll().map(presentWeeklyReport);
+  async listReports(): Promise<WeeklyReportPublicDto[]> {
+    return (await this.reports.listAll()).map(presentWeeklyReport);
   }
 
-  getReportById(id: string): WeeklyReportPublicDto {
-    const report = this.reports.findById(id);
+  async getReportById(id: string): Promise<WeeklyReportPublicDto> {
+    const report = await this.reports.findById(id);
     if (!report) {
       throw new NotFoundError('Không tìm thấy báo cáo tuần.', 'WEEKLY_REPORT_NOT_FOUND');
     }
     return presentWeeklyReport(report);
   }
 
-  getDownloadableFile(id: string): { fileName: string; filePath: string; fileSizeBytes: number } {
-    const report = this.reports.findById(id);
+  async getDownloadableFile(
+    id: string,
+  ): Promise<{ fileName: string; filePath: string; fileSizeBytes: number }> {
+    const report = await this.reports.findById(id);
     if (!report) {
       throw new NotFoundError('Không tìm thấy báo cáo tuần.', 'WEEKLY_REPORT_NOT_FOUND');
     }
@@ -120,7 +122,7 @@ export class WeeklyReportService {
       throw new AppError('INVALID_WEEK_KEY', `Tuần ISO không hợp lệ: ${weekRange.weekKey}`, 400);
     }
 
-    const existing = this.reports.findByWeekKey(weekRange.weekKey);
+    const existing = await this.reports.findByWeekKey(weekRange.weekKey);
     const existingResolved = existing
       ? resolveExistingStoragePath(existing.storagePath, [this.resolvedStorageDir])
       : null;
@@ -146,7 +148,7 @@ export class WeeklyReportService {
     const tmpPath = path.join(this.resolvedStorageDir, `.tmp-${weekRange.weekKey}-${newId()}.xlsx`);
     const nowIso = this.clock.now().toISOString();
 
-    const record = inImmediateTransaction(this.db, () =>
+    const record = await inAsyncTransaction(this.db, () =>
       this.reports.upsertGenerating({
         id: existing?.id ?? newId(),
         weekKey: weekRange.weekKey,
@@ -161,9 +163,9 @@ export class WeeklyReportService {
     try {
       fs.mkdirSync(this.resolvedStorageDir, { recursive: true });
 
-      const allEmployees = this.fetchAllEmployees();
-      const weekRequests = this.fetchAllRequestsForRange(weekRange.weekStart, weekRange.weekEnd);
-      const adminNamesById = this.fetchAdminNames();
+      const allEmployees = await this.fetchAllEmployees();
+      const weekRequests = await this.fetchAllRequestsForRange(weekRange.weekStart, weekRange.weekEnd);
+      const adminNamesById = await this.fetchAdminNames();
 
       const generatedAtIso = this.clock.now().toISOString();
       const buffer = await this.excelBuilder({
@@ -179,9 +181,9 @@ export class WeeklyReportService {
       fs.renameSync(tmpPath, finalPath);
       const stats = fs.statSync(finalPath);
 
-      const completed = inImmediateTransaction(this.db, () => {
-        const updated = this.reports.markCompleted(record.id, stats.size, generatedAtIso);
-        this.audit.record(
+      const completed = await inAsyncTransaction(this.db, async () => {
+        const updated = await this.reports.markCompleted(record.id, stats.size, generatedAtIso);
+        await this.audit.record(
           ctx,
           AUDIT_ACTIONS.WEEKLY_REPORT_GENERATED,
           { type: 'weekly_report', id: updated.id },
@@ -194,9 +196,9 @@ export class WeeklyReportService {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Lỗi không xác định khi tạo báo cáo Excel.';
       const failIso = this.clock.now().toISOString();
-      inImmediateTransaction(this.db, () => {
-        this.reports.markFailed(record.id, msg, failIso);
-        this.audit.record(
+      await inAsyncTransaction(this.db, async () => {
+        await this.reports.markFailed(record.id, msg, failIso);
+        await this.audit.record(
           ctx,
           AUDIT_ACTIONS.WEEKLY_REPORT_FAILED,
           { type: 'weekly_report', id: record.id },
@@ -234,27 +236,27 @@ export class WeeklyReportService {
 
     // 1. Catch up previous week if it has no completed report yet (e.g., server was off Fri-Sun)
     const prevWeek = getPreviousIsoWeekRange(parts.isoDate);
-    if (this.needsGeneration(prevWeek.weekKey)) {
+    if (await this.needsGeneration(prevWeek.weekKey)) {
       const prevReport = await this.generateForWeek(prevWeek, SYSTEM_ACTOR);
       generated.push(prevReport);
     }
 
     // 2. Generate current week if Friday >= 16:00 or Saturday/Sunday in Vietnam timezone
-    if (due && this.needsGeneration(currentWeek.weekKey)) {
+    if (due && (await this.needsGeneration(currentWeek.weekKey))) {
       const currReport = await this.generateForWeek(currentWeek, SYSTEM_ACTOR);
       generated.push(currReport);
     }
 
     // 3. Clean up expired reports older than retentionMonths
-    const purgedCount = this.cleanupExpiredReports(now);
+    const purgedCount = await this.cleanupExpiredReports(now);
 
     return { generated, purgedCount };
   }
 
-  cleanupExpiredReports(now: Date = this.clock.now()): number {
+  async cleanupExpiredReports(now: Date = this.clock.now()): Promise<number> {
     const cutoff = new Date(now.getTime());
     cutoff.setUTCMonth(cutoff.getUTCMonth() - this.options.retentionMonths);
-    const expired = this.reports.findExpiredBefore(cutoff.toISOString());
+    const expired = await this.reports.findExpiredBefore(cutoff.toISOString());
 
     let purged = 0;
     for (const item of expired) {
@@ -266,14 +268,14 @@ export class WeeklyReportService {
           continue;
         }
       }
-      this.reports.deleteById(item.id);
+      await this.reports.deleteById(item.id);
       purged += 1;
     }
     return purged;
   }
 
-  private needsGeneration(weekKey: string): boolean {
-    const existing = this.reports.findByWeekKey(weekKey);
+  private async needsGeneration(weekKey: string): Promise<boolean> {
+    const existing = await this.reports.findByWeekKey(weekKey);
     if (!existing) return true;
     if (existing.status !== 'COMPLETED') return true;
     const resolved = resolveExistingStoragePath(existing.storagePath, [this.resolvedStorageDir]);
@@ -284,12 +286,12 @@ export class WeeklyReportService {
     return isPathInsideDir(resolvedFilePath, this.resolvedStorageDir);
   }
 
-  private fetchAllEmployees(): Employee[] {
+  private async fetchAllEmployees(): Promise<Employee[]> {
     const all: Employee[] = [];
     const limit = 200;
     let page = 1;
     while (true) {
-      const res = this.employees.search({ limit, offset: (page - 1) * limit });
+      const res = await this.employees.search({ limit, offset: (page - 1) * limit });
       all.push(...res.items);
       if (all.length >= res.total || res.items.length === 0) break;
       page += 1;
@@ -297,12 +299,12 @@ export class WeeklyReportService {
     return all;
   }
 
-  private fetchAllRequestsForRange(from: string, to: string): LeaveRequest[] {
+  private async fetchAllRequestsForRange(from: string, to: string): Promise<LeaveRequest[]> {
     const all: LeaveRequest[] = [];
     const limit = 200;
     let page = 1;
     while (true) {
-      const res = this.leaveRequests.list({
+      const res = await this.leaveRequests.list({
         from,
         to,
         limit,
@@ -315,12 +317,11 @@ export class WeeklyReportService {
     return all;
   }
 
-  private fetchAdminNames(): Map<string, string> {
+  private async fetchAdminNames(): Promise<Map<string, string>> {
     const map = new Map<string, string>();
-    const rows = this.db.prepare('SELECT id, full_name FROM admin_users').all() as Array<{
-      id: string;
-      full_name: string;
-    }>;
+    const rows = await this.db.query<{ id: string; full_name: string }>(
+      'SELECT id, full_name FROM admin_users',
+    );
     for (const r of rows) {
       map.set(r.id, r.full_name);
     }

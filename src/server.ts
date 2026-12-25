@@ -1,26 +1,48 @@
 import { buildApp } from './app.js';
 import { loadConfig } from './config/env.js';
 import { createContainer } from './container.js';
+import { wrapSqliteDb, type AsyncDb } from './database/async-db.js';
 import { openDatabase } from './database/connection.js';
 import { runMigrations } from './database/migrations/index.js';
+import { openPostgresDatabase } from './database/pg.js';
 import { createLogger } from './shared/logger.js';
 
 async function start(): Promise<void> {
   const config = loadConfig();
   const logger = createLogger(config.logLevel);
 
-  const db = openDatabase(config.databasePath, { busyTimeoutMs: config.dbBusyTimeoutMs });
-  const migrationResult = runMigrations(db);
-  logger.info(
-    {
-      databasePath: config.databasePath,
-      schemaVersion: migrationResult.currentVersion,
-      applied: migrationResult.applied,
-    },
-    'Database ready',
-  );
+  const dbDriver = config.dbDriver ?? 'sqlite';
+  let asyncDb: AsyncDb;
 
-  const container = createContainer(db, config);
+  if (dbDriver === 'postgres') {
+    if (!config.databaseUrl) {
+      throw new Error('DATABASE_URL is required when DB_DRIVER=postgres');
+    }
+    asyncDb = openPostgresDatabase(config.databaseUrl);
+    logger.info(
+      {
+        dbDriver: 'postgres',
+        storageProvider: config.storage?.provider ?? 'local',
+      },
+      'Database ready',
+    );
+  } else {
+    const sqliteDb = openDatabase(config.databasePath, { busyTimeoutMs: config.dbBusyTimeoutMs });
+    const migrationResult = runMigrations(sqliteDb);
+    asyncDb = wrapSqliteDb(sqliteDb);
+    logger.info(
+      {
+        dbDriver: 'sqlite',
+        databasePath: config.databasePath,
+        schemaVersion: migrationResult.currentVersion,
+        applied: migrationResult.applied,
+        storageProvider: config.storage?.provider ?? 'local',
+      },
+      'Database ready',
+    );
+  }
+
+  const container = createContainer(asyncDb, config);
   const app = await buildApp(container);
 
   if (config.nodeEnv === 'production' && !config.hasExplicitBotSecretsKey) {
@@ -29,8 +51,8 @@ async function start(): Promise<void> {
     );
   }
 
-  const recovered = container.integrations.zaloWorker.start();
-  container.integrations.zaloBotManager.startAll();
+  const recovered = await container.integrations.zaloWorker.start();
+  await container.integrations.zaloBotManager.startAll();
   if (container.integrations.zaloRelayPuller) {
     container.integrations.zaloRelayPuller.start();
     logger.info(
@@ -41,11 +63,12 @@ async function start(): Promise<void> {
       'Zalo 24/7 Cloudflare Worker relay puller started',
     );
   }
+  const activeBots = (await container.repositories.zaloBots.list({ isActive: true })).length;
   logger.info(
     {
       zaloMode: config.zalo.mode,
       recovered,
-      activeBots: container.repositories.zaloBots.list({ isActive: true }).length,
+      activeBots,
     },
     'Zalo inbox worker & multi-bot manager started',
   );
@@ -82,7 +105,7 @@ async function start(): Promise<void> {
   }
   container.integrations.workReportDeadlineScheduler.start();
   logger.info(
-    container.services.workReports.getDeadlineSettings(),
+    await container.services.workReports.getDeadlineSettings(),
     'Work report deadline alert scheduler started',
   );
 
@@ -107,7 +130,7 @@ async function start(): Promise<void> {
         container.integrations.backup.flushPendingMirrors(),
       ]);
       await app.close();
-      db.close();
+      await asyncDb.close();
       process.exit(0);
     } catch (err) {
       logger.error({ err }, 'Error during shutdown');

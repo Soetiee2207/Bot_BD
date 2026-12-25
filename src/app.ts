@@ -47,6 +47,8 @@ function resolveFrontendDistDir(): string | null {
 }
 
 export async function buildApp(container: AppContainer): Promise<FastifyInstance> {
+  await container.init();
+
   const app = Fastify({
     logger: loggerOptions(container.config.logLevel),
     trustProxy: container.config.trustProxy,

@@ -47,17 +47,19 @@ function presentOvertimeItem(
 export class OvertimeController {
   constructor(private readonly container: AppContainer) {}
 
-  private getAdminNamesMap(): Map<string, string> {
-    return new Map(this.container.repositories.admins.list().map((a) => [a.id, a.fullName]));
+  private async getAdminNamesMap(): Promise<Map<string, string>> {
+    return new Map(
+      (await this.container.repositories.admins.list()).map((a) => [a.id, a.fullName]),
+    );
   }
 
   list = async (request: FastifyRequest, reply: FastifyReply) => {
     const scope = getDepartmentScope(request);
     const { items, total, page, limit, summary, pendingTotal } =
-      this.container.services.overtime.listRecords(request.query, {
+      await this.container.services.overtime.listRecords(request.query, {
         departmentScope: scope,
       });
-    const adminNamesById = this.getAdminNamesMap();
+    const adminNamesById = await this.getAdminNamesMap();
 
     return reply.code(200).send({
       data: items.map((item) => presentOvertimeItem(item, item.employee, adminNamesById)),
@@ -77,7 +79,7 @@ export class OvertimeController {
 
     for (const ref of rawRefs) {
       if (typeof ref !== 'string' || !ref.trim()) continue;
-      const resolved = this.container.services.employees.resolveEmployeeByRef(ref.trim());
+      const resolved = await this.container.services.employees.resolveEmployeeByRef(ref.trim());
       if (resolved.status !== 'MATCHED') {
         throw new ValidationError(resolved.message);
       }
@@ -87,7 +89,7 @@ export class OvertimeController {
       resolvedCodes.push(resolved.employee.employeeCode);
     }
 
-    const result = this.container.services.overtime.recordBatch(
+    const result = await this.container.services.overtime.recordBatch(
       {
         ...body,
         employeeCodes: resolvedCodes.length > 0 ? resolvedCodes : rawRefs,
@@ -114,18 +116,18 @@ export class OvertimeController {
 
   approve = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const current = this.container.services.overtime.getById(id);
-    const emp = this.container.repositories.employees.findById(current.employeeId);
+    const current = await this.container.services.overtime.getById(id);
+    const emp = await this.container.repositories.employees.findById(current.employeeId);
     assertDepartmentAccess(request, emp?.department);
 
-    const result = this.container.services.overtime.approveRecord(id, request.actor!);
+    const result = await this.container.services.overtime.approveRecord(id, request.actor!);
     await this.notifyZaloOvertimeDecisionIfApplicable(
       request,
       result.record,
       result.employee,
       result.balance,
     );
-    const adminNamesById = this.getAdminNamesMap();
+    const adminNamesById = await this.getAdminNamesMap();
     return reply.code(200).send({
       data: {
         ...presentOvertimeItem(result.record, result.employee, adminNamesById),
@@ -136,13 +138,13 @@ export class OvertimeController {
 
   reject = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const current = this.container.services.overtime.getById(id);
-    const emp = this.container.repositories.employees.findById(current.employeeId);
+    const current = await this.container.services.overtime.getById(id);
+    const emp = await this.container.repositories.employees.findById(current.employeeId);
     assertDepartmentAccess(request, emp?.department);
 
-    const result = this.container.services.overtime.rejectRecord(id, request.body, request.actor!);
+    const result = await this.container.services.overtime.rejectRecord(id, request.body, request.actor!);
     await this.notifyZaloOvertimeDecisionIfApplicable(request, result.record, result.employee);
-    const adminNamesById = this.getAdminNamesMap();
+    const adminNamesById = await this.getAdminNamesMap();
     return reply.code(200).send({
       data: presentOvertimeItem(result.record, result.employee, adminNamesById),
     });
@@ -150,7 +152,7 @@ export class OvertimeController {
 
   batchApprove = async (request: FastifyRequest, reply: FastifyReply) => {
     const scope = getDepartmentScope(request);
-    const result = this.container.services.overtime.batchApprove(request.body, request.actor!, {
+    const result = await this.container.services.overtime.batchApprove(request.body, request.actor!, {
       departmentScope: scope,
     });
     for (const item of result.approved) {
@@ -161,7 +163,7 @@ export class OvertimeController {
         item.balance,
       );
     }
-    const adminNamesById = this.getAdminNamesMap();
+    const adminNamesById = await this.getAdminNamesMap();
     return reply.code(200).send({
       data: {
         approved: result.approved.map((item) => ({
@@ -177,11 +179,11 @@ export class OvertimeController {
 
   update = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const current = this.container.services.overtime.getById(id);
-    const emp = this.container.repositories.employees.findById(current.employeeId);
+    const current = await this.container.services.overtime.getById(id);
+    const emp = await this.container.repositories.employees.findById(current.employeeId);
     assertDepartmentAccess(request, emp?.department);
-    const updated = this.container.services.overtime.updateRecord(id, request.body, request.actor!);
-    const adminNamesById = this.getAdminNamesMap();
+    const updated = await this.container.services.overtime.updateRecord(id, request.body, request.actor!);
+    const adminNamesById = await this.getAdminNamesMap();
     return reply.code(200).send({
       data: presentOvertimeItem(updated, emp, adminNamesById),
     });
@@ -189,26 +191,26 @@ export class OvertimeController {
 
   remove = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const current = this.container.services.overtime.getById(id);
-    const emp = this.container.repositories.employees.findById(current.employeeId);
+    const current = await this.container.services.overtime.getById(id);
+    const emp = await this.container.repositories.employees.findById(current.employeeId);
     assertDepartmentAccess(request, emp?.department);
-    this.container.services.overtime.deleteRecord(id, request.actor!);
+    await this.container.services.overtime.deleteRecord(id, request.actor!);
     return reply.code(200).send({ ok: true });
   };
 
   employeeDetail = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const emp = this.container.repositories.employees.findById(id);
+    const emp = await this.container.repositories.employees.findById(id);
     if (emp) assertDepartmentAccess(request, emp.department);
-    const detail = this.container.services.overtime.getEmployeeCompHourDetail(id);
+    const detail = await this.container.services.overtime.getEmployeeCompHourDetail(id);
     return reply.code(200).send({ data: detail });
   };
 
   adjustEmployee = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const emp = this.container.repositories.employees.findById(id);
+    const emp = await this.container.repositories.employees.findById(id);
     if (emp) assertDepartmentAccess(request, emp.department);
-    const result = this.container.services.overtime.adjustCompHours(id, request.body, request.actor!);
+    const result = await this.container.services.overtime.adjustCompHours(id, request.body, request.actor!);
     return reply.code(201).send({ data: result });
   };
 
@@ -232,7 +234,7 @@ export class OvertimeController {
 
   resetExport = async (request: FastifyRequest, reply: FastifyReply) => {
     const scope = getDepartmentScope(request);
-    const resetCount = this.container.services.overtime.resetExportStatus(
+    const resetCount = await this.container.services.overtime.resetExportStatus(
       request.body,
       request.actor!,
       { departmentScope: scope },
@@ -252,14 +254,14 @@ export class OvertimeController {
 
     const group =
       record.source === 'ZALO' && record.zaloGroupId
-        ? this.container.repositories.zaloGroups.findById(record.zaloGroupId)
+        ? await this.container.repositories.zaloGroups.findById(record.zaloGroupId)
         : null;
 
     const resolvedBot =
-      (record.zaloBotId ? botManager.getBot(record.zaloBotId) : null) ??
-      (group?.botId ? botManager.getBot(group.botId) : null) ??
-      (employee?.department ? botManager.findActiveBotByDepartment(employee.department) : null) ??
-      botManager.getDefaultBot();
+      (record.zaloBotId ? await botManager.getBot(record.zaloBotId) : null) ??
+      (group?.botId ? await botManager.getBot(group.botId) : null) ??
+      (employee?.department ? await botManager.findActiveBotByDepartment(employee.department) : null) ??
+      (await botManager.getDefaultBot());
 
     const hasActiveBot =
       resolvedBot !== null && resolvedBot.isActive && resolvedBot.mode !== 'disabled';
@@ -271,7 +273,7 @@ export class OvertimeController {
     }
 
     const client = resolvedBot
-      ? botManager.getClient(resolvedBot.id)
+      ? await botManager.getClient(resolvedBot.id)
       : this.container.integrations.zaloClient;
     const text = formatOvertimeDecisionMessage(employee, record, balance);
     let sentGroupChatId: string | null = null;
@@ -297,7 +299,7 @@ export class OvertimeController {
     }
 
     const directZaloUserId = employee
-      ? this.container.services.employees.getZaloUserIdForBot(
+      ? await this.container.services.employees.getZaloUserIdForBot(
           employee.id,
           resolvedBot?.id ?? record.zaloBotId ?? null,
         )

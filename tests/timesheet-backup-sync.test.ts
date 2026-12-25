@@ -203,7 +203,7 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
 
     const adminId = 'admin-test-1';
     const nowIso = clock.now().toISOString();
-    container.repositories.admins.insert({
+    await container.repositories.admins.insert({
       id: adminId,
       username: 'admin_test',
       passwordHash: '$argon2id$v=19$m=65536,t=3,p=4$test$test',
@@ -223,11 +223,11 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
     };
 
     // 1. Seed 2 employees in department BD
-    const emp1 = container.services.employees.create(
+    const emp1 = await container.services.employees.create(
       { employeeCode: '2001', fullName: 'Nguyễn Văn An', department: 'BD', position: 'Tổ Máy' },
       SYSTEM_ACTOR,
     );
-    const emp2 = container.services.employees.create(
+    const emp2 = await container.services.employees.create(
       { employeeCode: '2002', fullName: 'Trần Thị Bình', department: 'BD', position: 'Tổ Cảnh quan' },
       SYSTEM_ACTOR,
     );
@@ -268,7 +268,7 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
 
     // 3. Create approved leaves + overtime
     // emp1: overtime +3h on 2026-12-03
-    container.services.overtime.recordBatch(
+    await container.services.overtime.recordBatch(
       {
         employeeCodes: ['2001'],
         workDate: '2026-12-03',
@@ -279,7 +279,7 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
       SYSTEM_ACTOR,
     );
     // emp1: compensatory leave -4h on 2026-12-04 (approved)
-    const compLeave = container.services.leaveRequests.create(
+    const compLeave = (await container.services.leaveRequests.create(
       {
         employeeCode: '2001',
         leaveType: 'COMPENSATORY',
@@ -291,11 +291,11 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
         source: 'ADMIN',
       },
       SYSTEM_ACTOR,
-    ).request;
-    container.services.approvals.approve(compLeave.id, adminActor);
+    )).request;
+    await container.services.approvals.approve(compLeave.id, adminActor);
 
     // emp2: annual leave 1/2NP on 2026-12-02 + overtime +2h on same day
-    const annualLeave = container.services.leaveRequests.create(
+    const annualLeave = (await container.services.leaveRequests.create(
       {
         employeeCode: '2002',
         leaveType: 'ANNUAL',
@@ -306,9 +306,9 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
         source: 'ADMIN',
       },
       SYSTEM_ACTOR,
-    ).request;
-    container.services.approvals.approve(annualLeave.id, adminActor);
-    container.services.overtime.recordBatch(
+    )).request;
+    await container.services.approvals.approve(annualLeave.id, adminActor);
+    await container.services.overtime.recordBatch(
       {
         employeeCodes: ['2002'],
         workDate: '2026-12-02',
@@ -365,7 +365,7 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
     expect(emp2Dec02Cell.leaveValue).toBe(0.5);
 
     // Manual override CT normalizes to `+` with sourceCode `CT` + reset
-    container.services.timesheets.setCellOverride(
+    await container.services.timesheets.setCellOverride(
       { department: 'BD', employeeId: emp1.id, workDate: '2026-12-01', overrideValue: 'CT', note: 'Đi tỉnh' },
       SYSTEM_ACTOR,
     );
@@ -378,7 +378,7 @@ describe('3-way synchronization, Timesheet Excel export, Backup & Retention', ()
     expect(ovCell.value).toBe('+');
     expect(ovCell.sourceCode).toBe('CT');
     expect(ovCell.workValue).toBe(1);
-    container.services.timesheets.clearCellOverride(
+    await container.services.timesheets.clearCellOverride(
       { department: 'BD', employeeId: emp1.id, workDate: '2026-12-01' },
       SYSTEM_ACTOR,
     );

@@ -254,7 +254,7 @@ describe('Task 06.3.1 – Admin Change Password', () => {
     });
 
     // Verify stored hash is Argon2id and not plaintext
-    const adminRow = ctx.container.repositories.admins.findByUsername(ctx.adminCredentials.username);
+    const adminRow = await ctx.container.repositories.admins.findByUsername(ctx.adminCredentials.username);
     expect(adminRow).not.toBeNull();
     expect(adminRow!.passwordHash.startsWith('$argon2id$')).toBe(true);
     expect(adminRow!.passwordHash).not.toContain(newPassword);
@@ -299,7 +299,7 @@ describe('Task 06.3.1 – Admin Change Password', () => {
     expect(getEmpRes.json().data.employeeCode).toBe('NV_KEEP_01');
 
     // Verify audit log recorded ADMIN_PASSWORD_CHANGED without leaking passwords
-    const logs = ctx.container.repositories.auditLogs.list({
+    const logs = await ctx.container.repositories.auditLogs.list({
       action: AUDIT_ACTIONS.ADMIN_PASSWORD_CHANGED,
       limit: 5,
     });

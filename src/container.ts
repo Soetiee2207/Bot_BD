@@ -1,5 +1,6 @@
 import path from 'node:path';
 import type { AppConfig } from './config/env.js';
+import { wrapSqliteDb, type AsyncDb } from './database/async-db.js';
 import type { Db } from './database/connection.js';
 import type { ZaloBot } from './domain/entities.js';
 import {
@@ -67,9 +68,12 @@ import { ZaloBotService } from './services/zalo-bot.service.js';
 import { ZaloGroupService } from './services/zalo-group.service.js';
 
 export interface AppContainer {
-  db: Db;
+  db: AsyncDb;
+  asyncDb: AsyncDb;
   config: AppConfig;
   clock: Clock;
+  bootstrapDefaultBot: () => Promise<ZaloBot | null>;
+  init: () => Promise<void>;
   repositories: {
     employees: EmployeeRepository;
     balances: LeaveBalanceRepository;
@@ -139,7 +143,7 @@ function createDisabledGoogleSheetsClient(): GoogleSheetsClientPort {
 }
 
 export function createContainer(
-  db: Db,
+  dbInput: Db | AsyncDb,
   config: AppConfig,
   clock: Clock = systemClock,
   deps?: {
@@ -149,6 +153,7 @@ export function createContainer(
     googleDriveClient?: GoogleDriveClientPort | null;
   },
 ): AppContainer {
+  const db: AsyncDb = 'dialect' in dbInput ? dbInput : wrapSqliteDb(dbInput);
   const employeesRepo = new EmployeeRepository(db);
   const balancesRepo = new LeaveBalanceRepository(db);
   const leaveRequestsRepo = new LeaveRequestRepository(db);
@@ -165,8 +170,6 @@ export function createContainer(
   const workReportsRepo = new WorkReportRepository(db);
   const workSchedulesRepo = new WorkScheduleRepository(db);
   const timesheetsRepo = new TimesheetRepository(db);
-
-  bootstrapDefaultBotFromEnv(db, zaloBotsRepo, zaloGroupsRepo, config, clock);
 
   const audit = new AuditService(auditLogsRepo, clock);
 
@@ -425,7 +428,6 @@ export function createContainer(
     isExplicitOverrideClient: Boolean(deps?.zaloClient),
     clientFactory: deps?.zaloClientFactory,
   });
-  zaloBotManager.syncLoadedBots();
   zaloRouter.setBotManager(zaloBotManager);
 
   const zaloBots = new ZaloBotService(
@@ -538,10 +540,23 @@ export function createContainer(
 
   const publicTunnel = new CloudflareTunnelService(config.port);
 
+  const bootstrapDefaultBot = async (): Promise<ZaloBot | null> => {
+    const bot = await bootstrapDefaultBotFromEnv(db, zaloBotsRepo, zaloGroupsRepo, config, clock);
+    await zaloBotManager.syncLoadedBots();
+    return bot;
+  };
+
+  const init = async (): Promise<void> => {
+    await bootstrapDefaultBot();
+  };
+
   return {
     db,
+    asyncDb: db,
     config,
     clock,
+    bootstrapDefaultBot,
+    init,
     repositories: {
       employees: employeesRepo,
       balances: balancesRepo,

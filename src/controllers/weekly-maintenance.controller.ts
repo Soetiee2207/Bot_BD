@@ -81,7 +81,7 @@ export class WeeklyMaintenanceController {
 
   getView = async (request: FastifyRequest, reply: FastifyReply) => {
     const query = parseOrThrow(viewQuerySchema, request.query);
-    const data = this.container.services.weeklyMaintenance.getWeekView({
+    const data = await this.container.services.weeklyMaintenance.getWeekView({
       department: query.department,
       startDate: query.startDate,
     });
@@ -108,7 +108,7 @@ export class WeeklyMaintenanceController {
 
   saveState = async (request: FastifyRequest, reply: FastifyReply) => {
     const body = parseOrThrow(saveStateBodySchema, request.body);
-    const data = this.container.services.weeklyMaintenance.saveState(body, request.actor!);
+    const data = await this.container.services.weeklyMaintenance.saveState(body, request.actor!);
     return reply.code(200).send({ data });
   };
 

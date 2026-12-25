@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import { todayIn } from '../domain/calendar.js';
 import type { TimesheetTemplate } from '../domain/entities.js';
 import {
@@ -182,7 +182,7 @@ export class TimesheetService {
   }
 
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly timesheets: TimesheetRepository,
     private readonly employees: EmployeeRepository,
     private readonly leaveRequests: LeaveRequestRepository,
@@ -294,10 +294,10 @@ export class TimesheetService {
     };
 
     try {
-      inImmediateTransaction(this.db, () => {
-        this.timesheets.deactivateByDepartment(department, now);
-        this.timesheets.insertTemplate(tpl);
-        this.audit.record(
+      await inAsyncTransaction(this.db, async () => {
+        await this.timesheets.deactivateByDepartment(department, now);
+        await this.timesheets.insertTemplate(tpl);
+        await this.audit.record(
           ctx,
           AUDIT_ACTIONS.TIMESHEET_TEMPLATE_UPLOADED,
           { type: 'timesheet_template', id },
@@ -326,18 +326,18 @@ export class TimesheetService {
    * Computes default weekly-off flags and weekly-swap workday flags from the active
    * WorkSchedule template so Timesheet stays 100% consistent with WorkSchedule's `xnt` swap rules.
    */
-  private buildWorkScheduleWeeklyFlags(
+  private async buildWorkScheduleWeeklyFlags(
     department: string,
     period: TimesheetPeriodRange,
     approvedLeaves: ApprovedLeaveWithEmployee[],
     deptEmployeesIncludingDeleted: DepartmentEmployeeWithDeleted[],
-  ): {
+  ): Promise<{
     defaultWeeklyOffKeys: Set<string>; // `${empMatchKey}:${isoDate}`
     swappedWorkdayKeys: Set<string>; // `${empMatchKey}:${isoDate}`
-  } {
+  }> {
     const defaultWeeklyOffKeys = new Set<string>();
     const swappedWorkdayKeys = new Set<string>();
-    const wsTpl = this.workSchedules.findActiveTemplateByDepartment(department);
+    const wsTpl = await this.workSchedules.findActiveTemplateByDepartment(department);
     if (!wsTpl) return { defaultWeeklyOffKeys, swappedWorkdayKeys };
 
     const { merged: parsedWs } = mergeEmployeesIntoWorkSchedule(
@@ -375,17 +375,17 @@ export class TimesheetService {
     return { defaultWeeklyOffKeys, swappedWorkdayKeys };
   }
 
-  private computePeriodRows(params: {
+  private async computePeriodRows(params: {
     department: string;
     period: TimesheetPeriodRange;
     parsedTemplate: ParsedTimesheetTemplate | null;
     fillFutureWorkdays?: boolean;
-  }): { rows: TimesheetRowView[]; hiddenTemplateRowNumbers: number[] } {
+  }): Promise<{ rows: TimesheetRowView[]; hiddenTemplateRowNumbers: number[] }> {
     const { department, period, parsedTemplate, fillFutureWorkdays = false } = params;
     const today = todayIn(this.options.businessTimezone, this.clock.now());
 
     const deptEmployeesInclDeleted =
-      this.employees.listAllByDepartmentIncludingDeleted(department);
+      await this.employees.listAllByDepartmentIncludingDeleted(department);
     const activeEmployees = deptEmployeesInclDeleted.filter((e) => !e.isDeleted && e.isActive);
 
     const empById = new Map(deptEmployeesInclDeleted.map((e) => [e.id, e]));
@@ -401,14 +401,16 @@ export class TimesheetService {
     }
 
     // Fetch APPROVED leaves overlapping [startDate, endDate]
-    const rawApprovedLeaves = this.leaveRequests.list({
-      status: 'APPROVED',
-      department,
-      from: period.startDate,
-      to: period.endDate,
-      limit: 5000,
-      offset: 0,
-    }).items;
+    const rawApprovedLeaves = (
+      await this.leaveRequests.list({
+        status: 'APPROVED',
+        department,
+        from: period.startDate,
+        to: period.endDate,
+        limit: 5000,
+        offset: 0,
+      })
+    ).items;
 
     const approvedLeavesWithEmp: ApprovedLeaveWithEmployee[] = [];
     const leavesByEmpDate = new Map<string, ApprovedLeaveWithEmployee[]>();
@@ -434,13 +436,15 @@ export class TimesheetService {
     }
 
     // Fetch APPROVED Overtime records in [startDate, endDate]
-    const otList = this.overtimeRepo.listRecords({
-      status: 'APPROVED',
-      from: period.startDate,
-      to: period.endDate,
-      limit: 5000,
-      offset: 0,
-    }).items;
+    const otList = (
+      await this.overtimeRepo.listRecords({
+        status: 'APPROVED',
+        from: period.startDate,
+        to: period.endDate,
+        limit: 5000,
+        offset: 0,
+      })
+    ).items;
     const otByEmpDate = new Map<
       string,
       Array<{
@@ -465,7 +469,7 @@ export class TimesheetService {
     }
 
     // Fetch Manual Cell Overrides
-    const overrides = this.timesheets.listOverridesForRange(
+    const overrides = await this.timesheets.listOverridesForRange(
       department,
       period.startDate,
       period.endDate,
@@ -475,7 +479,7 @@ export class TimesheetService {
     );
 
     // Pull default NT + weeklySwap flags from merged WorkSchedule (includes new employees & weekend rotation)
-    const { defaultWeeklyOffKeys, swappedWorkdayKeys } = this.buildWorkScheduleWeeklyFlags(
+    const { defaultWeeklyOffKeys, swappedWorkdayKeys } = await this.buildWorkScheduleWeeklyFlags(
       department,
       period,
       approvedLeavesWithEmp,
@@ -667,15 +671,18 @@ export class TimesheetService {
       month: params.month,
     });
     const today = todayIn(this.options.businessTimezone, this.clock.now());
-    const tpl = this.timesheets.findActiveTemplateByDepartment(params.department);
+    const tpl = await this.timesheets.findActiveTemplateByDepartment(params.department);
     const parsed = tpl ? this.getParsedTimesheetTemplate(tpl) : null;
-    const { rows } = this.computePeriodRows({
+    const { rows } = await this.computePeriodRows({
       department: tpl?.department ?? params.department,
       period,
       parsedTemplate: parsed,
       fillFutureWorkdays: params.fillFutureWorkdays,
     });
-    const periodRec = this.timesheets.findPeriod(tpl?.department ?? params.department, period.periodKey);
+    const periodRec = await this.timesheets.findPeriod(
+      tpl?.department ?? params.department,
+      period.periodKey,
+    );
 
     let matchCount = 0;
     let mismatchCount = 0;
@@ -730,12 +737,12 @@ export class TimesheetService {
     opts?: { fillFutureWorkdays?: boolean },
   ): Promise<{ filePath: string; fileName: string; lastSyncedAt: string; buffer: Buffer }> {
     const period = this.resolvePeriod({ periodKey });
-    const tpl = this.timesheets.findActiveTemplateByDepartment(department);
+    const tpl = await this.timesheets.findActiveTemplateByDepartment(department);
     const parsed = tpl ? this.getParsedTimesheetTemplate(tpl) : null;
     const templateFilePath = tpl ? await this.resolveTemplateFilePath(tpl) : null;
     const effectiveDept = tpl?.department ?? department;
 
-    const { rows, hiddenTemplateRowNumbers } = this.computePeriodRows({
+    const { rows, hiddenTemplateRowNumbers } = await this.computePeriodRows({
       department: effectiveDept,
       period,
       parsedTemplate: parsed,
@@ -773,8 +780,8 @@ export class TimesheetService {
 
     const now = this.clock.now().toISOString();
     if (tpl) {
-      inImmediateTransaction(this.db, () => {
-        this.timesheets.upsertPeriod({
+      await inAsyncTransaction(this.db, async () => {
+        await this.timesheets.upsertPeriod({
           id: newId(),
           templateId: tpl.id,
           department: effectiveDept,
@@ -788,7 +795,7 @@ export class TimesheetService {
           createdAt: now,
           updatedAt: now,
         });
-        this.audit.record(
+        await this.audit.record(
           ctx,
           AUDIT_ACTIONS.TIMESHEET_PERIOD_SYNCED,
           { type: 'timesheet_period', id: `${safeDept}:${period.periodKey}` },
@@ -823,7 +830,7 @@ export class TimesheetService {
     return { buffer: res.buffer, fileName: res.fileName };
   }
 
-  setCellOverride(
+  async setCellOverride(
     params: {
       department: string;
       employeeId: string;
@@ -833,8 +840,8 @@ export class TimesheetService {
       note?: string | null;
     },
     ctx: ActorContext,
-  ): void {
-    const emp = this.employees.findById(params.employeeId);
+  ): Promise<void> {
+    const emp = await this.employees.findById(params.employeeId);
     if (!emp) {
       throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
     }
@@ -853,8 +860,8 @@ export class TimesheetService {
     }
 
     const now = this.clock.now().toISOString();
-    inImmediateTransaction(this.db, () => {
-      this.timesheets.upsertCellOverride({
+    await inAsyncTransaction(this.db, async () => {
+      await this.timesheets.upsertCellOverride({
         id: newId(),
         department: params.department.trim(),
         employeeId: emp.id,
@@ -866,7 +873,7 @@ export class TimesheetService {
         createdAt: now,
         updatedAt: now,
       });
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.TIMESHEET_CELL_OVERRIDDEN,
         { type: 'timesheet_cell', id: `${emp.employeeCode}:${params.workDate}` },
@@ -882,13 +889,17 @@ export class TimesheetService {
     this.scheduleDateRangeSync(params.department.trim(), params.workDate, params.workDate);
   }
 
-  clearCellOverride(
+  async clearCellOverride(
     params: { department: string; employeeId: string; workDate: string },
     ctx: ActorContext,
-  ): void {
-    inImmediateTransaction(this.db, () => {
-      this.timesheets.deleteCellOverride(params.department.trim(), params.employeeId, params.workDate);
-      this.audit.record(
+  ): Promise<void> {
+    await inAsyncTransaction(this.db, async () => {
+      await this.timesheets.deleteCellOverride(
+        params.department.trim(),
+        params.employeeId,
+        params.workDate,
+      );
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.TIMESHEET_CELL_RESET,
         { type: 'timesheet_cell', id: `${params.employeeId}:${params.workDate}` },
@@ -920,18 +931,42 @@ export class TimesheetService {
   }
 
   scheduleSyncForEmployeeDateRange(employeeId: string, fromDate: string, toDate: string): void {
-    const emp = this.employees.findById(employeeId);
-    if (!emp || !emp.department) return;
-    this.scheduleDateRangeSync(emp.department, fromDate, toDate);
+    const p = (async () => {
+      const emp = await this.employees.findById(employeeId);
+      if (!emp || !emp.department) return;
+      await this.syncDateRange(emp.department, fromDate, toDate);
+    })()
+      .catch((err) => {
+        timesheetLogger.warn(
+          { err, employeeId, fromDate, toDate },
+          'Failed to auto-sync timesheet period copy for employee',
+        );
+      })
+      .finally(() => {
+        this.pendingSyncs.delete(p);
+      });
+    this.pendingSyncs.add(p);
   }
 
   scheduleSyncCurrentPeriodForDepartment(department: string): void {
     const cleanDept = department.trim();
     if (!cleanDept) return;
-    const tpl = this.timesheets.findActiveTemplateByDepartment(cleanDept);
-    if (!tpl) return;
-    const todayIso = todayIn(this.options.businessTimezone, this.clock.now());
-    this.scheduleDateRangeSync(tpl.department, todayIso, todayIso);
+    const p = (async () => {
+      const tpl = await this.timesheets.findActiveTemplateByDepartment(cleanDept);
+      if (!tpl) return;
+      const todayIso = todayIn(this.options.businessTimezone, this.clock.now());
+      await this.syncDateRange(tpl.department, todayIso, todayIso);
+    })()
+      .catch((err) => {
+        timesheetLogger.warn(
+          { err, department: cleanDept },
+          'Failed to auto-sync timesheet period copy for department',
+        );
+      })
+      .finally(() => {
+        this.pendingSyncs.delete(p);
+      });
+    this.pendingSyncs.add(p);
   }
 
   async ensureCurrentPeriodSynced(department = 'BD'): Promise<void> {

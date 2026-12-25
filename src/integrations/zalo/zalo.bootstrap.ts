@@ -1,5 +1,5 @@
 import type { AppConfig } from '../../config/env.js';
-import { inImmediateTransaction, type Db } from '../../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../../database/async-db.js';
 import type { ZaloBot } from '../../domain/entities.js';
 import type { ZaloBotRepository } from '../../repositories/zalo-bot.repository.js';
 import type { ZaloGroupRepository } from '../../repositories/zalo-group.repository.js';
@@ -14,21 +14,21 @@ import { newId } from '../../shared/ids.js';
  *
  * Safe and idempotent to call on every startup.
  */
-export function bootstrapDefaultBotFromEnv(
-  db: Db,
+export async function bootstrapDefaultBotFromEnv(
+  db: AsyncDb,
   zaloBots: ZaloBotRepository,
   zaloGroups: ZaloGroupRepository,
   config: AppConfig,
   clock: Clock,
-): ZaloBot | null {
-  return inImmediateTransaction(db, () => {
-    const existingDefault = zaloBots.findDefault();
+): Promise<ZaloBot | null> {
+  return inAsyncTransaction(db, async () => {
+    const existingDefault = await zaloBots.findDefault();
     if (existingDefault) {
-      zaloGroups.backfillMissingBotId(existingDefault.id);
+      await zaloGroups.backfillMissingBotId(existingDefault.id);
       return existingDefault;
     }
 
-    if (zaloBots.count() > 0) {
+    if ((await zaloBots.count()) > 0) {
       return null;
     }
 
@@ -61,8 +61,8 @@ export function bootstrapDefaultBotFromEnv(
       updatedAt: now,
     };
 
-    zaloBots.insert(bot);
-    zaloGroups.backfillMissingBotId(bot.id);
+    await zaloBots.insert(bot);
+    await zaloGroups.backfillMissingBotId(bot.id);
     return bot;
   });
 }

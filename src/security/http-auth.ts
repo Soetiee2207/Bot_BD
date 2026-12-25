@@ -61,7 +61,7 @@ export function clearAuthCookies(reply: FastifyReply, config: AppConfig): void {
 export function createRequireAdminHook(authService: AuthService): preHandlerHookHandler {
   return async function requireAdmin(request: FastifyRequest) {
     const token = request.cookies[SESSION_COOKIE_NAME];
-    const auth = authService.authenticate(token);
+    const auth = await authService.authenticate(token);
     if (MUTATING_METHODS.has(request.method.toUpperCase())) {
       const rawHeader = request.headers[CSRF_HEADER_NAME];
       const csrfHeader = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;

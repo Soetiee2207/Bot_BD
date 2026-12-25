@@ -1,5 +1,5 @@
 import type { AppConfig } from '../config/env.js';
-import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import type { ZaloBot } from '../domain/entities.js';
 import type { ZaloBotManager } from '../integrations/zalo/zalo.bot-manager.js';
 import { redactBotToken } from '../integrations/zalo/zalo.client.js';
@@ -68,7 +68,7 @@ export class ZaloBotService {
   private readonly encryptionKey: Buffer;
 
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly bots: ZaloBotRepository,
     private readonly templates: BotTemplateRepository,
     private readonly botManager: ZaloBotManager,
@@ -80,7 +80,7 @@ export class ZaloBotService {
     this.encryptionKey = deriveEncryptionKey(config.botSecretsEncryptionKey);
   }
 
-  private present(bot: ZaloBot): PresentedZaloBot {
+  private async present(bot: ZaloBot): Promise<PresentedZaloBot> {
     let masked: string | null = null;
     try {
       const plain = decryptSecret(bot.botTokenEnc, this.encryptionKey);
@@ -106,27 +106,28 @@ export class ZaloBotService {
       restrictToDepartment: bot.restrictToDepartment,
       senderTitle: bot.senderTitle,
       footerText: bot.footerText,
-      groupCount: this.bots.countGroupsByBotId(bot.id),
+      groupCount: await this.bots.countGroupsByBotId(bot.id),
       pollingRunning,
       createdAt: bot.createdAt,
       updatedAt: bot.updatedAt,
     };
   }
 
-  private requireBot(id: string): ZaloBot {
-    const bot = this.bots.findById(id);
+  private async requireBot(id: string): Promise<ZaloBot> {
+    const bot = await this.bots.findById(id);
     if (!bot) {
       throw new NotFoundError('Không tìm thấy Bot Zalo.', 'ZALO_BOT_NOT_FOUND');
     }
     return bot;
   }
 
-  list(): PresentedZaloBot[] {
-    return this.bots.list().map((b) => this.present(b));
+  async list(): Promise<PresentedZaloBot[]> {
+    const bots = await this.bots.list();
+    return Promise.all(bots.map((b) => this.present(b)));
   }
 
-  getById(id: string): PresentedZaloBot {
-    return this.present(this.requireBot(id));
+  async getById(id: string): Promise<PresentedZaloBot> {
+    return this.present(await this.requireBot(id));
   }
 
   async create(rawInput: unknown, ctx: ActorContext): Promise<PresentedZaloBot> {
@@ -140,8 +141,8 @@ export class ZaloBotService {
         ? input.footerText
         : `Trân trọng,\n${senderTitle}.`;
 
-    const bot = inImmediateTransaction(this.db, () => {
-      const existing = this.bots.findByCode(input.code);
+    const bot = await inAsyncTransaction(this.db, async () => {
+      const existing = await this.bots.findByCode(input.code);
       if (existing) {
         throw new ConflictError(
           `Mã bot "${input.code}" đã tồn tại trong hệ thống.`,
@@ -160,7 +161,7 @@ export class ZaloBotService {
         mode: input.mode,
         botScope: input.botScope,
         isActive: input.isActive,
-        isDefault: this.bots.count() === 0,
+        isDefault: (await this.bots.count()) === 0,
         botTokenEnc: encryptSecret(input.botToken, this.encryptionKey),
         webhookSecretEnc: webhookSecret ? encryptSecret(webhookSecret, this.encryptionKey) : null,
         autoRegisterGroups: input.autoRegisterGroups,
@@ -170,8 +171,8 @@ export class ZaloBotService {
         createdAt: now,
         updatedAt: now,
       };
-      this.bots.insert(created);
-      this.audit.record(
+      await this.bots.insert(created);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ZALO_BOT_CREATED,
         { type: 'zalo_bot', id: created.id },
@@ -193,11 +194,11 @@ export class ZaloBotService {
   async update(id: string, rawInput: unknown, ctx: ActorContext): Promise<PresentedZaloBot> {
     const input = parseOrThrow(zaloBotUpdateSchema, rawInput);
 
-    const updated = inImmediateTransaction(this.db, () => {
-      const current = this.requireBot(id);
+    const updated = await inAsyncTransaction(this.db, async () => {
+      const current = await this.requireBot(id);
 
       if (input.code !== undefined && input.code.toLowerCase() !== current.code.toLowerCase()) {
-        const dup = this.bots.findByCode(input.code);
+        const dup = await this.bots.findByCode(input.code);
         if (dup && dup.id !== id) {
           throw new ConflictError(
             `Mã bot "${input.code}" đã tồn tại trong hệ thống.`,
@@ -244,7 +245,7 @@ export class ZaloBotService {
         footerText: input.footerText ?? current.footerText,
         updatedAt: this.clock.now().toISOString(),
       };
-      this.bots.update(nextBot);
+      await this.bots.update(nextBot);
 
       const changes: Record<string, { from: unknown; to: unknown }> = {};
       for (const k of [
@@ -265,7 +266,7 @@ export class ZaloBotService {
         }
       }
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ZALO_BOT_UPDATED,
         { type: 'zalo_bot', id: nextBot.id },
@@ -283,15 +284,15 @@ export class ZaloBotService {
   }
 
   async delete(id: string, ctx: ActorContext): Promise<void> {
-    inImmediateTransaction(this.db, () => {
-      const current = this.requireBot(id);
+    await inAsyncTransaction(this.db, async () => {
+      const current = await this.requireBot(id);
       if (current.isDefault) {
         throw new ConflictError(
           'Không thể xóa Bot mặc định của hệ thống. Hãy tạm tắt (isActive = false) nếu cần ngừng chạy.',
           'CANNOT_DELETE_DEFAULT_BOT',
         );
       }
-      const groupCount = this.bots.countGroupsByBotId(id);
+      const groupCount = await this.bots.countGroupsByBotId(id);
       if (groupCount > 0) {
         throw new ConflictError(
           `Bot đang quản lý ${groupCount} nhóm Zalo. Hãy chuyển nhóm sang bot khác hoặc tắt kích hoạt thay vì xóa.`,
@@ -299,8 +300,8 @@ export class ZaloBotService {
         );
       }
 
-      this.bots.delete(id);
-      this.audit.record(
+      await this.bots.delete(id);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ZALO_BOT_DELETED,
         { type: 'zalo_bot', id },
@@ -312,7 +313,7 @@ export class ZaloBotService {
   }
 
   async testConnection(id: string): Promise<{ ok: true; botInfo: ZaloGetMeResult }> {
-    this.requireBot(id);
+    await this.requireBot(id);
     try {
       const botInfo = await this.botManager.testConnection(id);
       return { ok: true, botInfo };
@@ -323,39 +324,41 @@ export class ZaloBotService {
     }
   }
 
-  listTemplates(botId: string): PresentedBotTemplate[] {
-    const bot = this.requireBot(botId);
-    return BOT_TEMPLATE_KEYS.map((key) => {
-      const def = BOT_TEMPLATE_DEFINITIONS[key];
-      const eff = this.renderer.getEffectiveTemplate(bot, key);
-      return {
-        key: def.key,
-        label: def.label,
-        group: def.group,
-        description: def.description,
-        availableVariables: def.availableVariables,
-        content: eff.content,
-        defaultContent: getDefaultTemplateContent(def.key, bot.botScope),
-        isCustomized: eff.isCustomized,
-        updatedAt: eff.updatedAt,
-      };
-    });
+  async listTemplates(botId: string): Promise<PresentedBotTemplate[]> {
+    const bot = await this.requireBot(botId);
+    return Promise.all(
+      BOT_TEMPLATE_KEYS.map(async (key) => {
+        const def = BOT_TEMPLATE_DEFINITIONS[key];
+        const eff = await this.renderer.getEffectiveTemplate(bot, key);
+        return {
+          key: def.key,
+          label: def.label,
+          group: def.group,
+          description: def.description,
+          availableVariables: def.availableVariables,
+          content: eff.content,
+          defaultContent: getDefaultTemplateContent(def.key, bot.botScope),
+          isCustomized: eff.isCustomized,
+          updatedAt: eff.updatedAt,
+        };
+      }),
+    );
   }
 
-  upsertTemplate(
+  async upsertTemplate(
     botId: string,
     rawKey: unknown,
     rawInput: unknown,
     ctx: ActorContext,
-  ): PresentedBotTemplate {
-    const bot = this.requireBot(botId);
+  ): Promise<PresentedBotTemplate> {
+    const bot = await this.requireBot(botId);
     const key = parseOrThrow(botTemplateKeySchema, rawKey);
     const input = parseOrThrow(botTemplateUpdateSchema, rawInput);
     const now = this.clock.now().toISOString();
 
-    const saved = inImmediateTransaction(this.db, () => {
-      const row = this.templates.upsert(bot.id, key, input.content, now);
-      this.audit.record(
+    const saved = await inAsyncTransaction(this.db, async () => {
+      const row = await this.templates.upsert(bot.id, key, input.content, now);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.BOT_TEMPLATE_UPDATED,
         { type: 'zalo_bot', id: bot.id },
@@ -378,17 +381,21 @@ export class ZaloBotService {
     };
   }
 
-  resetTemplates(botId: string, rawInput: unknown, ctx: ActorContext): PresentedBotTemplate[] {
-    const bot = this.requireBot(botId);
+  async resetTemplates(
+    botId: string,
+    rawInput: unknown,
+    ctx: ActorContext,
+  ): Promise<PresentedBotTemplate[]> {
+    const bot = await this.requireBot(botId);
     const input = parseOrThrow(botTemplateResetSchema, rawInput ?? {});
 
-    inImmediateTransaction(this.db, () => {
+    await inAsyncTransaction(this.db, async () => {
       if (input.templateKey) {
-        this.templates.deleteByBotAndKey(bot.id, input.templateKey);
+        await this.templates.deleteByBotAndKey(bot.id, input.templateKey);
       } else {
-        this.templates.deleteAllByBotId(bot.id);
+        await this.templates.deleteAllByBotId(bot.id);
       }
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.BOT_TEMPLATE_UPDATED,
         { type: 'zalo_bot', id: bot.id },
@@ -403,11 +410,11 @@ export class ZaloBotService {
     return this.listTemplates(bot.id);
   }
 
-  exportTemplates(botId: string) {
-    const bot = this.requireBot(botId);
+  async exportTemplates(botId: string) {
+    const bot = await this.requireBot(botId);
     const templates: Record<string, string> = {};
     for (const key of BOT_TEMPLATE_KEYS) {
-      templates[key] = this.renderer.getEffectiveTemplate(bot, key).content;
+      templates[key] = (await this.renderer.getEffectiveTemplate(bot, key)).content;
     }
     return {
       version: 1,
@@ -420,16 +427,20 @@ export class ZaloBotService {
     };
   }
 
-  importTemplates(botId: string, rawInput: unknown, ctx: ActorContext): PresentedBotTemplate[] {
-    const bot = this.requireBot(botId);
+  async importTemplates(
+    botId: string,
+    rawInput: unknown,
+    ctx: ActorContext,
+  ): Promise<PresentedBotTemplate[]> {
+    const bot = await this.requireBot(botId);
     const input = parseOrThrow(botTemplateImportSchema, rawInput);
     const now = this.clock.now().toISOString();
 
-    inImmediateTransaction(this.db, () => {
+    await inAsyncTransaction(this.db, async () => {
       for (const [key, content] of Object.entries(input.templates)) {
-        this.templates.upsert(bot.id, key, content, now);
+        await this.templates.upsert(bot.id, key, content, now);
       }
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.BOT_TEMPLATE_UPDATED,
         { type: 'zalo_bot', id: bot.id },
@@ -444,9 +455,12 @@ export class ZaloBotService {
     return this.listTemplates(bot.id);
   }
 
-  previewTemplate(botId: string, rawInput: unknown): { renderedText: string; length: number } {
-    const bot = this.requireBot(botId);
+  async previewTemplate(
+    botId: string,
+    rawInput: unknown,
+  ): Promise<{ renderedText: string; length: number }> {
+    const bot = await this.requireBot(botId);
     const input = parseOrThrow(botTemplatePreviewSchema, rawInput);
-    return this.renderer.preview(bot, input.templateKey, input.content);
+    return await this.renderer.preview(bot, input.templateKey, input.content);
   }
 }

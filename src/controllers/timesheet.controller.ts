@@ -90,12 +90,12 @@ function resolveDepartmentForTimesheet(
 export class TimesheetController {
   constructor(private readonly container: AppContainer) {}
 
-  private pickDefaultDepartment(): string {
-    const activeTemplates = this.container.repositories.timesheets.listActiveTemplates();
+  private async pickDefaultDepartment(): Promise<string> {
+    const activeTemplates = await this.container.repositories.timesheets.listActiveTemplates();
     if (activeTemplates[0]?.department) return activeTemplates[0].department;
-    const scheduleTemplates = this.container.services.workSchedules.listTemplates();
+    const scheduleTemplates = await this.container.services.workSchedules.listTemplates();
     if (scheduleTemplates[0]?.department) return scheduleTemplates[0].department;
-    const depts = this.container.services.adminUsers.listDepartments();
+    const depts = await this.container.services.adminUsers.listDepartments();
     return depts[0] ?? 'BD';
   }
 
@@ -104,7 +104,7 @@ export class TimesheetController {
     const department = resolveDepartmentForTimesheet(
       request,
       query.department,
-      this.pickDefaultDepartment(),
+      await this.pickDefaultDepartment(),
     );
     const data = await this.container.services.timesheets.getPeriodView({
       department,
@@ -121,7 +121,7 @@ export class TimesheetController {
     const department = resolveDepartmentForTimesheet(
       request,
       body.department,
-      this.pickDefaultDepartment(),
+      await this.pickDefaultDepartment(),
     );
     const summary = await this.container.services.timesheets.uploadTemplate(
       {
@@ -140,7 +140,7 @@ export class TimesheetController {
     const department = resolveDepartmentForTimesheet(
       request,
       body.department,
-      this.pickDefaultDepartment(),
+      await this.pickDefaultDepartment(),
     );
     const period = this.container.services.timesheets.resolvePeriod({
       periodKey: body.periodKey,
@@ -168,9 +168,9 @@ export class TimesheetController {
     const department = resolveDepartmentForTimesheet(
       request,
       body.department,
-      this.pickDefaultDepartment(),
+      await this.pickDefaultDepartment(),
     );
-    this.container.services.timesheets.setCellOverride(
+    await this.container.services.timesheets.setCellOverride(
       {
         department,
         employeeId: body.employeeId,
@@ -189,9 +189,9 @@ export class TimesheetController {
     const department = resolveDepartmentForTimesheet(
       request,
       query.department,
-      this.pickDefaultDepartment(),
+      await this.pickDefaultDepartment(),
     );
-    this.container.services.timesheets.clearCellOverride(
+    await this.container.services.timesheets.clearCellOverride(
       {
         department,
         employeeId: query.employeeId,
@@ -207,7 +207,7 @@ export class TimesheetController {
     const department = resolveDepartmentForTimesheet(
       request,
       query.department,
-      this.pickDefaultDepartment(),
+      await this.pickDefaultDepartment(),
     );
     const file = await this.container.services.timesheets.exportPeriodExcel({
       department,

@@ -21,7 +21,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     ctx = await createTestContext();
     const { employees, balances } = ctx.container.services;
 
-    const emp = employees.create(
+    const emp = await employees.create(
       {
         employeeCode: 'NV001',
         fullName: 'Nguyễn Thị Thu Huyền',
@@ -38,14 +38,14 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     );
 
     expect(emp.employeeCode).toBe('NV001');
-    const summary2026 = balances.getSummary(emp.id, 2026)!;
+    const summary2026 = (await balances.getSummary(emp.id, 2026)!)!;
     expect(unitsToDays(summary2026.annualLimitUnits)).toBe(14);
     expect(unitsToDays(summary2026.monthlyLimitUnits)).toBe(1.5);
     expect(unitsToDays(summary2026.remainingAnnualUnits)).toBe(10);
     expect(unitsToDays(summary2026.usedAnnualUnits)).toBe(0);
 
     // Post carry-over from previous month/period
-    const afterCarry = balances.postManualTransaction(
+    const afterCarry = await balances.postManualTransaction(
       emp.id,
       2026,
       { type: 'CARRY_OVER', amountDays: 2.5, notes: 'Phép tồn cộng dồn tháng trước' },
@@ -55,21 +55,21 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(unitsToDays(afterCarry.summary.remainingAnnualUnits)).toBe(12.5);
 
     // Multi-year support on (employee_id, year)
-    const summary2027 = balances.createYear(
+    const summary2027 = await balances.createYear(
       emp.id,
       { year: 2027, annualLimitDays: 15, monthlyLimitDays: 1.5, openingBalanceDays: 15 },
       ctx.adminActor,
     );
     expect(summary2027.year).toBe(2027);
     expect(unitsToDays(summary2027.remainingAnnualUnits)).toBe(15);
-    expect(balances.listSummaries(emp.id)).toHaveLength(2);
+    expect(await balances.listSummaries(emp.id)).toHaveLength(2);
   });
 
   it('2. Nghỉ tuần hợp lệ được tự động APPROVED và không quy đổi thành ngày phép', async () => {
     ctx = await createTestContext();
     const { employees, balances, leaveRequests } = ctx.container.services;
 
-    const emp = employees.create(
+    const emp = await employees.create(
       {
         employeeCode: 'NV002',
         fullName: 'Đào Thị Nụ',
@@ -79,7 +79,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     );
 
     // 2026-11-20 is Friday of week 2026-W47 (test clock is 2026-11-18 Wednesday)
-    const res = leaveRequests.create(
+    const res = await leaveRequests.create(
       {
         employeeCode: 'NV002',
         leaveType: 'WEEKLY',
@@ -96,22 +96,22 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(res.request.decidedAt).toBeTruthy();
 
     // Annual leave balance must remain untouched; weekly session count increments by 1
-    const summary = balances.getSummary(emp.id, 2026)!;
+    const summary = (await balances.getSummary(emp.id, 2026))!;
     expect(unitsToDays(summary.remainingAnnualUnits)).toBe(12);
     expect(unitsToDays(summary.usedAnnualUnits)).toBe(0);
     expect(summary.usedWeeklySessions).toBe(1);
-    expect(balances.listTransactions(emp.id, 2026)).toHaveLength(1); // Only opening balance
+    expect(await balances.listTransactions(emp.id, 2026)).toHaveLength(1); // Only opening balance
   });
 
   it('3. Nghỉ tuần vượt giới hạn 1 buổi/tuần bị tự động REJECTED', async () => {
     ctx = await createTestContext();
     const { employees, leaveRequests } = ctx.container.services;
 
-    employees.create({ employeeCode: 'NV003', fullName: 'Hoàng Trung' }, ctx.adminActor);
+    await employees.create({ employeeCode: 'NV003', fullName: 'Hoàng Trung' }, ctx.adminActor);
 
     // Monday 2026-11-16..Sunday 2026-11-22 is ISO week 2026-W47.
     // First weekly leave on Thursday 2026-11-19 (future relative to 2026-11-18): APPROVED
-    const first = leaveRequests.create(
+    const first = await leaveRequests.create(
       {
         employeeCode: 'NV003',
         leaveType: 'WEEKLY',
@@ -124,7 +124,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(first.request.status).toBe('APPROVED');
 
     // Second half-day weekly leave in the same week (Saturday 2026-11-21 Afternoon): APPROVED (total 2 units = 1 day)
-    const second = leaveRequests.create(
+    const second = await leaveRequests.create(
       {
         employeeCode: 'NV003',
         leaveType: 'WEEKLY',
@@ -137,7 +137,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(second.request.status).toBe('APPROVED');
 
     // Third weekly leave in the same week (Sunday 2026-11-22 Morning): REJECTED (exceeds 1 day = 2 units)
-    const third = leaveRequests.create(
+    const third = await leaveRequests.create(
       {
         employeeCode: 'NV003',
         leaveType: 'WEEKLY',
@@ -151,7 +151,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(third.request.rejectionReason).toContain('từ 16/11 đến 22/11/2026');
 
     // Next week (Monday 2026-11-23 -> 2026-W48): APPROVED again
-    const nextWeek = leaveRequests.create(
+    const nextWeek = await leaveRequests.create(
       {
         employeeCode: 'NV003',
         leaveType: 'WEEKLY',
@@ -170,7 +170,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     const dbPath = path.join(tmpDir, 'concurrent.db');
     ctx = await createTestContext({ dbPath });
 
-    ctx.container.services.employees.create(
+    await ctx.container.services.employees.create(
       { employeeCode: 'NV004', fullName: 'Phạm Thị Thùy Ninh' },
       ctx.adminActor,
     );
@@ -210,9 +210,9 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       expect(statuses).toEqual(['APPROVED', 'REJECTED']);
 
       // Furthermore, verify the DB trigger directly blocks exceeding 2 units/week
-      const emp = ctx.container.services.employees.findByCode('NV004')!;
+      const emp = (await ctx.container.services.employees.findByCode('NV004'))!;
       expect(() =>
-        ctx!.container.db
+        ctx!.container.db.rawSqlite!
           .prepare(
             `INSERT INTO leave_requests (
                id, employee_id, zalo_group_id, source, source_message_id, raw_message, leave_type, session,
@@ -236,10 +236,10 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
   it('5. Đơn nghỉ phép / không lương / nghỉ bù thiếu lý do bị validation từ chối', async () => {
     ctx = await createTestContext();
     const { employees, leaveRequests } = ctx.container.services;
-    employees.create({ employeeCode: 'NV005', fullName: 'Đỗ Văn Thắng' }, ctx.adminActor);
+    await employees.create({ employeeCode: 'NV005', fullName: 'Đỗ Văn Thắng' }, ctx.adminActor);
 
     for (const leaveType of ['ANNUAL', 'UNPAID', 'COMPENSATORY'] as const) {
-      expect(() =>
+      await expect(
         leaveRequests.create(
           {
             employeeCode: 'NV005',
@@ -250,7 +250,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
           },
           ctx!.adminActor,
         ),
-      ).toThrow(/Dữ liệu không hợp lệ/);
+      ).rejects.toThrow(/Dữ liệu không hợp lệ/);
     }
   });
 
@@ -258,7 +258,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     ctx = await createTestContext();
     const { employees, balances, leaveRequests, approvals } = ctx.container.services;
 
-    const emp = employees.create(
+    const emp = await employees.create(
       {
         employeeCode: 'NV006',
         fullName: 'Nguyễn Nhật Minh',
@@ -267,7 +267,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       ctx.adminActor,
     );
 
-    const created = leaveRequests.create(
+    const created = await leaveRequests.create(
       {
         employeeCode: 'NV006',
         leaveType: 'ANNUAL',
@@ -280,13 +280,13 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(created.request.status).toBe('PENDING');
     expect(unitsToDays(created.request.durationUnits)).toBe(0.5);
 
-    const approved = approvals.approve(created.request.id, ctx.adminActor);
+    const approved = await approvals.approve(created.request.id, ctx.adminActor);
     expect(approved.request.status).toBe('APPROVED');
     expect(approved.transactions).toHaveLength(1);
     expect(unitsToDays(approved.transactions[0]!.amountUnits)).toBe(-0.5);
     expect(unitsToDays(approved.transactions[0]!.balanceAfterUnits)).toBe(4.5);
 
-    const summary = balances.getSummary(emp.id, 2026)!;
+    const summary = (await balances.getSummary(emp.id, 2026))!;
     expect(unitsToDays(summary.usedAnnualUnits)).toBe(0.5);
     expect(unitsToDays(summary.remainingAnnualUnits)).toBe(4.5);
   });
@@ -295,7 +295,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     ctx = await createTestContext();
     const { employees, balances, leaveRequests, approvals } = ctx.container.services;
 
-    const emp = employees.create(
+    const emp = await employees.create(
       {
         employeeCode: 'NV007',
         fullName: 'Lê Hoàng Nam',
@@ -305,7 +305,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     );
 
     // 3 days FULL_DAY (2026-11-25 .. 2026-11-27) = 3.0 days
-    const fullRange = leaveRequests.create(
+    const fullRange = await leaveRequests.create(
       {
         employeeCode: 'NV007',
         leaveType: 'ANNUAL',
@@ -320,7 +320,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(unitsToDays(fullRange.request.durationUnits)).toBe(3);
 
     // 4 days AFTERNOON (2026-12-01 .. 2026-12-04) = 4 * 0.5 = 2.0 days
-    const halfRange = leaveRequests.create(
+    const halfRange = await leaveRequests.create(
       {
         employeeCode: 'NV007',
         leaveType: 'ANNUAL',
@@ -334,10 +334,10 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(halfRange.request.dayCount).toBe(4);
     expect(unitsToDays(halfRange.request.durationUnits)).toBe(2);
 
-    approvals.approve(fullRange.request.id, ctx.adminActor);
-    approvals.approve(halfRange.request.id, ctx.adminActor);
+    await approvals.approve(fullRange.request.id, ctx.adminActor);
+    await approvals.approve(halfRange.request.id, ctx.adminActor);
 
-    const summary = balances.getSummary(emp.id, 2026)!;
+    const summary = (await balances.getSummary(emp.id, 2026))!;
     expect(unitsToDays(summary.usedAnnualUnits)).toBe(5);
     expect(unitsToDays(summary.remainingAnnualUnits)).toBe(5);
   });
@@ -346,7 +346,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     ctx = await createTestContext();
     const { employees, balances, leaveRequests } = ctx.container.services;
 
-    const emp = employees.create(
+    const emp = await employees.create(
       {
         employeeCode: 'NV008',
         fullName: 'Vũ Thị Mai',
@@ -355,7 +355,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       ctx.adminActor,
     );
 
-    const pending = leaveRequests.create(
+    const pending = await leaveRequests.create(
       {
         employeeCode: 'NV008',
         leaveType: 'ANNUAL',
@@ -368,17 +368,17 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     );
     expect(pending.request.status).toBe('PENDING');
 
-    const summary = balances.getSummary(emp.id, 2026)!;
+    const summary = (await balances.getSummary(emp.id, 2026))!;
     expect(unitsToDays(summary.remainingAnnualUnits)).toBe(8);
     expect(unitsToDays(summary.usedAnnualUnits)).toBe(0);
-    expect(balances.listTransactions(emp.id, 2026)).toHaveLength(1); // Only opening balance
+    expect(await balances.listTransactions(emp.id, 2026)).toHaveLength(1); // Only opening balance
   });
 
   it('9. Đơn nghỉ phép REJECTED không làm giảm số dư', async () => {
     ctx = await createTestContext();
     const { employees, balances, leaveRequests, approvals } = ctx.container.services;
 
-    const emp = employees.create(
+    const emp = await employees.create(
       {
         employeeCode: 'NV009',
         fullName: 'Phan Văn Đức',
@@ -387,7 +387,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       ctx.adminActor,
     );
 
-    const pending = leaveRequests.create(
+    const pending = await leaveRequests.create(
       {
         employeeCode: 'NV009',
         leaveType: 'ANNUAL',
@@ -398,7 +398,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       ctx.adminActor,
     );
 
-    const rejected = approvals.reject(
+    const rejected = await approvals.reject(
       pending.request.id,
       { rejectionReason: 'Phòng đang cao điểm chốt công tháng 11' },
       ctx.adminActor,
@@ -407,7 +407,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(rejected.decidedBy).toBe(ctx.adminActor.adminId);
     expect(rejected.rejectionReason).toBe('Phòng đang cao điểm chốt công tháng 11');
 
-    const summary = balances.getSummary(emp.id, 2026)!;
+    const summary = (await balances.getSummary(emp.id, 2026))!;
     expect(unitsToDays(summary.remainingAnnualUnits)).toBe(8);
     expect(unitsToDays(summary.usedAnnualUnits)).toBe(0);
   });
@@ -416,7 +416,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     ctx = await createTestContext(); // Today in test clock is 2026-11-18
     const { employees, leaveRequests } = ctx.container.services;
 
-    employees.create(
+    await employees.create(
       {
         employeeCode: 'NV010',
         fullName: 'Trịnh Công Sơn',
@@ -426,7 +426,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     );
 
     // Past-dated annual leave (yesterday 2026-11-17)
-    const pastAnnual = leaveRequests.create(
+    const pastAnnual = await leaveRequests.create(
       {
         employeeCode: 'NV010',
         leaveType: 'ANNUAL',
@@ -440,7 +440,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(pastAnnual.request.status).toBe('PENDING');
 
     // Past-dated weekly leave (Monday 2026-11-16) also waits for HCNS approval (rule #6)
-    const pastWeekly = leaveRequests.create(
+    const pastWeekly = await leaveRequests.create(
       {
         employeeCode: 'NV010',
         leaveType: 'WEEKLY',
@@ -457,7 +457,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     ctx = await createTestContext();
     const { employees, balances, leaveRequests, approvals } = ctx.container.services;
 
-    const emp = employees.create(
+    const emp = await employees.create(
       {
         employeeCode: 'NV011',
         fullName: 'Bùi Thị Lan',
@@ -466,7 +466,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       ctx.adminActor,
     );
 
-    const req1 = leaveRequests.create(
+    const req1 = await leaveRequests.create(
       {
         employeeCode: 'NV011',
         leaveType: 'ANNUAL',
@@ -477,20 +477,20 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       ctx.adminActor,
     );
 
-    approvals.approve(req1.request.id, ctx.adminActor);
+    await approvals.approve(req1.request.id, ctx.adminActor);
 
     // Attempting to approve a second time fails and does NOT create a duplicate transaction
-    expect(() => approvals.approve(req1.request.id, ctx!.adminActor)).toThrow(
+    await expect(approvals.approve(req1.request.id, ctx!.adminActor)).rejects.toThrow(
       /không thể xử lý lại/i,
     );
-    const txsForReq1 = ctx.container.repositories.balances.listTransactionsForRequest(
+    const txsForReq1 = await ctx.container.repositories.balances.listTransactionsForRequest(
       req1.request.id,
     );
     expect(txsForReq1).toHaveLength(1);
 
     // Direct DB attempt to insert a second DEDUCT_ANNUAL for the same (leave_request_id, year) is blocked by unique index
     expect(() =>
-      ctx!.container.db
+      ctx!.container.db.rawSqlite!
         .prepare(
           `INSERT INTO leave_transactions
              (id, employee_id, year, leave_request_id, transaction_type, amount_units, balance_after_units, notes, created_by, created_at)
@@ -501,7 +501,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
 
     // Request exceeding remaining balance (remaining = 1.0 day, requesting = 2.0 days):
     // Approval must roll back completely so status stays PENDING and balance stays 1.0 day.
-    const reqTooBig = leaveRequests.create(
+    const reqTooBig = await leaveRequests.create(
       {
         employeeCode: 'NV011',
         leaveType: 'ANNUAL',
@@ -513,18 +513,18 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       ctx.adminActor,
     );
 
-    expect(() => approvals.approve(reqTooBig.request.id, ctx!.adminActor)).toThrow(
+    await expect(approvals.approve(reqTooBig.request.id, ctx!.adminActor)).rejects.toThrow(
       /Số dư phép năm không đủ/,
     );
-    expect(leaveRequests.getById(reqTooBig.request.id).status).toBe('PENDING');
-    expect(unitsToDays(balances.getSummary(emp.id, 2026)!.remainingAnnualUnits)).toBe(1);
+    expect((await leaveRequests.getById(reqTooBig.request.id))!.status).toBe('PENDING');
+    expect(unitsToDays((await balances.getSummary(emp.id, 2026))!.remainingAnnualUnits)).toBe(1);
   });
 
   it('12. Không cho phép duyệt lại hoặc từ chối lại đơn đã xử lý (APPROVED / REJECTED)', async () => {
     ctx = await createTestContext();
     const { employees, leaveRequests, approvals } = ctx.container.services;
 
-    employees.create(
+    await employees.create(
       {
         employeeCode: 'NV012',
         fullName: 'Đặng Quốc Khánh',
@@ -533,7 +533,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       ctx.adminActor,
     );
 
-    const r1 = leaveRequests.create(
+    const r1 = await leaveRequests.create(
       {
         employeeCode: 'NV012',
         leaveType: 'COMPENSATORY',
@@ -544,15 +544,15 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       ctx.adminActor,
     );
 
-    approvals.approve(r1.request.id, ctx.adminActor);
-    expect(() => approvals.approve(r1.request.id, ctx!.adminActor)).toThrow(/không thể xử lý lại/);
-    expect(() =>
+    await approvals.approve(r1.request.id, ctx.adminActor);
+    await expect(approvals.approve(r1.request.id, ctx!.adminActor)).rejects.toThrow(/không thể xử lý lại/);
+    await expect(
       approvals.reject(r1.request.id, { rejectionReason: 'Đổi ý' }, ctx!.adminActor),
-    ).toThrow(/không thể xử lý lại/);
+    ).rejects.toThrow(/không thể xử lý lại/);
 
     // DB trigger also prevents any direct SQL from reverting an APPROVED/REJECTED status
     expect(() =>
-      ctx!.container.db
+      ctx!.container.db.rawSqlite!
         .prepare("UPDATE leave_requests SET status = 'PENDING' WHERE id = ?")
         .run(r1.request.id),
     ).toThrow(/LEAVE_REQUEST_ALREADY_DECIDED/);
@@ -562,12 +562,12 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     ctx = await createTestContext();
     const { employees, balances, leaveRequests, approvals } = ctx.container.services;
 
-    const inactive = employees.create(
+    const inactive = await employees.create(
       { employeeCode: 'NV_INACTIVE', fullName: 'Nhân viên nghỉ việc', isActive: false },
       ctx.adminActor,
     );
     expect(inactive.isActive).toBe(false);
-    expect(() =>
+    await expect(
       leaveRequests.create(
         {
           employeeCode: 'NV_INACTIVE',
@@ -577,9 +577,9 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
         },
         ctx!.adminActor,
       ),
-    ).toThrow(/không hoạt động/);
+    ).rejects.toThrow(/không hoạt động/);
 
-    const emp = employees.create(
+    const emp = await employees.create(
       {
         employeeCode: 'NV013',
         fullName: 'Trương Văn Hùng',
@@ -587,14 +587,14 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       },
       ctx.adminActor,
     );
-    balances.createYear(
+    await balances.createYear(
       emp.id,
       { year: 2027, annualLimitDays: 15, monthlyLimitDays: 2, openingBalanceDays: 5 },
       ctx.adminActor,
     );
 
     // Morning request on 2026-11-25
-    const morning = leaveRequests.create(
+    const morning = await leaveRequests.create(
       {
         employeeCode: 'NV013',
         leaveType: 'ANNUAL',
@@ -609,7 +609,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(morning.outcome).toBe('PENDING_APPROVAL');
 
     // Duplicate message_id returns the existing request without creating a new row
-    const retry = leaveRequests.create(
+    const retry = await leaveRequests.create(
       {
         employeeCode: 'NV013',
         leaveType: 'ANNUAL',
@@ -625,7 +625,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(retry.request.id).toBe(morning.request.id);
 
     // Same day AFTERNOON is allowed (different session)
-    const afternoon = leaveRequests.create(
+    const afternoon = await leaveRequests.create(
       {
         employeeCode: 'NV013',
         leaveType: 'UNPAID',
@@ -638,7 +638,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(afternoon.outcome).toBe('PENDING_APPROVAL');
 
     // Same day FULL_DAY overlaps with both MORNING and AFTERNOON -> rejected with LEAVE_OVERLAP
-    expect(() =>
+    await expect(
       leaveRequests.create(
         {
           employeeCode: 'NV013',
@@ -649,10 +649,10 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
         },
         ctx!.adminActor,
       ),
-    ).toThrow(/trùng lịch/);
+    ).rejects.toThrow(/trùng lịch/);
 
     // Cross-year annual leave (2026-12-30 .. 2027-01-02 FULL_DAY = 2 days in 2026 + 2 days in 2027)
-    const crossYear = leaveRequests.create(
+    const crossYear = await leaveRequests.create(
       {
         employeeCode: 'NV013',
         leaveType: 'ANNUAL',
@@ -663,10 +663,10 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       },
       ctx.adminActor,
     );
-    const approvedCross = approvals.approve(crossYear.request.id, ctx.adminActor);
+    const approvedCross = await approvals.approve(crossYear.request.id, ctx.adminActor);
     expect(approvedCross.transactions).toHaveLength(2);
-    expect(unitsToDays(balances.getSummary(emp.id, 2026)!.remainingAnnualUnits)).toBe(3);
-    expect(unitsToDays(balances.getSummary(emp.id, 2027)!.remainingAnnualUnits)).toBe(3);
+    expect(unitsToDays((await balances.getSummary(emp.id, 2026))!.remainingAnnualUnits)).toBe(3);
+    expect(unitsToDays((await balances.getSummary(emp.id, 2027))!.remainingAnnualUnits)).toBe(3);
   });
 
   it('14. Hai request duyệt cùng một đơn đồng thời (multi-connection) chỉ trừ phép đúng 1 lần', async () => {
@@ -674,7 +674,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     const dbPath = path.join(tmpDir, 'approve-race.db');
     ctx = await createTestContext({ dbPath });
 
-    const emp = ctx.container.services.employees.create(
+    const emp = await ctx.container.services.employees.create(
       {
         employeeCode: 'NV014',
         fullName: 'Ngô Tất Tố',
@@ -683,7 +683,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       ctx.adminActor,
     );
 
-    const pending = ctx.container.services.leaveRequests.create(
+    const pending = await ctx.container.services.leaveRequests.create(
       {
         employeeCode: 'NV014',
         leaveType: 'ANNUAL',
@@ -715,10 +715,10 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       expect(rejected).toHaveLength(1);
 
       // Balance must be deducted ONCE (10 - 2 = 8 days), and only 1 DEDUCT_ANNUAL transaction exists
-      const summary = ctx.container.services.balances.getSummary(emp.id, 2026)!;
+      const summary = (await ctx.container.services.balances.getSummary(emp.id, 2026)!)!;
       expect(unitsToDays(summary.usedAnnualUnits)).toBe(2);
       expect(unitsToDays(summary.remainingAnnualUnits)).toBe(8);
-      const deductTxs = ctx.container.repositories.balances.listTransactionsForRequest(
+      const deductTxs = await ctx.container.repositories.balances.listTransactionsForRequest(
         pending.request.id,
       );
       expect(deductTxs).toHaveLength(1);
@@ -735,7 +735,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     const { employees, balances, leaveRequests, approvals } = ctx.container.services;
 
     // 2026 has 5 days (enough for 2 days Dec 30–31), but 2027 only has 1 day (insufficient for 2 days Jan 1–2)
-    const emp = employees.create(
+    const emp = await employees.create(
       {
         employeeCode: 'NV015',
         fullName: 'Vũ Trọng Phụng',
@@ -743,13 +743,13 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       },
       ctx.adminActor,
     );
-    balances.createYear(
+    await balances.createYear(
       emp.id,
       { year: 2027, annualLimitDays: 12, monthlyLimitDays: 1, openingBalanceDays: 1 },
       ctx.adminActor,
     );
 
-    const crossYear = leaveRequests.create(
+    const crossYear = await leaveRequests.create(
       {
         employeeCode: 'NV015',
         leaveType: 'ANNUAL',
@@ -761,26 +761,26 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       ctx.adminActor,
     );
 
-    expect(() => approvals.approve(crossYear.request.id, ctx!.adminActor)).toThrow(
+    await expect(approvals.approve(crossYear.request.id, ctx!.adminActor)).rejects.toThrow(
       /Số dư phép năm không đủ/,
     );
 
     // Atomicity check: 2026 deduction MUST be rolled back, request stays PENDING
-    expect(leaveRequests.getById(crossYear.request.id).status).toBe('PENDING');
-    expect(unitsToDays(balances.getSummary(emp.id, 2026)!.remainingAnnualUnits)).toBe(5);
-    expect(unitsToDays(balances.getSummary(emp.id, 2026)!.usedAnnualUnits)).toBe(0);
-    expect(unitsToDays(balances.getSummary(emp.id, 2027)!.remainingAnnualUnits)).toBe(1);
-    expect(ctx.container.repositories.balances.listTransactionsForRequest(crossYear.request.id)).toHaveLength(0);
+    expect((await leaveRequests.getById(crossYear.request.id))!.status).toBe('PENDING');
+    expect(unitsToDays((await balances.getSummary(emp.id, 2026))!.remainingAnnualUnits)).toBe(5);
+    expect(unitsToDays((await balances.getSummary(emp.id, 2026))!.usedAnnualUnits)).toBe(0);
+    expect(unitsToDays((await balances.getSummary(emp.id, 2027))!.remainingAnnualUnits)).toBe(1);
+    expect(await ctx.container.repositories.balances.listTransactionsForRequest(crossYear.request.id)).toHaveLength(0);
   });
 
   it('16. WEEKLY quá khứ chuyển PENDING và khi HCNS duyệt vẫn kiểm tra nghiêm ngặt hạn mức 1 buổi/tuần', async () => {
     ctx = await createTestContext(); // Today is Wednesday 2026-11-18 (week 2026-W47: Mon 16/11 .. Sun 22/11)
     const { employees, leaveRequests, approvals } = ctx.container.services;
 
-    employees.create({ employeeCode: 'NV016', fullName: 'Nam Cao' }, ctx.adminActor);
+    await employees.create({ employeeCode: 'NV016', fullName: 'Nam Cao' }, ctx.adminActor);
 
     // 1. Submit two past-dated WEEKLY requests in week 2026-W47 (Monday 16/11 & Tuesday 17/11)
-    const pastMon = leaveRequests.create(
+    const pastMon = await leaveRequests.create(
       {
         employeeCode: 'NV016',
         leaveType: 'WEEKLY',
@@ -789,7 +789,7 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       },
       ctx.adminActor,
     );
-    const pastTue = leaveRequests.create(
+    const pastTue = await leaveRequests.create(
       {
         employeeCode: 'NV016',
         leaveType: 'WEEKLY',
@@ -802,15 +802,15 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     expect(pastTue.request.status).toBe('PENDING');
 
     // 2. HCNS approves Monday's full-day weekly leave -> succeeds (uses 2/2 units in 2026-W47)
-    const approvedMon = approvals.approve(pastMon.request.id, ctx.adminActor);
+    const approvedMon = await approvals.approve(pastMon.request.id, ctx.adminActor);
     expect(approvedMon.request.status).toBe('APPROVED');
 
     // 3. HCNS tries to approve Tuesday's weekly leave in the same week -> rejected with WEEKLY_LIMIT_EXCEEDED
-    expect(() => approvals.approve(pastTue.request.id, ctx!.adminActor)).toThrow(
+    await expect(approvals.approve(pastTue.request.id, ctx!.adminActor)).rejects.toThrow(
       /đã sử dụng hết hạn mức nghỉ tuần/i,
     );
     // Request remains PENDING so HCNS can reject it with an explanation
-    expect(leaveRequests.getById(pastTue.request.id).status).toBe('PENDING');
+    expect((await leaveRequests.getById(pastTue.request.id))!.status).toBe('PENDING');
   });
 
   it('17. Tự động khởi tạo quỹ phép mặc định (15 ngày/năm, 2 ngày/tháng, cộng dồn tháng sau) và trường phòng ban', async () => {
@@ -818,20 +818,20 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
     const { employees, balances, leaveRequests, approvals } = ctx.container.services;
 
     // Create employee without explicit leaveBalance -> auto-creates 15d/yr, 2d/mo, 15 opening
-    const emp = employees.create(
+    const emp = await employees.create(
       { employeeCode: 'NV017', fullName: 'Lê Thị Phép Mới', department: 'HCNS' },
       ctx.adminActor,
     );
     expect(emp.department).toBe('HCNS');
 
-    const summary = balances.getSummary(emp.id, 2026)!;
+    const summary = (await balances.getSummary(emp.id, 2026))!;
     expect(summary).not.toBeNull();
     expect(summary.annualLimitUnits).toBe(30); // 15 days
     expect(summary.monthlyLimitUnits).toBe(4); // 2 days/month
     expect(summary.remainingAnnualUnits).toBe(30);
 
     // Month 1 (Jan 2026): max 2 days (4 units). 3 days in Jan fails!
-    const jan3Days = leaveRequests.create(
+    const jan3Days = await leaveRequests.create(
       {
         employeeCode: 'NV017',
         leaveType: 'ANNUAL',
@@ -842,12 +842,12 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       },
       ctx.adminActor,
     );
-    expect(() => approvals.approve(jan3Days.request.id, ctx!.adminActor)).toThrow(
+    await expect(approvals.approve(jan3Days.request.id, ctx!.adminActor)).rejects.toThrow(
       /Số dư phép năm không đủ/,
     );
 
     // Month 2 (Feb 2026): 0 used in Jan -> carried over 2 days + Feb 2 days = 4 days available!
-    const feb4Days = leaveRequests.create(
+    const feb4Days = await leaveRequests.create(
       {
         employeeCode: 'NV017',
         leaveType: 'ANNUAL',
@@ -858,8 +858,8 @@ describe('Task 03 – Business Rules & Domain Services (Tests #1–#12)', () => 
       },
       ctx.adminActor,
     );
-    const approvedFeb = approvals.approve(feb4Days.request.id, ctx.adminActor);
+    const approvedFeb = await approvals.approve(feb4Days.request.id, ctx.adminActor);
     expect(approvedFeb.request.status).toBe('APPROVED');
-    expect(balances.getSummary(emp.id, 2026)!.remainingAnnualUnits).toBe(22); // 15 - 4 = 11 days (22 units)
+    expect((await balances.getSummary(emp.id, 2026))!.remainingAnnualUnits).toBe(22); // 15 - 4 = 11 days (22 units)
   });
 });

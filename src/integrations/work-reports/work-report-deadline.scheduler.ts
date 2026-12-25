@@ -140,7 +140,7 @@ export class WorkReportDeadlineScheduler {
     const now = options?.now ?? this.deps.clock.now();
     const ctx = options?.ctx ?? SYSTEM_ACTOR;
 
-    const settings = this.deps.workReports.getDeadlineSettings();
+    const settings = await this.deps.workReports.getDeadlineSettings();
     const todayIso = todayIn(this.deps.businessTimezone, now);
     const nextIso = addDaysIso(todayIso, 1);
 
@@ -191,7 +191,7 @@ export class WorkReportDeadlineScheduler {
     }
 
     if (!force) {
-      const existing = this.deps.workReportRepo.findDeadlineAlert(todayIso, settings.deadlineTime);
+      const existing = await this.deps.workReportRepo.findDeadlineAlert(todayIso, settings.deadlineTime);
       if (existing) {
         return {
           alertDate: todayIso,
@@ -206,12 +206,12 @@ export class WorkReportDeadlineScheduler {
       }
     }
 
-    const statuses = this.deps.workReports.getTeamSubmissionStatuses(todayIso);
+    const statuses = await this.deps.workReports.getTeamSubmissionStatuses(todayIso);
     const incompleteTeams = statuses.filter((s) => !s.isComplete);
 
     if (incompleteTeams.length === 0) {
       if (!force) {
-        this.deps.workReportRepo.upsertDeadlineAlert({
+        await this.deps.workReportRepo.upsertDeadlineAlert({
           id: newId(),
           alertDate: todayIso,
           deadlineTime: settings.deadlineTime,
@@ -239,9 +239,9 @@ export class WorkReportDeadlineScheduler {
       incompleteTeams,
     });
 
-    const targetGroups = this.deps.zaloGroups
-      .list({ isActive: true })
-      .filter((g) => g.groupType === 'WORK_REPORT' || g.groupType === 'BOTH');
+    const targetGroups = (await this.deps.zaloGroups.list({ isActive: true })).filter(
+      (g) => g.groupType === 'WORK_REPORT' || g.groupType === 'BOTH',
+    );
 
     if (targetGroups.length === 0) {
       return {
@@ -256,22 +256,23 @@ export class WorkReportDeadlineScheduler {
       };
     }
 
-    const activeBots = this.deps.zaloBots.list({ isActive: true });
+    const activeBots = await this.deps.zaloBots.list({ isActive: true });
     const fallbackWorkBot =
       activeBots.find((b) => b.botScope === 'WORK_REPORT') ??
       activeBots.find((b) => b.botScope === 'BOTH') ??
-      this.deps.zaloBotManager.getDefaultBot();
+      (await this.deps.zaloBotManager.getDefaultBot());
 
     let sentGroupCount = 0;
     const chunks = splitZaloMessageChunks(message);
 
     for (const group of targetGroups) {
       const bot =
-        (group.botId ? this.deps.zaloBotManager.getBot(group.botId) : null) ?? fallbackWorkBot;
+        (group.botId ? await this.deps.zaloBotManager.getBot(group.botId) : null) ??
+        fallbackWorkBot;
       if (bot && (!bot.isActive || bot.mode === 'disabled')) {
         continue;
       }
-      const client = this.deps.zaloBotManager.getClient(bot?.id);
+      const client = await this.deps.zaloBotManager.getClient(bot?.id);
       try {
         for (const chunk of chunks) {
           await client.sendMessage({ chat_id: group.zaloGroupId, text: chunk });
@@ -291,7 +292,7 @@ export class WorkReportDeadlineScheduler {
     }
 
     if (sentGroupCount > 0) {
-      this.deps.workReportRepo.upsertDeadlineAlert({
+      await this.deps.workReportRepo.upsertDeadlineAlert({
         id: newId(),
         alertDate: todayIso,
         deadlineTime: settings.deadlineTime,
@@ -306,7 +307,7 @@ export class WorkReportDeadlineScheduler {
         sentAt: now.toISOString(),
       });
 
-      this.deps.audit.record(
+      await this.deps.audit.record(
         ctx,
         AUDIT_ACTIONS.WORK_REPORT_DEADLINE_ALERT_SENT,
         { type: 'work_report_deadline_alert', id: `${todayIso}_${settings.deadlineTime}` },

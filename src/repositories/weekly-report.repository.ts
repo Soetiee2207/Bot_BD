@@ -1,4 +1,4 @@
-import type { Db } from '../database/connection.js';
+import type { AsyncDb } from '../database/async-db.js';
 
 export type WeeklyReportStatus = 'GENERATING' | 'COMPLETED' | 'FAILED';
 
@@ -41,7 +41,7 @@ function map(r: WeeklyReportRow): WeeklyReportRecord {
     fileName: r.file_name,
     storagePath: r.storage_path,
     status: r.status,
-    fileSizeBytes: r.file_size_bytes,
+    fileSizeBytes: Number(r.file_size_bytes),
     errorMessage: r.error_message,
     generatedAt: r.generated_at,
     createdAt: r.created_at,
@@ -50,30 +50,32 @@ function map(r: WeeklyReportRow): WeeklyReportRecord {
 }
 
 export class WeeklyReportRepository {
-  constructor(private readonly db: Db) {}
+  constructor(private readonly db: AsyncDb) {}
 
-  findById(id: string): WeeklyReportRecord | null {
-    const row = this.db.prepare('SELECT * FROM weekly_reports WHERE id = ?').get(id) as
-      | WeeklyReportRow
-      | undefined;
+  async findById(id: string): Promise<WeeklyReportRecord | null> {
+    const row = await this.db.queryOne<WeeklyReportRow>(
+      'SELECT * FROM weekly_reports WHERE id = ?',
+      [id],
+    );
     return row ? map(row) : null;
   }
 
-  findByWeekKey(weekKey: string): WeeklyReportRecord | null {
-    const row = this.db.prepare('SELECT * FROM weekly_reports WHERE week_key = ?').get(weekKey) as
-      | WeeklyReportRow
-      | undefined;
+  async findByWeekKey(weekKey: string): Promise<WeeklyReportRecord | null> {
+    const row = await this.db.queryOne<WeeklyReportRow>(
+      'SELECT * FROM weekly_reports WHERE week_key = ?',
+      [weekKey],
+    );
     return row ? map(row) : null;
   }
 
-  listAll(): WeeklyReportRecord[] {
-    const rows = this.db
-      .prepare('SELECT * FROM weekly_reports ORDER BY week_key DESC, created_at DESC')
-      .all() as WeeklyReportRow[];
+  async listAll(): Promise<WeeklyReportRecord[]> {
+    const rows = await this.db.query<WeeklyReportRow>(
+      'SELECT * FROM weekly_reports ORDER BY week_key DESC, created_at DESC',
+    );
     return rows.map(map);
   }
 
-  upsertGenerating(params: {
+  async upsertGenerating(params: {
     id: string;
     weekKey: string;
     weekStart: string;
@@ -81,78 +83,83 @@ export class WeeklyReportRepository {
     fileName: string;
     storagePath: string;
     nowIso: string;
-  }): WeeklyReportRecord {
-    const existing = this.findByWeekKey(params.weekKey);
+  }): Promise<WeeklyReportRecord> {
+    const existing = await this.findByWeekKey(params.weekKey);
     if (existing) {
-      this.db
-        .prepare(
-          `UPDATE weekly_reports
-           SET status = 'GENERATING',
-               file_name = @fileName,
-               storage_path = @storagePath,
-               error_message = NULL,
-               updated_at = @nowIso
-           WHERE id = @id`,
-        )
-        .run({
+      await this.db.execute(
+        `UPDATE weekly_reports
+         SET status = 'GENERATING',
+             file_name = @fileName,
+             storage_path = @storagePath,
+             error_message = NULL,
+             updated_at = @nowIso
+         WHERE id = @id`,
+        {
           id: existing.id,
           fileName: params.fileName,
           storagePath: params.storagePath,
           nowIso: params.nowIso,
-        });
-      return this.findById(existing.id)!;
+        },
+      );
+      return (await this.findById(existing.id))!;
     }
 
-    this.db
-      .prepare(
-        `INSERT INTO weekly_reports (
-           id, week_key, week_start, week_end, file_name, storage_path,
-           status, file_size_bytes, error_message, generated_at, created_at, updated_at
-         ) VALUES (
-           @id, @weekKey, @weekStart, @weekEnd, @fileName, @storagePath,
-           'GENERATING', 0, NULL, NULL, @nowIso, @nowIso
-         )`,
-      )
-      .run(params);
-    return this.findById(params.id)!;
+    await this.db.execute(
+      `INSERT INTO weekly_reports (
+         id, week_key, week_start, week_end, file_name, storage_path,
+         status, file_size_bytes, error_message, generated_at, created_at, updated_at
+       ) VALUES (
+         @id, @weekKey, @weekStart, @weekEnd, @fileName, @storagePath,
+         'GENERATING', 0, NULL, NULL, @nowIso, @nowIso
+       )`,
+      params,
+    );
+    return (await this.findById(params.id))!;
   }
 
-  markCompleted(id: string, fileSizeBytes: number, nowIso: string): WeeklyReportRecord {
-    this.db
-      .prepare(
-        `UPDATE weekly_reports
-         SET status = 'COMPLETED',
-             file_size_bytes = ?,
-             error_message = NULL,
-             generated_at = ?,
-             updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(fileSizeBytes, nowIso, nowIso, id);
-    return this.findById(id)!;
+  async markCompleted(
+    id: string,
+    fileSizeBytes: number,
+    nowIso: string,
+  ): Promise<WeeklyReportRecord> {
+    await this.db.execute(
+      `UPDATE weekly_reports
+       SET status = 'COMPLETED',
+           file_size_bytes = ?,
+           error_message = NULL,
+           generated_at = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      [fileSizeBytes, nowIso, nowIso, id],
+    );
+    return (await this.findById(id))!;
   }
 
-  markFailed(id: string, errorMessage: string, nowIso: string): WeeklyReportRecord {
-    this.db
-      .prepare(
-        `UPDATE weekly_reports
-         SET status = 'FAILED',
-             error_message = ?,
-             updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(errorMessage, nowIso, id);
-    return this.findById(id)!;
+  async markFailed(
+    id: string,
+    errorMessage: string,
+    nowIso: string,
+  ): Promise<WeeklyReportRecord> {
+    await this.db.execute(
+      `UPDATE weekly_reports
+       SET status = 'FAILED',
+           error_message = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      [errorMessage, nowIso, id],
+    );
+    return (await this.findById(id))!;
   }
 
-  findExpiredBefore(cutoffIso: string): WeeklyReportRecord[] {
-    const rows = this.db
-      .prepare('SELECT * FROM weekly_reports WHERE created_at < ?')
-      .all(cutoffIso) as WeeklyReportRow[];
+  async findExpiredBefore(cutoffIso: string): Promise<WeeklyReportRecord[]> {
+    const rows = await this.db.query<WeeklyReportRow>(
+      'SELECT * FROM weekly_reports WHERE created_at < ?',
+      [cutoffIso],
+    );
     return rows.map(map);
   }
 
-  deleteById(id: string): void {
-    this.db.prepare('DELETE FROM weekly_reports WHERE id = ?').run(id);
+  async deleteById(id: string): Promise<void> {
+    await this.db.execute('DELETE FROM weekly_reports WHERE id = ?', [id]);
   }
 }

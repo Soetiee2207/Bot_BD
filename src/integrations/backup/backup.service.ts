@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import type { Db } from '../../database/connection.js';
+import type { AsyncDb } from '../../database/async-db.js';
 import { addDaysIso, todayIn } from '../../domain/calendar.js';
 import { AUDIT_ACTIONS, SYSTEM_ACTOR, type ActorContext, type AuditService } from '../../services/audit.service.js';
 import type { Clock } from '../../shared/clock.js';
@@ -117,13 +117,17 @@ export class BackupService {
   private running = false;
 
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly audit: AuditService,
     private readonly clock: Clock,
     private readonly options: BackupServiceOptions,
     private readonly driveClient?: GoogleDriveClientPort | null,
   ) {
     this.resolvedStorageDir = path.resolve(options.storageDir);
+  }
+
+  isSqliteBackupSupported(): boolean {
+    return this.db.dialect === 'sqlite' && Boolean(this.db.rawSqlite);
   }
 
   getStatus(): BackupStatusDto {
@@ -189,6 +193,10 @@ export class BackupService {
   }
 
   hasBackupForDate(dateIso: string): boolean {
+    if (!this.isSqliteBackupSupported()) {
+      if (!this.lastBackupAt) return false;
+      return todayIn(this.options.businessTimezone, new Date(this.lastBackupAt)) === dateIso;
+    }
     const backups = this.listBackups();
     return backups.some((b) => b.backupDate === dateIso);
   }
@@ -214,16 +222,41 @@ export class BackupService {
       throw new AppError('BACKUP_IN_PROGRESS', 'Đang chạy sao lưu dữ liệu, vui lòng đợi.', 409);
     }
     this.running = true;
-    fs.mkdirSync(this.resolvedStorageDir, { recursive: true });
 
     const now = this.clock.now();
     const todayIso = todayIn(this.options.businessTimezone, now);
+
+    if (this.db.dialect === 'postgres' || !this.db.rawSqlite) {
+      try {
+        const nowIso = now.toISOString();
+        backupLogger.info(
+          { dialect: this.db.dialect },
+          'Skipping SQLite WAL hot backup because DB_DRIVER=postgres (database backups are managed by PostgreSQL/Supabase); mirroring master templates to Google Drive',
+        );
+        await this.mirrorAllMasterTemplates();
+        this.lastBackupAt = nowIso;
+        this.lastBackupFileName = 'postgres-managed';
+        this.lastBackupError = null;
+        return {
+          fileName: 'postgres-managed',
+          backupDate: todayIso,
+          sizeBytes: 0,
+          sha256: null,
+          createdAt: nowIso,
+          mirroredToDriveSyncDir: Boolean(this.options.googleDriveSyncDir),
+        };
+      } finally {
+        this.running = false;
+      }
+    }
+
+    fs.mkdirSync(this.resolvedStorageDir, { recursive: true });
     const fileName = `hrmb_${todayIso}.db`;
     const finalPath = path.join(this.resolvedStorageDir, fileName);
     const tmpPath = path.join(this.resolvedStorageDir, `.tmp-${fileName}-${Date.now()}`);
 
     try {
-      await this.db.backup(tmpPath);
+      await this.db.rawSqlite.backup(tmpPath);
 
       // Verify SQLite integrity of the backup copy before promoting it
       const verifyDb = new Database(tmpPath, { readonly: true });
@@ -250,7 +283,7 @@ export class BackupService {
       await this.mirrorExportedFile('DATABASE_BACKUP', finalPath);
       await this.mirrorAllMasterTemplates();
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.BACKUP_COMPLETED,
         { type: 'backup', id: fileName },
@@ -268,7 +301,12 @@ export class BackupService {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.lastBackupError = msg;
-      this.audit.record(ctx, AUDIT_ACTIONS.BACKUP_FAILED, { type: 'backup', id: fileName }, { error: msg });
+      await this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.BACKUP_FAILED,
+        { type: 'backup', id: fileName },
+        { error: msg },
+      );
       if (fs.existsSync(tmpPath)) {
         try {
           fs.unlinkSync(tmpPath);
@@ -380,10 +418,11 @@ export class BackupService {
       dailyDir,
       dailyCutoffIso,
       'DAILY_REPORT',
-      (d) => {
-        this.db
-          .prepare('UPDATE daily_work_reports SET report_copy_path = NULL WHERE report_date = ?')
-          .run(d);
+      async (d) => {
+        await this.db.execute(
+          'UPDATE daily_work_reports SET report_copy_path = NULL WHERE report_date = ?',
+          [d],
+        );
       },
       () => {
         deletedDriveFiles += 1;
@@ -396,10 +435,11 @@ export class BackupService {
       plansDir,
       dailyCutoffIso,
       'DAILY_PLAN',
-      (d) => {
-        this.db
-          .prepare('UPDATE daily_work_reports SET plan_copy_path = NULL WHERE report_date = ?')
-          .run(d);
+      async (d) => {
+        await this.db.execute(
+          'UPDATE daily_work_reports SET plan_copy_path = NULL WHERE report_date = ?',
+          [d],
+        );
       },
       () => {
         deletedDriveFiles += 1;
@@ -480,7 +520,7 @@ export class BackupService {
       deletedYearlyTimesheetFiles +
       deletedOldDbBackups;
     if (totalDeleted > 0) {
-      this.audit.record(SYSTEM_ACTOR, AUDIT_ACTIONS.RETENTION_CLEANUP_COMPLETED, null, result);
+      await this.audit.record(SYSTEM_ACTOR, AUDIT_ACTIONS.RETENTION_CLEANUP_COMPLETED, null, result);
     }
 
     return result;
@@ -490,7 +530,7 @@ export class BackupService {
     localDir: string,
     cutoffIso: string,
     category: 'DAILY_REPORT' | 'DAILY_PLAN',
-    onLocalDeleted: (isoDate: string) => void,
+    onLocalDeleted: (isoDate: string) => Promise<void> | void,
     onDriveDeleted: () => void,
   ): Promise<number> {
     let deleted = 0;
@@ -506,7 +546,7 @@ export class BackupService {
           fs.unlinkSync(fullPath);
           deleted += 1;
           expiredNames.add(fileName);
-          onLocalDeleted(isoDate);
+          await onLocalDeleted(isoDate);
         } catch {
           // ignore
         }

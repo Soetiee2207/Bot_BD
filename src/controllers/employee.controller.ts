@@ -28,10 +28,17 @@ export class EmployeeController {
           ? { department: scope }
           : request.query;
 
-    const { items, total, page, limit } = this.container.services.employees.search(rawQuery);
-    const compMap = this.container.services.overtime.getBalancesMap(items.map((e) => e.id));
-    const enriched = items.map((e) =>
-      presentEmployee(e, this.container.services.balances.listSummaries(e.id), undefined, compMap.get(e.id)),
+    const { items, total, page, limit } = await this.container.services.employees.search(rawQuery);
+    const compMap = await this.container.services.overtime.getBalancesMap(items.map((e) => e.id));
+    const enriched = await Promise.all(
+      items.map(async (e) =>
+        presentEmployee(
+          e,
+          await this.container.services.balances.listSummaries(e.id),
+          undefined,
+          compMap.get(e.id),
+        ),
+      ),
     );
     return reply.code(200).send({
       data: enriched,
@@ -41,12 +48,12 @@ export class EmployeeController {
 
   detail = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const employee = this.container.services.employees.getById(id);
+    const employee = await this.container.services.employees.getById(id);
     assertDepartmentAccess(request, employee.department);
-    const balances = this.container.services.balances.listSummaries(id);
-    const transactions = this.container.services.balances.listTransactions(id);
-    const compHours = this.container.services.overtime.getBalance(id);
-    const zaloLinks = this.container.services.employees.listZaloLinksByEmployee(id);
+    const balances = await this.container.services.balances.listSummaries(id);
+    const transactions = await this.container.services.balances.listTransactions(id);
+    const compHours = await this.container.services.overtime.getBalance(id);
+    const zaloLinks = await this.container.services.employees.listZaloLinksByEmployee(id);
     return reply.code(200).send({
       data: presentEmployee(employee, balances, transactions, compHours, zaloLinks),
     });
@@ -67,9 +74,9 @@ export class EmployeeController {
       }
       body = { ...obj, department: scope };
     }
-    const employee = this.container.services.employees.create(body, request.actor!);
-    const balances = this.container.services.balances.listSummaries(employee.id);
-    const transactions = this.container.services.balances.listTransactions(employee.id);
+    const employee = await this.container.services.employees.create(body, request.actor!);
+    const balances = await this.container.services.balances.listSummaries(employee.id);
+    const transactions = await this.container.services.balances.listTransactions(employee.id);
     return reply.code(201).send({
       data: presentEmployee(employee, balances, transactions),
     });
@@ -77,7 +84,7 @@ export class EmployeeController {
 
   update = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const existing = this.container.services.employees.getById(id);
+    const existing = await this.container.services.employees.getById(id);
     assertDepartmentAccess(request, existing.department);
 
     const scope = getDepartmentScope(request);
@@ -94,8 +101,8 @@ export class EmployeeController {
       }
     }
 
-    const employee = this.container.services.employees.update(id, request.body, request.actor!);
-    const balances = this.container.services.balances.listSummaries(id);
+    const employee = await this.container.services.employees.update(id, request.body, request.actor!);
+    const balances = await this.container.services.balances.listSummaries(id);
     return reply.code(200).send({
       data: presentEmployee(employee, balances),
     });
@@ -103,17 +110,21 @@ export class EmployeeController {
 
   remove = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const existing = this.container.services.employees.getById(id);
+    const existing = await this.container.services.employees.getById(id);
     assertDepartmentAccess(request, existing.department);
-    this.container.services.employees.delete(id, request.actor!);
+    await this.container.services.employees.delete(id, request.actor!);
     return reply.code(200).send({ ok: true });
   };
 
   createBalanceYear = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const existing = this.container.services.employees.getById(id);
+    const existing = await this.container.services.employees.getById(id);
     assertDepartmentAccess(request, existing.department);
-    const summary = this.container.services.balances.createYear(id, request.body, request.actor!);
+    const summary = await this.container.services.balances.createYear(
+      id,
+      request.body,
+      request.actor!,
+    );
     return reply.code(201).send({
       data: presentBalanceSummary(summary),
     });
@@ -121,9 +132,9 @@ export class EmployeeController {
 
   updateBalanceLimits = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id, year } = parseOrThrow(empYearParamSchema, request.params);
-    const existing = this.container.services.employees.getById(id);
+    const existing = await this.container.services.employees.getById(id);
     assertDepartmentAccess(request, existing.department);
-    const summary = this.container.services.balances.updateLimits(
+    const summary = await this.container.services.balances.updateLimits(
       id,
       year,
       request.body,
@@ -136,9 +147,9 @@ export class EmployeeController {
 
   postBalanceTransaction = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id, year } = parseOrThrow(empYearParamSchema, request.params);
-    const existing = this.container.services.employees.getById(id);
+    const existing = await this.container.services.employees.getById(id);
     assertDepartmentAccess(request, existing.department);
-    const { transaction, summary } = this.container.services.balances.postManualTransaction(
+    const { transaction, summary } = await this.container.services.balances.postManualTransaction(
       id,
       year,
       request.body,

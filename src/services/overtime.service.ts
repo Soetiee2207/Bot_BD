@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import { todayIn } from '../domain/calendar.js';
 import { sameDepartment } from '../domain/department.js';
 import type {
@@ -143,7 +143,7 @@ export class OvertimeService {
   private syncHook: ((employeeId: string, dates: string[]) => void) | null = null;
 
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly overtimeRepo: OvertimeRepository,
     private readonly employees: EmployeeRepository,
     private readonly audit: AuditService,
@@ -165,39 +165,39 @@ export class OvertimeService {
     }
   }
 
-  getBalance(employeeId: string): EmployeeCompHoursSummary {
+  async getBalance(employeeId: string): Promise<EmployeeCompHoursSummary> {
     return this.overtimeRepo.getBalance(employeeId);
   }
 
-  getBalancesMap(employeeIds: string[]): Map<string, EmployeeCompHoursSummary> {
+  async getBalancesMap(employeeIds: string[]): Promise<Map<string, EmployeeCompHoursSummary>> {
     return this.overtimeRepo.getBalancesMap(employeeIds);
   }
 
-  getEmployeeCompHourDetail(employeeId: string): {
+  async getEmployeeCompHourDetail(employeeId: string): Promise<{
     summary: EmployeeCompHoursSummary;
     transactions: CompHourTransaction[];
-  } {
-    const emp = this.employees.findById(employeeId);
+  }> {
+    const emp = await this.employees.findById(employeeId);
     if (!emp) {
       throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
     }
     return {
-      summary: this.overtimeRepo.getBalance(employeeId),
-      transactions: this.overtimeRepo.listTransactions(employeeId),
+      summary: await this.overtimeRepo.getBalance(employeeId),
+      transactions: await this.overtimeRepo.listTransactions(employeeId),
     };
   }
 
-  listRecords(
+  async listRecords(
     rawQuery: unknown,
     options?: { departmentScope?: string | null },
-  ): {
+  ): Promise<{
     items: Array<OvertimeRecord & { employee: Employee | null }>;
     total: number;
     page: number;
     limit: number;
     summary: OvertimeSummaryStats;
     pendingTotal: number;
-  } {
+  }> {
     const q = parseOrThrow(overtimeListQuerySchema, rawQuery ?? {});
     const department = options?.departmentScope?.trim() || undefined;
     const baseFilter = {
@@ -212,7 +212,7 @@ export class OvertimeService {
       exportStatus: q.exportStatus,
     };
 
-    const { items, total } = this.overtimeRepo.listRecords({
+    const { items, total } = await this.overtimeRepo.listRecords({
       ...baseFilter,
       status: q.status,
       sortBy: (q.sortBy ?? 'workDate') as OvertimeSortBy,
@@ -220,19 +220,20 @@ export class OvertimeService {
       limit: q.limit,
       offset: (q.page - 1) * q.limit,
     });
-    const summary = this.overtimeRepo.getSummary(baseFilter);
-    const pendingTotal = this.overtimeRepo.countPending(department);
+    const summary = await this.overtimeRepo.getSummary(baseFilter);
+    const pendingTotal = await this.overtimeRepo.countPending(department);
 
     const empCache = new Map<string, Employee | null>();
-    const enriched = items.map((rec) => {
+    const enriched: Array<OvertimeRecord & { employee: Employee | null }> = [];
+    for (const rec of items) {
       if (!empCache.has(rec.employeeId)) {
-        empCache.set(rec.employeeId, this.employees.findById(rec.employeeId));
+        empCache.set(rec.employeeId, await this.employees.findById(rec.employeeId));
       }
-      return {
+      enriched.push({
         ...rec,
         employee: empCache.get(rec.employeeId) ?? null,
-      };
-    });
+      });
+    }
     return { items: enriched, total, page: q.page, limit: q.limit, summary, pendingTotal };
   }
 
@@ -253,7 +254,7 @@ export class OvertimeService {
     const shouldMarkExported = q.markExported !== 'false';
 
     const department = options?.departmentScope?.trim() || undefined;
-    const { items } = this.overtimeRepo.listRecords({
+    const { items } = await this.overtimeRepo.listRecords({
       employeeId: q.employeeId?.trim() || undefined,
       status: 'APPROVED',
       department,
@@ -277,14 +278,14 @@ export class OvertimeService {
     }
 
     const empCache = new Map<string, Employee | null>();
-    const enriched = items
-      .map((rec) => {
-        if (!empCache.has(rec.employeeId)) {
-          empCache.set(rec.employeeId, this.employees.findById(rec.employeeId));
-        }
-        return { rec, employee: empCache.get(rec.employeeId) ?? null };
-      })
-      .sort((a, b) => {
+    const enriched: Array<{ rec: OvertimeRecord; employee: Employee | null }> = [];
+    for (const rec of items) {
+      if (!empCache.has(rec.employeeId)) {
+        empCache.set(rec.employeeId, await this.employees.findById(rec.employeeId));
+      }
+      enriched.push({ rec, employee: empCache.get(rec.employeeId) ?? null });
+    }
+    enriched.sort((a, b) => {
         const byDate = a.rec.workDate.localeCompare(b.rec.workDate);
         if (byDate !== 0) return byDate;
         const teamA = a.employee?.teamName ?? '';
@@ -325,8 +326,8 @@ export class OvertimeService {
         .map(({ rec }) => rec.id);
       if (idsToMark.length > 0) {
         const nowIso = this.clock.now().toISOString();
-        inImmediateTransaction(this.db, () => {
-          this.overtimeRepo.markExported(idsToMark, nowIso, options?.actorId ?? null);
+        await inAsyncTransaction(this.db, async () => {
+          await this.overtimeRepo.markExported(idsToMark, nowIso, options?.actorId ?? null);
         });
       }
     }
@@ -344,27 +345,27 @@ export class OvertimeService {
     return { buffer, fileName, rowCount: enriched.length };
   }
 
-  resetExportStatus(rawInput: unknown, ctx: ActorContext, options?: { departmentScope?: string | null }): number {
+  async resetExportStatus(rawInput: unknown, ctx: ActorContext, options?: { departmentScope?: string | null }): Promise<number> {
     const { ids } = parseOrThrow(overtimeResetExportSchema, rawInput);
     const uniqueIds = Array.from(new Set(ids));
     const scope = options?.departmentScope?.trim() || null;
 
-    return inImmediateTransaction(this.db, () => {
+    return inAsyncTransaction(this.db, async () => {
       if (scope) {
         for (const id of uniqueIds) {
-          const rec = this.overtimeRepo.findById(id);
+          const rec = await this.overtimeRepo.findById(id);
           if (!rec) {
             throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
           }
-          const emp = this.employees.findById(rec.employeeId);
+          const emp = await this.employees.findById(rec.employeeId);
           if (!sameDepartment(emp?.department, scope)) {
             throw new ForbiddenError('Bạn không có quyền thao tác bản ghi thuộc phòng ban khác.');
           }
         }
       }
-      const resetCount = this.overtimeRepo.resetExported(uniqueIds);
+      const resetCount = await this.overtimeRepo.resetExported(uniqueIds);
       if (resetCount > 0) {
-        this.audit.record(
+        await this.audit.record(
           ctx,
           AUDIT_ACTIONS.OVERTIME_EXPORT_RESET,
           { type: 'overtime_record', id: uniqueIds.length === 1 ? uniqueIds[0]! : 'batch' },
@@ -375,13 +376,13 @@ export class OvertimeService {
     });
   }
 
-  recordBatch(
+  async recordBatch(
     rawInput: unknown,
     ctx: ActorContext,
-  ): {
+  ): Promise<{
     succeeded: OvertimeRecordOutcome[];
     failed: Array<{ employeeCode: string; reason: string }>;
-  } {
+  }> {
     const input = parseOrThrow(overtimeBatchCreateSchema, rawInput);
     const hasStart = typeof input.startTime === 'string' && input.startTime.length > 0;
     const hasEnd = typeof input.endTime === 'string' && input.endTime.length > 0;
@@ -410,7 +411,7 @@ export class OvertimeService {
       throw new ValidationError('Cần nhập khung giờ tăng ca (từ giờ - đến giờ) hoặc số giờ tăng ca.');
     }
 
-    const result = inImmediateTransaction(this.db, () => {
+    const result = await inAsyncTransaction(this.db, async () => {
       const now = this.clock.now().toISOString();
       const seenCodes = new Set<string>();
       const succeeded: OvertimeRecordOutcome[] = [];
@@ -421,7 +422,7 @@ export class OvertimeService {
         if (seenCodes.has(codeKey)) continue;
         seenCodes.add(codeKey);
 
-        const employee = this.employees.findByCode(rawCode);
+        const employee = await this.employees.findByCode(rawCode);
         if (!employee) {
           failed.push({ employeeCode: rawCode, reason: `Không tìm thấy nhân viên mã ${rawCode}.` });
           continue;
@@ -435,7 +436,7 @@ export class OvertimeService {
         }
 
         if (input.sourceMessageId) {
-          const existing = this.overtimeRepo.findBySourceMessageAndEmployee(
+          const existing = await this.overtimeRepo.findBySourceMessageAndEmployee(
             input.source,
             input.sourceMessageId,
             employee.id,
@@ -444,7 +445,7 @@ export class OvertimeService {
             succeeded.push({
               employee,
               record: existing,
-              balance: this.overtimeRepo.getBalance(employee.id),
+              balance: await this.overtimeRepo.getBalance(employee.id),
               duplicate: true,
             });
             continue;
@@ -471,7 +472,7 @@ export class OvertimeService {
           zaloBotId: input.zaloBotId ?? null,
           createdAt: now,
         };
-        this.overtimeRepo.insertRecord(record);
+        await this.overtimeRepo.insertRecord(record);
 
         if (initialStatus === 'APPROVED') {
           const timeRangeLabel = formatOvertimeTimeRange(startTime, endTime);
@@ -487,11 +488,11 @@ export class OvertimeService {
             createdBy: ctx.adminId,
             createdAt: now,
           };
-          this.overtimeRepo.insertTransaction(tx);
+          await this.overtimeRepo.insertTransaction(tx);
         }
 
-        const balance = this.overtimeRepo.getBalance(employee.id);
-        this.audit.record(
+        const balance = await this.overtimeRepo.getBalance(employee.id);
+        await this.audit.record(
           ctx,
           AUDIT_ACTIONS.OVERTIME_RECORDED,
           { type: 'overtime_record', id: record.id },
@@ -530,18 +531,18 @@ export class OvertimeService {
     return ctx.adminId;
   }
 
-  approveRecord(
+  async approveRecord(
     id: string,
     ctx: ActorContext,
-  ): {
+  ): Promise<{
     record: OvertimeRecord;
     employee: Employee;
     balance: EmployeeCompHoursSummary;
-  } {
+  }> {
     const adminId = this.requireAdmin(ctx);
 
-    const out = inImmediateTransaction(this.db, () => {
-      const current = this.overtimeRepo.findById(id);
+    const out = await inAsyncTransaction(this.db, async () => {
+      const current = await this.overtimeRepo.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
       }
@@ -553,7 +554,7 @@ export class OvertimeService {
         );
       }
 
-      const emp = this.employees.findById(current.employeeId);
+      const emp = await this.employees.findById(current.employeeId);
       if (!emp || !emp.isActive) {
         throw new BusinessRuleError(
           'Nhân viên không tồn tại hoặc đã ngừng hoạt động.',
@@ -562,7 +563,7 @@ export class OvertimeService {
       }
 
       const now = this.clock.now().toISOString();
-      const transitioned = this.overtimeRepo.transitionStatus({
+      const transitioned = await this.overtimeRepo.transitionStatus({
         id: current.id,
         expectedStatus: 'PENDING',
         newStatus: 'APPROVED',
@@ -574,7 +575,7 @@ export class OvertimeService {
         throw new ConflictError('Bản ghi tăng ca đã được xử lý trước đó.', 'OVERTIME_ALREADY_DECIDED');
       }
 
-      if (!this.overtimeRepo.hasCreditForOvertimeRecord(current.id)) {
+      if (!(await this.overtimeRepo.hasCreditForOvertimeRecord(current.id))) {
         const timeRangeLabel = formatOvertimeTimeRange(current.startTime, current.endTime);
         const tx: CompHourTransaction = {
           id: newId(),
@@ -588,12 +589,12 @@ export class OvertimeService {
           createdBy: adminId,
           createdAt: now,
         };
-        this.overtimeRepo.insertTransaction(tx);
+        await this.overtimeRepo.insertTransaction(tx);
       }
 
-      const balance = this.overtimeRepo.getBalance(current.employeeId);
-      const updated = this.overtimeRepo.findById(current.id)!;
-      this.audit.record(
+      const balance = await this.overtimeRepo.getBalance(current.employeeId);
+      const updated = (await this.overtimeRepo.findById(current.id))!;
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.OVERTIME_APPROVED,
         { type: 'overtime_record', id: updated.id },
@@ -613,19 +614,19 @@ export class OvertimeService {
     return out;
   }
 
-  rejectRecord(
+  async rejectRecord(
     id: string,
     rawInput: unknown,
     ctx: ActorContext,
-  ): {
+  ): Promise<{
     record: OvertimeRecord;
     employee: Employee | null;
-  } {
+  }> {
     const adminId = this.requireAdmin(ctx);
     const input = parseOrThrow(overtimeRejectSchema, rawInput);
 
-    return inImmediateTransaction(this.db, () => {
-      const current = this.overtimeRepo.findById(id);
+    return inAsyncTransaction(this.db, async () => {
+      const current = await this.overtimeRepo.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
       }
@@ -638,7 +639,7 @@ export class OvertimeService {
       }
 
       const now = this.clock.now().toISOString();
-      const transitioned = this.overtimeRepo.transitionStatus({
+      const transitioned = await this.overtimeRepo.transitionStatus({
         id: current.id,
         expectedStatus: 'PENDING',
         newStatus: 'REJECTED',
@@ -650,9 +651,9 @@ export class OvertimeService {
         throw new ConflictError('Bản ghi tăng ca đã được xử lý trước đó.', 'OVERTIME_ALREADY_DECIDED');
       }
 
-      const updated = this.overtimeRepo.findById(current.id)!;
-      const emp = this.employees.findById(current.employeeId);
-      this.audit.record(
+      const updated = (await this.overtimeRepo.findById(current.id))!;
+      const emp = await this.employees.findById(current.employeeId);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.OVERTIME_REJECTED,
         { type: 'overtime_record', id: updated.id },
@@ -669,11 +670,11 @@ export class OvertimeService {
     });
   }
 
-  batchApprove(
+  async batchApprove(
     rawInput: unknown,
     ctx: ActorContext,
     options?: { departmentScope?: string | null },
-  ): {
+  ): Promise<{
     approved: Array<{
       record: OvertimeRecord;
       employee: Employee;
@@ -682,7 +683,7 @@ export class OvertimeService {
     failed: Array<{ id: string; code: string; message: string }>;
     approvedCount: number;
     failedCount: number;
-  } {
+  }> {
     this.requireAdmin(ctx);
     const { ids } = parseOrThrow(overtimeBatchApproveSchema, rawInput);
     const uniqueIds = Array.from(new Set(ids));
@@ -696,11 +697,11 @@ export class OvertimeService {
     for (const id of uniqueIds) {
       try {
         if (options?.departmentScope) {
-          const current = this.overtimeRepo.findById(id);
+          const current = await this.overtimeRepo.findById(id);
           if (!current) {
             throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
           }
-          const emp = this.employees.findById(current.employeeId);
+          const emp = await this.employees.findById(current.employeeId);
           if (!sameDepartment(options.departmentScope, emp?.department)) {
             throw new ForbiddenError(
               'Bạn không có quyền duyệt bản ghi tăng ca của phòng ban khác.',
@@ -708,7 +709,7 @@ export class OvertimeService {
             );
           }
         }
-        const res = this.approveRecord(id, ctx);
+        const res = await this.approveRecord(id, ctx);
         approved.push(res);
       } catch (err) {
         if (err instanceof AppError) {
@@ -731,20 +732,20 @@ export class OvertimeService {
     };
   }
 
-  adjustCompHours(
+  async adjustCompHours(
     employeeId: string,
     rawInput: unknown,
     ctx: ActorContext,
-  ): { transaction: CompHourTransaction; summary: EmployeeCompHoursSummary } {
+  ): Promise<{ transaction: CompHourTransaction; summary: EmployeeCompHoursSummary }> {
     const input = parseOrThrow(compHourAdjustSchema, rawInput);
     const deltaHours = Math.round(input.deltaHours * 100) / 100;
 
-    return inImmediateTransaction(this.db, () => {
-      const emp = this.employees.findById(employeeId);
+    return inAsyncTransaction(this.db, async () => {
+      const emp = await this.employees.findById(employeeId);
       if (!emp) {
         throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
       }
-      const current = this.overtimeRepo.getBalance(employeeId);
+      const current = await this.overtimeRepo.getBalance(employeeId);
       if (current.availableHours + deltaHours < -0.001) {
         throw new ValidationError(
           `Không thể điều chỉnh giảm ${Math.abs(deltaHours)}h vì nhân viên chỉ còn ${formatCompHoursNumber(current.availableHours)}h nghỉ bù.`,
@@ -762,10 +763,10 @@ export class OvertimeService {
         createdBy: ctx.adminId,
         createdAt: now,
       };
-      this.overtimeRepo.insertTransaction(tx);
-      const summary = this.overtimeRepo.getBalance(employeeId);
+      await this.overtimeRepo.insertTransaction(tx);
+      const summary = await this.overtimeRepo.getBalance(employeeId);
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.COMP_HOURS_ADJUSTED,
         { type: 'employee', id: employeeId },
@@ -781,18 +782,18 @@ export class OvertimeService {
     });
   }
 
-  getById(id: string): OvertimeRecord {
-    const rec = this.overtimeRepo.findById(id);
+  async getById(id: string): Promise<OvertimeRecord> {
+    const rec = await this.overtimeRepo.findById(id);
     if (!rec) {
       throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
     }
     return rec;
   }
 
-  updateRecord(id: string, rawInput: unknown, ctx: ActorContext): OvertimeRecord {
+  async updateRecord(id: string, rawInput: unknown, ctx: ActorContext): Promise<OvertimeRecord> {
     const input = parseOrThrow(overtimeUpdateSchema, rawInput);
-    const { oldWorkDate, updated } = inImmediateTransaction(this.db, () => {
-      const current = this.overtimeRepo.findById(id);
+    const { oldWorkDate, updated } = await inAsyncTransaction(this.db, async () => {
+      const current = await this.overtimeRepo.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
       }
@@ -849,7 +850,7 @@ export class OvertimeService {
       const isApproved = current.status === 'APPROVED';
 
       if (isApproved && deltaHours < 0) {
-        const balance = this.overtimeRepo.getBalance(current.employeeId);
+        const balance = await this.overtimeRepo.getBalance(current.employeeId);
         if (balance.availableHours + deltaHours < -0.001) {
           throw new BusinessRuleError(
             `Không thể giảm số giờ tăng ca xuống ${nextHours}h vì nhân viên chỉ còn ${formatCompHoursNumber(balance.availableHours)}h nghỉ bù khả dụng.`,
@@ -858,7 +859,7 @@ export class OvertimeService {
         }
       }
 
-      this.overtimeRepo.updateRecord({
+      await this.overtimeRepo.updateRecord({
         id,
         workDate: nextWorkDate,
         startTime: nextStartTime,
@@ -879,10 +880,10 @@ export class OvertimeService {
           createdBy: ctx.adminId,
           createdAt: this.clock.now().toISOString(),
         };
-        this.overtimeRepo.insertTransaction(tx);
+        await this.overtimeRepo.insertTransaction(tx);
       }
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.OVERTIME_UPDATED,
         { type: 'overtime_record', id },
@@ -905,7 +906,7 @@ export class OvertimeService {
         },
       );
 
-      return { oldWorkDate: current.workDate, updated: this.overtimeRepo.findById(id)! };
+      return { oldWorkDate: current.workDate, updated: (await this.overtimeRepo.findById(id))! };
     });
 
     if (updated.status === 'APPROVED') {
@@ -914,15 +915,15 @@ export class OvertimeService {
     return updated;
   }
 
-  deleteRecord(id: string, ctx: ActorContext): OvertimeRecord {
-    const deleted = inImmediateTransaction(this.db, () => {
-      const current = this.overtimeRepo.findById(id);
+  async deleteRecord(id: string, ctx: ActorContext): Promise<OvertimeRecord> {
+    const deleted = await inAsyncTransaction(this.db, async () => {
+      const current = await this.overtimeRepo.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
       }
 
       if (current.status === 'APPROVED') {
-        const balance = this.overtimeRepo.getBalance(current.employeeId);
+        const balance = await this.overtimeRepo.getBalance(current.employeeId);
         if (balance.availableHours - current.hours < -0.001) {
           throw new BusinessRuleError(
             `Không thể xóa bản ghi tăng ca ${current.hours}h vì nhân viên đã dùng quỹ nghỉ bù (chỉ còn ${formatCompHoursNumber(balance.availableHours)}h).`,
@@ -940,11 +941,11 @@ export class OvertimeService {
           createdBy: ctx.adminId,
           createdAt: this.clock.now().toISOString(),
         };
-        this.overtimeRepo.insertTransaction(tx);
+        await this.overtimeRepo.insertTransaction(tx);
       }
-      this.overtimeRepo.softDeleteRecord(id);
+      await this.overtimeRepo.softDeleteRecord(id);
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.OVERTIME_DELETED,
         { type: 'overtime_record', id },
@@ -966,7 +967,7 @@ export class OvertimeService {
   }
 
   /** Must be called inside the caller's `BEGIN IMMEDIATE` approval transaction. */
-  deductOnLeaveApproval(request: LeaveRequest, ctx: ActorContext): void {
+  async deductOnLeaveApproval(request: LeaveRequest, ctx: ActorContext): Promise<void> {
     if (request.leaveType !== 'COMPENSATORY' || !request.compHours || request.compHours <= 0) {
       return;
     }
@@ -974,11 +975,11 @@ export class OvertimeService {
     if (!isCompHoursEnforced(request.startDate)) {
       return;
     }
-    if (this.overtimeRepo.hasDeductionForLeaveRequest(request.id)) {
+    if (await this.overtimeRepo.hasDeductionForLeaveRequest(request.id)) {
       return;
     }
 
-    const balance = this.overtimeRepo.getBalance(request.employeeId);
+    const balance = await this.overtimeRepo.getBalance(request.employeeId);
     if (balance.availableHours + 0.001 < request.compHours) {
       throw new BusinessRuleError(
         `Số giờ nghỉ bù không đủ (còn ${formatCompHoursNumber(balance.availableHours)}h, yêu cầu ${formatCompHoursNumber(request.compHours)}h).`,
@@ -1000,20 +1001,22 @@ export class OvertimeService {
       createdBy: ctx.adminId,
       createdAt: this.clock.now().toISOString(),
     };
-    this.overtimeRepo.insertTransaction(tx);
+    await this.overtimeRepo.insertTransaction(tx);
   }
 
   /**
    * Adjusts compensatory hours when an APPROVED leave request is edited by admin.
    * Must run inside the caller's `BEGIN IMMEDIATE` transaction.
    */
-  recalculateForLeaveUpdate(
+  async recalculateForLeaveUpdate(
     oldReq: LeaveRequest,
     newReq: LeaveRequest,
     ctx: ActorContext,
-  ): void {
+  ): Promise<void> {
     const oldDeducted =
-      oldReq.leaveType === 'COMPENSATORY' ? this.overtimeRepo.netDeductedForLeaveRequest(oldReq.id) : 0;
+      oldReq.leaveType === 'COMPENSATORY'
+        ? await this.overtimeRepo.netDeductedForLeaveRequest(oldReq.id)
+        : 0;
     const newNeeded =
       newReq.leaveType === 'COMPENSATORY' &&
       newReq.compHours &&
@@ -1025,7 +1028,7 @@ export class OvertimeService {
     if (Math.abs(deltaHours) < 0.001) return;
 
     if (deltaHours < 0) {
-      const balance = this.overtimeRepo.getBalance(newReq.employeeId);
+      const balance = await this.overtimeRepo.getBalance(newReq.employeeId);
       if (balance.availableHours + deltaHours < -0.001) {
         throw new BusinessRuleError(
           `Số giờ nghỉ bù không đủ (còn ${formatCompHoursNumber(balance.availableHours)}h khả dụng, cần thêm ${formatCompHoursNumber(-deltaHours)}h).`,
@@ -1044,15 +1047,15 @@ export class OvertimeService {
       createdBy: ctx.adminId,
       createdAt: this.clock.now().toISOString(),
     };
-    this.overtimeRepo.insertTransaction(tx);
+    await this.overtimeRepo.insertTransaction(tx);
   }
 
   /** Must be called inside the caller's `BEGIN IMMEDIATE` cancel/delete transaction. */
-  refundOnLeaveCancel(request: LeaveRequest, ctx: ActorContext): void {
+  async refundOnLeaveCancel(request: LeaveRequest, ctx: ActorContext): Promise<void> {
     if (request.leaveType !== 'COMPENSATORY') {
       return;
     }
-    const deducted = this.overtimeRepo.netDeductedForLeaveRequest(request.id);
+    const deducted = await this.overtimeRepo.netDeductedForLeaveRequest(request.id);
     if (deducted <= 0.001) {
       return;
     }
@@ -1067,6 +1070,6 @@ export class OvertimeService {
       createdBy: ctx.adminId,
       createdAt: this.clock.now().toISOString(),
     };
-    this.overtimeRepo.insertTransaction(tx);
+    await this.overtimeRepo.insertTransaction(tx);
   }
 }

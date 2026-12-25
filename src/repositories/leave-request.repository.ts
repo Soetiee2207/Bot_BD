@@ -1,4 +1,4 @@
-import type { Db } from '../database/connection.js';
+import type { AsyncDb } from '../database/async-db.js';
 import type { LeaveRequest } from '../domain/entities.js';
 import type { LeaveSession, LeaveSource, LeaveStatus, LeaveType } from '../domain/leave.js';
 
@@ -42,9 +42,9 @@ function map(r: LeaveRequestRow): LeaveRequest {
     session: r.session,
     startDate: r.start_date,
     endDate: r.end_date,
-    dayCount: r.day_count,
-    durationUnits: r.duration_units,
-    compHours: r.comp_hours ?? null,
+    dayCount: Number(r.day_count),
+    durationUnits: Number(r.duration_units),
+    compHours: r.comp_hours === null || r.comp_hours === undefined ? null : Number(r.comp_hours),
     weekKey: r.week_key,
     reason: r.reason,
     status: r.status,
@@ -73,167 +73,177 @@ export interface LeaveRequestFilter {
 }
 
 export class LeaveRequestRepository {
-  constructor(private readonly db: Db) {}
+  constructor(private readonly db: AsyncDb) {}
 
-  insert(r: LeaveRequest): void {
-    this.db
-      .prepare(
-        `INSERT INTO leave_requests (
-           id, employee_id, zalo_group_id, zalo_bot_id, source, source_message_id, raw_message, leave_type, session,
-           start_date, end_date, day_count, duration_units, comp_hours, week_key, reason, status,
-           decided_by, decided_at, rejection_reason, created_at, updated_at)
-         VALUES (
-           @id, @employeeId, @zaloGroupId, @zaloBotId, @source, @sourceMessageId, @rawMessage, @leaveType, @session,
-           @startDate, @endDate, @dayCount, @durationUnits, @compHours, @weekKey, @reason, @status,
-           @decidedBy, @decidedAt, @rejectionReason, @createdAt, @updatedAt)`,
-      )
-      .run({ ...r, zaloBotId: r.zaloBotId ?? null, compHours: r.compHours ?? null });
+  async insert(r: LeaveRequest): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO leave_requests (
+         id, employee_id, zalo_group_id, zalo_bot_id, source, source_message_id, raw_message, leave_type, session,
+         start_date, end_date, day_count, duration_units, comp_hours, week_key, reason, status,
+         decided_by, decided_at, rejection_reason, created_at, updated_at)
+       VALUES (
+         @id, @employeeId, @zaloGroupId, @zaloBotId, @source, @sourceMessageId, @rawMessage, @leaveType, @session,
+         @startDate, @endDate, @dayCount, @durationUnits, @compHours, @weekKey, @reason, @status,
+         @decidedBy, @decidedAt, @rejectionReason, @createdAt, @updatedAt)`,
+      { ...r, zaloBotId: r.zaloBotId ?? null, compHours: r.compHours ?? null },
+    );
   }
 
-  findById(id: string): LeaveRequest | null {
-    const row = this.db
-      .prepare('SELECT * FROM leave_requests WHERE id = ? AND is_deleted = 0')
-      .get(id) as LeaveRequestRow | undefined;
+  async findById(id: string): Promise<LeaveRequest | null> {
+    const row = await this.db.queryOne<LeaveRequestRow>(
+      'SELECT * FROM leave_requests WHERE id = ? AND is_deleted = 0',
+      [id],
+    );
     return row ? map(row) : null;
   }
 
-  findBySourceMessage(source: LeaveSource, sourceMessageId: string): LeaveRequest | null {
-    const row = this.db
-      .prepare('SELECT * FROM leave_requests WHERE source = ? AND source_message_id = ? AND is_deleted = 0')
-      .get(source, sourceMessageId) as LeaveRequestRow | undefined;
+  async findBySourceMessage(
+    source: LeaveSource,
+    sourceMessageId: string,
+  ): Promise<LeaveRequest | null> {
+    const row = await this.db.queryOne<LeaveRequestRow>(
+      'SELECT * FROM leave_requests WHERE source = ? AND source_message_id = ? AND is_deleted = 0',
+      [source, sourceMessageId],
+    );
     return row ? map(row) : null;
   }
 
-  zaloGroupExists(id: string): boolean {
-    return this.db.prepare('SELECT 1 FROM zalo_groups WHERE id = ?').get(id) !== undefined;
+  async zaloGroupExists(id: string): Promise<boolean> {
+    const row = await this.db.queryOne('SELECT 1 FROM zalo_groups WHERE id = ?', [id]);
+    return row !== null;
   }
 
   /** Active (non-rejected) requests of an employee overlapping [start, end]. */
-  findActiveOverlapping(employeeId: string, start: string, end: string): LeaveRequest[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM leave_requests
-         WHERE employee_id = ? AND is_deleted = 0 AND status IN ('SUBMITTED', 'PENDING', 'APPROVED')
-           AND start_date <= ? AND end_date >= ?`,
-      )
-      .all(employeeId, end, start) as LeaveRequestRow[];
+  async findActiveOverlapping(
+    employeeId: string,
+    start: string,
+    end: string,
+  ): Promise<LeaveRequest[]> {
+    const rows = await this.db.query<LeaveRequestRow>(
+      `SELECT * FROM leave_requests
+       WHERE employee_id = ? AND is_deleted = 0 AND status IN ('SUBMITTED', 'PENDING', 'APPROVED')
+         AND start_date <= ? AND end_date >= ?`,
+      [employeeId, end, start],
+    );
     return rows.map(map);
   }
 
-  countApprovedWeekly(employeeId: string, weekKey: string): number {
-    const row = this.db
-      .prepare(
-        `SELECT COUNT(*) AS c FROM leave_requests
-         WHERE employee_id = ? AND is_deleted = 0 AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ?`,
-      )
-      .get(employeeId, weekKey) as { c: number };
-    return row.c;
+  async countApprovedWeekly(employeeId: string, weekKey: string): Promise<number> {
+    const row = await this.db.queryOne<{ c: string }>(
+      `SELECT COUNT(*)::text AS c FROM leave_requests
+       WHERE employee_id = ? AND is_deleted = 0 AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ?`,
+      [employeeId, weekKey],
+    );
+    return Number(row?.c ?? 0);
   }
 
-  sumApprovedWeeklyUnits(employeeId: string, weekKey: string): number {
-    const row = this.db
-      .prepare(
-        `SELECT COALESCE(SUM(duration_units), 0) AS total FROM leave_requests
-         WHERE employee_id = ? AND is_deleted = 0 AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ?`,
-      )
-      .get(employeeId, weekKey) as { total: number };
-    return row.total;
+  async sumApprovedWeeklyUnits(employeeId: string, weekKey: string): Promise<number> {
+    const row = await this.db.queryOne<{ total: string }>(
+      `SELECT COALESCE(SUM(duration_units), 0)::text AS total FROM leave_requests
+       WHERE employee_id = ? AND is_deleted = 0 AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ?`,
+      [employeeId, weekKey],
+    );
+    return Number(row?.total ?? 0);
   }
 
-  sumApprovedWeeklyUnitsExcluding(employeeId: string, weekKey: string, excludeId: string): number {
-    const row = this.db
-      .prepare(
-        `SELECT COALESCE(SUM(duration_units), 0) AS total FROM leave_requests
-         WHERE employee_id = ? AND is_deleted = 0 AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ? AND id <> ?`,
-      )
-      .get(employeeId, weekKey, excludeId) as { total: number };
-    return row.total;
+  async sumApprovedWeeklyUnitsExcluding(
+    employeeId: string,
+    weekKey: string,
+    excludeId: string,
+  ): Promise<number> {
+    const row = await this.db.queryOne<{ total: string }>(
+      `SELECT COALESCE(SUM(duration_units), 0)::text AS total FROM leave_requests
+       WHERE employee_id = ? AND is_deleted = 0 AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ? AND id <> ?`,
+      [employeeId, weekKey, excludeId],
+    );
+    return Number(row?.total ?? 0);
   }
 
-  sumPendingAnnualUnitsForYear(employeeId: string, year: number): number {
+  async sumPendingAnnualUnitsForYear(employeeId: string, year: number): Promise<number> {
     const yearStart = `${year}-01-01`;
     const yearEnd = `${year}-12-31`;
-    const row = this.db
-      .prepare(
-        `SELECT COALESCE(SUM(
-           (CAST(julianday(MIN(end_date, ?)) - julianday(MAX(start_date, ?)) AS INTEGER) + 1)
-           * (CASE session WHEN 'FULL_DAY' THEN 2 ELSE 1 END)
-         ), 0) AS total
-         FROM leave_requests
-         WHERE employee_id = ?
-           AND is_deleted = 0
-           AND leave_type = 'ANNUAL'
-           AND status IN ('SUBMITTED', 'PENDING')
-           AND start_date <= ?
-           AND end_date >= ?`,
-      )
-      .get(yearEnd, yearStart, employeeId, yearEnd, yearStart) as { total: number };
-    return row.total;
+    const overlapDaysExpr =
+      this.db.dialect === 'postgres'
+        ? '((LEAST(end_date::date, ?::date) - GREATEST(start_date::date, ?::date)) + 1)'
+        : '(CAST(julianday(MIN(end_date, ?)) - julianday(MAX(start_date, ?)) AS INTEGER) + 1)';
+    const row = await this.db.queryOne<{ total: string | number }>(
+      `SELECT COALESCE(SUM(
+         ${overlapDaysExpr}
+         * (CASE session WHEN 'FULL_DAY' THEN 2 ELSE 1 END)
+       ), 0)::text AS total
+       FROM leave_requests
+       WHERE employee_id = ?
+         AND is_deleted = 0
+         AND leave_type = 'ANNUAL'
+         AND status IN ('SUBMITTED', 'PENDING')
+         AND start_date <= ?
+         AND end_date >= ?`,
+      [yearEnd, yearStart, employeeId, yearEnd, yearStart],
+    );
+    return Number(row?.total ?? 0);
   }
 
-  countPendingForEmployee(employeeId: string): number {
-    const row = this.db
-      .prepare(
-        `SELECT COUNT(*) AS c FROM leave_requests
-         WHERE employee_id = ? AND is_deleted = 0 AND status IN ('SUBMITTED', 'PENDING')`,
-      )
-      .get(employeeId) as { c: number };
-    return row.c;
+  async countPendingForEmployee(employeeId: string): Promise<number> {
+    const row = await this.db.queryOne<{ c: string }>(
+      `SELECT COUNT(*)::text AS c FROM leave_requests
+       WHERE employee_id = ? AND is_deleted = 0 AND status IN ('SUBMITTED', 'PENDING')`,
+      [employeeId],
+    );
+    return Number(row?.c ?? 0);
   }
 
-  countApprovedWeeklyExcluding(employeeId: string, weekKey: string, excludeId: string): number {
-    const row = this.db
-      .prepare(
-        `SELECT COUNT(*) AS c FROM leave_requests
-         WHERE employee_id = ? AND is_deleted = 0 AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ? AND id <> ?`,
-      )
-      .get(employeeId, weekKey, excludeId) as { c: number };
-    return row.c;
+  async countApprovedWeeklyExcluding(
+    employeeId: string,
+    weekKey: string,
+    excludeId: string,
+  ): Promise<number> {
+    const row = await this.db.queryOne<{ c: string }>(
+      `SELECT COUNT(*)::text AS c FROM leave_requests
+       WHERE employee_id = ? AND is_deleted = 0 AND leave_type = 'WEEKLY' AND status = 'APPROVED' AND week_key = ? AND id <> ?`,
+      [employeeId, weekKey, excludeId],
+    );
+    return Number(row?.c ?? 0);
   }
 
-  findAmendCandidate(
+  async findAmendCandidate(
     employeeId: string,
     leaveType: LeaveType,
     startDate: string,
     endDate: string,
     session: LeaveSession,
-  ): LeaveRequest | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM leave_requests
-         WHERE employee_id = ? AND is_deleted = 0 AND leave_type = ? AND start_date = ? AND end_date = ? AND session = ?
-           AND status IN ('SUBMITTED', 'PENDING', 'APPROVED')
-         ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'SUBMITTED' THEN 1 ELSE 2 END, created_at DESC
-         LIMIT 1`,
-      )
-      .get(employeeId, leaveType, startDate, endDate, session) as LeaveRequestRow | undefined;
+  ): Promise<LeaveRequest | null> {
+    const row = await this.db.queryOne<LeaveRequestRow>(
+      `SELECT * FROM leave_requests
+       WHERE employee_id = ? AND is_deleted = 0 AND leave_type = ? AND start_date = ? AND end_date = ? AND session = ?
+         AND status IN ('SUBMITTED', 'PENDING', 'APPROVED')
+       ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'SUBMITTED' THEN 1 ELSE 2 END, created_at DESC
+       LIMIT 1`,
+      [employeeId, leaveType, startDate, endDate, session],
+    );
     return row ? map(row) : null;
   }
 
-  findCancelCandidates(
+  async findCancelCandidates(
     employeeId: string,
     leaveType: LeaveType,
     startDate: string,
     endDate: string,
     session: LeaveSession | null,
-  ): LeaveRequest[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM leave_requests
-         WHERE employee_id = ? AND is_deleted = 0 AND leave_type = ? AND start_date = ? AND end_date = ?
-           AND status IN ('SUBMITTED', 'PENDING', 'APPROVED')
-           ${session ? 'AND session = ?' : ''}
-         ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'SUBMITTED' THEN 1 ELSE 2 END, created_at DESC`,
-      )
-      .all(
-        ...(session
-          ? [employeeId, leaveType, startDate, endDate, session]
-          : [employeeId, leaveType, startDate, endDate]),
-      ) as LeaveRequestRow[];
+  ): Promise<LeaveRequest[]> {
+    const rows = await this.db.query<LeaveRequestRow>(
+      `SELECT * FROM leave_requests
+       WHERE employee_id = ? AND is_deleted = 0 AND leave_type = ? AND start_date = ? AND end_date = ?
+         AND status IN ('SUBMITTED', 'PENDING', 'APPROVED')
+         ${session ? 'AND session = ?' : ''}
+       ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'SUBMITTED' THEN 1 ELSE 2 END, created_at DESC`,
+      session
+        ? [employeeId, leaveType, startDate, endDate, session]
+        : [employeeId, leaveType, startDate, endDate],
+    );
     return rows.map(map);
   }
 
-  updateAdminFields(params: {
+  async updateAdminFields(params: {
     id: string;
     leaveType: LeaveType;
     session: LeaveSession;
@@ -246,63 +256,58 @@ export class LeaveRequestRepository {
     reason: string | null;
     resetExport?: boolean;
     updatedAt: string;
-  }): void {
-    this.db
-      .prepare(
-        `UPDATE leave_requests
-         SET leave_type = @leaveType,
-             session = @session,
-             start_date = @startDate,
-             end_date = @endDate,
-             day_count = @dayCount,
-             duration_units = @durationUnits,
-             comp_hours = @compHours,
-             week_key = @weekKey,
-             reason = @reason,
-             exported_at = CASE WHEN @resetExport = 1 THEN NULL ELSE exported_at END,
-             exported_by = CASE WHEN @resetExport = 1 THEN NULL ELSE exported_by END,
-             updated_at = @updatedAt
-         WHERE id = @id`,
-      )
-      .run({
-        ...params,
-        resetExport: params.resetExport ? 1 : 0,
-      });
+  }): Promise<void> {
+    await this.db.execute(
+      `UPDATE leave_requests
+       SET leave_type = @leaveType,
+           session = @session,
+           start_date = @startDate,
+           end_date = @endDate,
+           day_count = @dayCount,
+           duration_units = @durationUnits,
+           comp_hours = @compHours,
+           week_key = @weekKey,
+           reason = @reason,
+           exported_at = CASE WHEN @resetExport = 1 THEN NULL ELSE exported_at END,
+           exported_by = CASE WHEN @resetExport = 1 THEN NULL ELSE exported_by END,
+           updated_at = @updatedAt
+       WHERE id = @id`,
+      { ...params, resetExport: params.resetExport ? 1 : 0 },
+    );
   }
 
-  markExported(ids: string[], exportedAt: string, exportedBy: string | null): number {
+  async markExported(ids: string[], exportedAt: string, exportedBy: string | null): Promise<number> {
     if (ids.length === 0) return 0;
     const placeholders = ids.map(() => '?').join(', ');
-    const res = this.db
-      .prepare(
-        `UPDATE leave_requests
-         SET exported_at = ?, exported_by = ?
-         WHERE id IN (${placeholders}) AND status = 'APPROVED' AND is_deleted = 0`,
-      )
-      .run(exportedAt, exportedBy, ...ids);
-    return res.changes;
+    const res = await this.db.execute(
+      `UPDATE leave_requests
+       SET exported_at = ?, exported_by = ?
+       WHERE id IN (${placeholders}) AND status = 'APPROVED' AND is_deleted = 0`,
+      [exportedAt, exportedBy, ...ids],
+    );
+    return res.rowCount;
   }
 
-  resetExported(ids: string[]): number {
+  async resetExported(ids: string[]): Promise<number> {
     if (ids.length === 0) return 0;
     const placeholders = ids.map(() => '?').join(', ');
-    const res = this.db
-      .prepare(
-        `UPDATE leave_requests
-         SET exported_at = NULL, exported_by = NULL
-         WHERE id IN (${placeholders}) AND is_deleted = 0`,
-      )
-      .run(...ids);
-    return res.changes;
+    const res = await this.db.execute(
+      `UPDATE leave_requests
+       SET exported_at = NULL, exported_by = NULL
+       WHERE id IN (${placeholders}) AND is_deleted = 0`,
+      [...ids],
+    );
+    return res.rowCount;
   }
 
-  softDelete(id: string, updatedAt: string): void {
-    this.db
-      .prepare('UPDATE leave_requests SET is_deleted = 1, updated_at = ? WHERE id = ?')
-      .run(updatedAt, id);
+  async softDelete(id: string, updatedAt: string): Promise<void> {
+    await this.db.execute('UPDATE leave_requests SET is_deleted = 1, updated_at = ? WHERE id = ?', [
+      updatedAt,
+      id,
+    ]);
   }
 
-  updateSchedule(params: {
+  async updateSchedule(params: {
     id: string;
     startDate: string;
     endDate: string;
@@ -311,46 +316,44 @@ export class LeaveRequestRepository {
     durationUnits: number;
     weekKey: string | null;
     updatedAt: string;
-  }): void {
-    this.db
-      .prepare(
-        `UPDATE leave_requests
-         SET start_date = @startDate,
-             end_date = @endDate,
-             session = @session,
-             day_count = @dayCount,
-             duration_units = @durationUnits,
-             week_key = @weekKey,
-             updated_at = @updatedAt
-         WHERE id = @id`,
-      )
-      .run(params);
+  }): Promise<void> {
+    await this.db.execute(
+      `UPDATE leave_requests
+       SET start_date = @startDate,
+           end_date = @endDate,
+           session = @session,
+           day_count = @dayCount,
+           duration_units = @durationUnits,
+           week_key = @weekKey,
+           updated_at = @updatedAt
+       WHERE id = @id`,
+      { ...params },
+    );
   }
 
   /**
    * Conditional status transition. Returns true only if the row was still in
    * `expectedStatus` (optimistic guard against double processing).
    */
-  transitionStatus(params: {
+  async transitionStatus(params: {
     id: string;
     expectedStatus: LeaveStatus;
     newStatus: LeaveStatus;
     decidedBy: string | null;
     decidedAt: string;
     rejectionReason: string | null;
-  }): boolean {
-    const res = this.db
-      .prepare(
-        `UPDATE leave_requests
-         SET status = @newStatus, decided_by = @decidedBy, decided_at = @decidedAt,
-             rejection_reason = @rejectionReason, updated_at = @decidedAt
-         WHERE id = @id AND status = @expectedStatus`,
-      )
-      .run(params);
-    return res.changes === 1;
+  }): Promise<boolean> {
+    const res = await this.db.execute(
+      `UPDATE leave_requests
+       SET status = @newStatus, decided_by = @decidedBy, decided_at = @decidedAt,
+           rejection_reason = @rejectionReason, updated_at = @decidedAt
+       WHERE id = @id AND status = @expectedStatus`,
+      { ...params },
+    );
+    return res.rowCount === 1;
   }
 
-  list(f: LeaveRequestFilter): { items: LeaveRequest[]; total: number } {
+  async list(f: LeaveRequestFilter): Promise<{ items: LeaveRequest[]; total: number }> {
     const where: string[] = ['lr.is_deleted = 0'];
     const params: Record<string, unknown> = { limit: f.limit, offset: f.offset };
     if (f.status) {
@@ -388,17 +391,16 @@ export class LeaveRequestRepository {
     }
     const joinSql = f.department || f.position ? 'JOIN employees e ON e.id = lr.employee_id' : '';
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-    const total = (
-      this.db
-        .prepare(`SELECT COUNT(*) AS c FROM leave_requests lr ${joinSql} ${whereSql}`)
-        .get(params) as { c: number }
-    ).c;
-    const rows = this.db
-      .prepare(
-        `SELECT lr.* FROM leave_requests lr ${joinSql} ${whereSql}
-         ORDER BY lr.created_at DESC, lr.rowid DESC LIMIT @limit OFFSET @offset`,
-      )
-      .all(params) as LeaveRequestRow[];
+    const countRow = await this.db.queryOne<{ c: string }>(
+      `SELECT COUNT(*)::text AS c FROM leave_requests lr ${joinSql} ${whereSql}`,
+      params,
+    );
+    const total = Number(countRow?.c ?? 0);
+    const rows = await this.db.query<LeaveRequestRow>(
+      `SELECT lr.* FROM leave_requests lr ${joinSql} ${whereSql}
+       ORDER BY lr.created_at DESC, lr.id DESC LIMIT @limit OFFSET @offset`,
+      params,
+    );
     return { items: rows.map(map), total };
   }
 }

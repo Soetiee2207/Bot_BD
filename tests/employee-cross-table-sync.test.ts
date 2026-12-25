@@ -60,7 +60,7 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
     );
 
     // Seed an existing template employee so we can verify edit & deactivate sync
-    const empThuy = ctx.container.services.employees.create(
+    const empThuy = await ctx.container.services.employees.create(
       {
         employeeCode: '2002',
         fullName: 'Nguyễn Xuân Thuỷ',
@@ -72,7 +72,7 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
     );
 
     // 1. Add a BRAND NEW employee not in Book1.xlsx
-    const empNew = ctx.container.services.employees.create(
+    const empNew = await ctx.container.services.employees.create(
       {
         employeeCode: '9901',
         fullName: 'Trần Văn Mới',
@@ -82,7 +82,7 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
       },
       ctx.adminActor,
     );
-    ctx.container.services.balances.postManualTransaction(
+    await ctx.container.services.balances.postManualTransaction(
       empNew.id,
       2026,
       { type: 'ADJUSTMENT', amountDays: 10, notes: 'Seed balance' },
@@ -108,13 +108,13 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
     ]);
 
     // Check weekly off detection includes new employee on Sunday (W52) and Saturday (odd week W53)
-    const offSunW52 = ctx.container.services.workSchedules.getWeeklyOffEmployeesForDate('2026-12-27');
+    const offSunW52 = await ctx.container.services.workSchedules.getWeeklyOffEmployeesForDate('2026-12-27');
     expect(offSunW52.some((e) => e.employeeCode === '9901')).toBe(true);
-    const offSatW53 = ctx.container.services.workSchedules.getWeeklyOffEmployeesForDate('2027-01-02');
+    const offSatW53 = await ctx.container.services.workSchedules.getWeeklyOffEmployeesForDate('2027-01-02');
     expect(offSatW53.some((e) => e.employeeCode === '9901')).toBe(true);
 
     // Approve NP on Mon 2026-12-21 for 9901 -> visible in Web view AND exported Excel (pink fill FFF5B7C0)
-    const rNp = ctx.container.services.leaveRequests.create(
+    const rNp = await ctx.container.services.leaveRequests.create(
       {
         employeeCode: '9901',
         leaveType: 'ANNUAL',
@@ -124,7 +124,7 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
       },
       ctx.adminActor,
     );
-    ctx.container.services.approvals.approve(rNp.request.id, ctx.adminActor);
+    await ctx.container.services.approvals.approve(rNp.request.id, ctx.adminActor);
 
     const w52AfterLeave = await ctx.container.services.workSchedules.getWeekView({
       department: 'BD',
@@ -178,7 +178,7 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
     expect(cqHc?.totalEmployees).toBeGreaterThanOrEqual(1);
 
     // 2. Edit name of existing template employee -> syncs to both WorkSchedule and Timesheet
-    ctx.container.services.employees.update(
+    await ctx.container.services.employees.update(
       empThuy.id,
       { fullName: 'Nguyễn Xuân Thuỷ Đã Sửa' },
       ctx.adminActor,
@@ -200,7 +200,7 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
     );
 
     // 3. Deactivate template employee -> hidden from both WorkSchedule and Timesheet
-    ctx.container.services.employees.update(empThuy.id, { isActive: false }, ctx.adminActor);
+    await ctx.container.services.employees.update(empThuy.id, { isActive: false }, ctx.adminActor);
     const w52Deactivated = await ctx.container.services.workSchedules.getWeekView({
       department: 'BD',
       weekKey: '2026-W52',
@@ -223,7 +223,7 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
     });
     ctx.container = createContainer(ctx.container.db, ctx.container.config, clock);
 
-    const empLe = ctx.container.services.employees.create(
+    const empLe = await ctx.container.services.employees.create(
       {
         employeeCode: '2035',
         fullName: 'Nguyễn Thị Lê',
@@ -233,7 +233,7 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
       },
       ctx.adminActor,
     );
-    ctx.container.services.employees.create(
+    await ctx.container.services.employees.create(
       {
         employeeCode: '2021',
         fullName: 'Nguyễn Thị Lệ',
@@ -243,14 +243,14 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
       },
       ctx.adminActor,
     );
-    ctx.container.services.balances.postManualTransaction(
+    await ctx.container.services.balances.postManualTransaction(
       empLe.id,
       2026,
       { type: 'ADJUSTMENT', amountDays: 10, notes: 'Seed balance' },
       ctx.adminActor,
     );
 
-    const lv = ctx.container.services.leaveRequests.create(
+    const lv = await ctx.container.services.leaveRequests.create(
       {
         employeeCode: '2035',
         leaveType: 'ANNUAL',
@@ -260,7 +260,7 @@ describe('Employee cross-table sync & Lê vs Lệ strict matching', () => {
       },
       ctx.adminActor,
     );
-    ctx.container.services.approvals.approve(lv.request.id, ctx.adminActor);
+    await ctx.container.services.approvals.approve(lv.request.id, ctx.adminActor);
 
     const planPath = await ctx.container.services.workReports.syncDailyPlanExcel('2026-12-22');
     const wb = new ExcelJS.Workbook();

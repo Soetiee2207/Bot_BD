@@ -83,13 +83,13 @@ export class AuditService {
   ) {}
 
   /** Writes an audit entry. Call inside the business transaction for atomicity. */
-  record(
+  async record(
     ctx: ActorContext,
     action: AuditAction,
     target: { type: string; id: string } | null,
     details?: unknown,
-  ): void {
-    this.repo.insert({
+  ): Promise<void> {
+    await this.repo.insert({
       id: newId(),
       actorType: ctx.actorType,
       adminId: ctx.adminId,
@@ -102,7 +102,7 @@ export class AuditService {
     });
   }
 
-  list(filter: { action?: string; targetId?: string; limit?: number }) {
+  async list(filter: { action?: string; targetId?: string; limit?: number }) {
     return this.repo.list({ ...filter, limit: filter.limit ?? 100 });
   }
 }

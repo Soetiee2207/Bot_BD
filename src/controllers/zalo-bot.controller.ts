@@ -12,13 +12,13 @@ export class ZaloBotController {
   constructor(private readonly container: AppContainer) {}
 
   list = async (_request: FastifyRequest, reply: FastifyReply) => {
-    const bots = this.container.services.zaloBots.list();
+    const bots = await this.container.services.zaloBots.list();
     return reply.code(200).send({ data: bots });
   };
 
   detail = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const bot = this.container.services.zaloBots.getById(id);
+    const bot = await this.container.services.zaloBots.getById(id);
     return reply.code(200).send({ data: bot });
   };
 
@@ -47,13 +47,13 @@ export class ZaloBotController {
 
   listTemplates = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const templates = this.container.services.zaloBots.listTemplates(id);
+    const templates = await this.container.services.zaloBots.listTemplates(id);
     return reply.code(200).send({ data: templates });
   };
 
   upsertTemplate = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id, key } = parseOrThrow(botTemplateParamSchema, request.params);
-    const updated = this.container.services.zaloBots.upsertTemplate(
+    const updated = await this.container.services.zaloBots.upsertTemplate(
       id,
       key,
       request.body,
@@ -64,7 +64,7 @@ export class ZaloBotController {
 
   resetTemplates = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const templates = this.container.services.zaloBots.resetTemplates(
+    const templates = await this.container.services.zaloBots.resetTemplates(
       id,
       request.body,
       request.actor!,
@@ -74,13 +74,13 @@ export class ZaloBotController {
 
   exportTemplates = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const exported = this.container.services.zaloBots.exportTemplates(id);
+    const exported = await this.container.services.zaloBots.exportTemplates(id);
     return reply.code(200).send({ data: exported });
   };
 
   importTemplates = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const templates = this.container.services.zaloBots.importTemplates(
+    const templates = await this.container.services.zaloBots.importTemplates(
       id,
       request.body,
       request.actor!,
@@ -90,7 +90,7 @@ export class ZaloBotController {
 
   previewTemplate = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const preview = this.container.services.zaloBots.previewTemplate(id, request.body);
+    const preview = await this.container.services.zaloBots.previewTemplate(id, request.body);
     return reply.code(200).send({ data: preview });
   };
 }

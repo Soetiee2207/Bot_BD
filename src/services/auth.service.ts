@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import type { AdminUser, Session } from '../domain/entities.js';
 import type { AdminUserRepository, SessionRepository } from '../repositories/auth.repository.js';
 import {
@@ -41,7 +41,7 @@ export function safeEqualStrings(a: string, b: string): boolean {
 
 export class AuthService {
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly admins: AdminUserRepository,
     private readonly sessions: SessionRepository,
     private readonly audit: AuditService,
@@ -75,8 +75,8 @@ export class AuthService {
     const passwordHash = await hashPassword(params.password);
     const now = this.clock.now().toISOString();
 
-    return inImmediateTransaction(this.db, () => {
-      const existing = this.admins.findFirst();
+    return inAsyncTransaction(this.db, async () => {
+      const existing = await this.admins.findFirst();
       if (existing) {
         if (!params.allowReset) {
           throw new ConflictError(
@@ -84,9 +84,9 @@ export class AuthService {
             'ADMIN_ALREADY_EXISTS',
           );
         }
-        this.admins.updatePassword(existing.id, passwordHash, now);
-        this.sessions.deleteForAdmin(existing.id);
-        this.audit.record(
+        await this.admins.updatePassword(existing.id, passwordHash, now);
+        await this.sessions.deleteForAdmin(existing.id);
+        await this.audit.record(
           SYSTEM_ACTOR,
           AUDIT_ACTIONS.ADMIN_PASSWORD_RESET,
           { type: 'admin_user', id: existing.id },
@@ -107,8 +107,8 @@ export class AuthService {
         createdAt: now,
         updatedAt: now,
       };
-      this.admins.insert(admin);
-      this.audit.record(
+      await this.admins.insert(admin);
+      await this.audit.record(
         SYSTEM_ACTOR,
         AUDIT_ACTIONS.ADMIN_CREATED,
         { type: 'admin_user', id: admin.id },
@@ -123,15 +123,15 @@ export class AuthService {
     meta: { ipAddress: string | null; userAgent: string | null },
   ): Promise<LoginResult> {
     const input = parseOrThrow(loginSchema, rawInput);
-    const admin = this.admins.findByUsername(input.username);
+    const admin = await this.admins.findByUsername(input.username);
 
     // Always run Argon2 verification to avoid leaking whether the username exists.
     const hashToCheck = admin ? admin.passwordHash : await getDummyHash();
     const ok = await verifyPassword(hashToCheck, input.password);
 
     if (!admin || !ok) {
-      inImmediateTransaction(this.db, () => {
-        this.audit.record(
+      await inAsyncTransaction(this.db, async () => {
+        await this.audit.record(
           { actorType: 'SYSTEM', adminId: admin?.id ?? null, ipAddress: meta.ipAddress },
           AUDIT_ACTIONS.AUTH_LOGIN_FAILED,
           admin ? { type: 'admin_user', id: admin.id } : null,
@@ -142,8 +142,8 @@ export class AuthService {
     }
 
     if (!admin.isActive) {
-      inImmediateTransaction(this.db, () => {
-        this.audit.record(
+      await inAsyncTransaction(this.db, async () => {
+        await this.audit.record(
           { actorType: 'SYSTEM', adminId: admin.id, ipAddress: meta.ipAddress },
           AUDIT_ACTIONS.AUTH_LOGIN_FAILED,
           { type: 'admin_user', id: admin.id },
@@ -160,9 +160,9 @@ export class AuthService {
     const now = nowDate.toISOString();
     const expiresAt = new Date(nowDate.getTime() + this.sessionTtlMs).toISOString();
 
-    return inImmediateTransaction(this.db, () => {
-      this.sessions.deleteExpired(now);
-      this.sessions.insert({
+    return inAsyncTransaction(this.db, async () => {
+      await this.sessions.deleteExpired(now);
+      await this.sessions.insert({
         id: sessionId,
         adminId: admin.id,
         csrfToken,
@@ -172,8 +172,8 @@ export class AuthService {
         createdAt: now,
         lastSeenAt: now,
       });
-      this.admins.touchLogin(admin.id, now);
-      this.audit.record(
+      await this.admins.touchLogin(admin.id, now);
+      await this.audit.record(
         { actorType: 'ADMIN', adminId: admin.id, ipAddress: meta.ipAddress },
         AUDIT_ACTIONS.AUTH_LOGIN_SUCCEEDED,
         { type: 'admin_user', id: admin.id },
@@ -188,30 +188,30 @@ export class AuthService {
     });
   }
 
-  authenticate(sessionToken: string | undefined): AuthenticatedSession {
+  async authenticate(sessionToken: string | undefined): Promise<AuthenticatedSession> {
     if (!sessionToken) {
       throw new UnauthorizedError();
     }
     const sessionId = sha256Hex(sessionToken);
-    const session = this.sessions.findById(sessionId);
+    const session = await this.sessions.findById(sessionId);
     if (!session) {
       throw new UnauthorizedError();
     }
     const now = this.clock.now().toISOString();
     if (session.expiresAt <= now) {
-      this.sessions.delete(sessionId);
+      await this.sessions.delete(sessionId);
       throw new UnauthorizedError('Phiên đăng nhập đã hết hạn.', 'SESSION_EXPIRED');
     }
-    const admin = this.admins.findById(session.adminId);
+    const admin = await this.admins.findById(session.adminId);
     if (!admin) {
-      this.sessions.delete(sessionId);
+      await this.sessions.delete(sessionId);
       throw new UnauthorizedError();
     }
     if (!admin.isActive) {
-      this.sessions.delete(sessionId);
+      await this.sessions.delete(sessionId);
       throw new UnauthorizedError('Tài khoản đã bị vô hiệu hóa.', 'ACCOUNT_DISABLED');
     }
-    this.sessions.touch(sessionId, now);
+    await this.sessions.touch(sessionId, now);
     return { admin: stripPassword(admin), session: { ...session, lastSeenAt: now } };
   }
 
@@ -221,14 +221,14 @@ export class AuthService {
     }
   }
 
-  logout(sessionToken: string | undefined, ctx: ActorContext): void {
+  async logout(sessionToken: string | undefined, ctx: ActorContext): Promise<void> {
     if (!sessionToken) return;
     const sessionId = sha256Hex(sessionToken);
-    inImmediateTransaction(this.db, () => {
-      const existing = this.sessions.findById(sessionId);
+    await inAsyncTransaction(this.db, async () => {
+      const existing = await this.sessions.findById(sessionId);
       if (!existing) return;
-      this.sessions.delete(sessionId);
-      this.audit.record(ctx, AUDIT_ACTIONS.AUTH_LOGOUT, { type: 'admin_user', id: existing.adminId }, {
+      await this.sessions.delete(sessionId);
+      await this.audit.record(ctx, AUDIT_ACTIONS.AUTH_LOGOUT, { type: 'admin_user', id: existing.adminId }, {
         sessionId,
       });
     });
@@ -244,7 +244,7 @@ export class AuthService {
     ctx: ActorContext,
   ): Promise<void> {
     const input = parseOrThrow(changePasswordSchema, rawInput);
-    const admin = this.admins.findById(adminId);
+    const admin = await this.admins.findById(adminId);
     if (!admin) {
       throw new UnauthorizedError();
     }
@@ -269,10 +269,10 @@ export class AuthService {
     const newHash = await hashPassword(input.newPassword);
     const now = this.clock.now().toISOString();
 
-    inImmediateTransaction(this.db, () => {
-      this.admins.updatePassword(admin.id, newHash, now);
-      this.sessions.deleteForAdmin(admin.id);
-      this.audit.record(
+    await inAsyncTransaction(this.db, async () => {
+      await this.admins.updatePassword(admin.id, newHash, now);
+      await this.sessions.deleteForAdmin(admin.id);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ADMIN_PASSWORD_CHANGED,
         { type: 'admin_user', id: admin.id },

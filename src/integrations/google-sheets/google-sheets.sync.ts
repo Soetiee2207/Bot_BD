@@ -1,4 +1,4 @@
-import { inImmediateTransaction, type Db } from '../../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../../database/async-db.js';
 import {
   LEAVE_SESSION_LABELS,
   LEAVE_STATUS_LABELS,
@@ -71,14 +71,14 @@ export class GoogleSheetsSyncService {
   private lastSummary: GoogleSheetsSyncSummary | null = null;
 
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly client: GoogleSheetsClientPort,
     private readonly audit: AuditService,
     private readonly clock: Clock,
     private readonly options: GoogleSheetsSyncOptions,
   ) {
     this.batchSize = options.batchSize ?? 500;
-    this.restoreStatusFromAudit();
+    void this.restoreStatusFromAudit();
   }
 
   getStatus(): GoogleSheetsStatusSnapshot {
@@ -113,7 +113,7 @@ export class GoogleSheetsSyncService {
 
     try {
       const nowIso = this.clock.now().toISOString();
-      const { sheetData, summary } = this.buildAllSheetsPayload(nowIso);
+      const { sheetData, summary } = await this.buildAllSheetsPayload(nowIso);
 
       // 1. Ensure required sheets exist
       const existingTitles = new Set(await this.client.getSpreadsheetSheets(spreadsheetId));
@@ -138,8 +138,8 @@ export class GoogleSheetsSyncService {
       this.lastError = null;
       this.lastSummary = summary;
 
-      inImmediateTransaction(this.db, () => {
-        this.audit.record(
+      await inAsyncTransaction(this.db, async () => {
+        await this.audit.record(
           ctx,
           AUDIT_ACTIONS.GOOGLE_SHEETS_SYNC_SUCCEEDED,
           { type: 'google_sheets', id: 'report_spreadsheet' },
@@ -160,8 +160,8 @@ export class GoogleSheetsSyncService {
       this.lastError = safeMessage;
 
       try {
-        inImmediateTransaction(this.db, () => {
-          this.audit.record(
+        await inAsyncTransaction(this.db, async () => {
+          await this.audit.record(
             ctx,
             AUDIT_ACTIONS.GOOGLE_SHEETS_SYNC_FAILED,
             { type: 'google_sheets', id: 'report_spreadsheet' },
@@ -179,39 +179,37 @@ export class GoogleSheetsSyncService {
     }
   }
 
-  private buildAllSheetsPayload(syncTimeIso: string): {
+  private async buildAllSheetsPayload(syncTimeIso: string): Promise<{
     sheetData: Array<{ sheetName: string; rows: Array<Array<string | number>> }>;
     summary: GoogleSheetsSyncSummary;
-  } {
+  }> {
     const tz = this.options.businessTimezone;
 
-    const employees = this.db
-      .prepare('SELECT id, employee_code, full_name, is_active FROM employees WHERE is_deleted = 0 ORDER BY employee_code ASC')
-      .all() as Array<{
+    const employees = await this.db.query<{
       id: string;
       employee_code: string;
       full_name: string;
       is_active: number;
-    }>;
+    }>(
+      'SELECT id, employee_code, full_name, is_active FROM employees WHERE is_deleted = 0 ORDER BY employee_code ASC',
+    );
 
     const empMap = new Map<string, { code: string; name: string }>();
     for (const e of employees) {
       empMap.set(e.id, { code: e.employee_code, name: e.full_name });
     }
 
-    const balanceRows = this.db
-      .prepare(
-        `SELECT employee_id, year, annual_limit_units, used_annual_units, remaining_annual_units
-         FROM v_leave_balance_summary
-         ORDER BY year DESC, employee_id ASC`,
-      )
-      .all() as Array<{
+    const balanceRows = await this.db.query<{
       employee_id: string;
       year: number;
       annual_limit_units: number;
       used_annual_units: number;
       remaining_annual_units: number;
-    }>;
+    }>(
+      `SELECT employee_id, year, annual_limit_units, used_annual_units, remaining_annual_units
+       FROM v_leave_balance_summary
+       ORDER BY year DESC, employee_id ASC`,
+    );
 
     const balancesByEmp = new Map<string, typeof balanceRows>();
     for (const b of balanceRows) {
@@ -220,14 +218,7 @@ export class GoogleSheetsSyncService {
       balancesByEmp.set(b.employee_id, list);
     }
 
-    const leaveRequests = this.db
-      .prepare(
-        `SELECT id, employee_id, leave_type, start_date, end_date, session, duration_units, reason, status, created_at, decided_at
-         FROM leave_requests
-         WHERE is_deleted = 0
-         ORDER BY created_at DESC, rowid DESC`,
-      )
-      .all() as Array<{
+    const leaveRequests = await this.db.query<{
       id: string;
       employee_id: string;
       leave_type: LeaveType;
@@ -239,15 +230,14 @@ export class GoogleSheetsSyncService {
       status: LeaveStatus;
       created_at: string;
       decided_at: string | null;
-    }>;
+    }>(
+      `SELECT id, employee_id, leave_type, start_date, end_date, session, duration_units, reason, status, created_at, decided_at
+       FROM leave_requests
+       WHERE is_deleted = 0
+       ORDER BY created_at DESC, id DESC`,
+    );
 
-    const transactions = this.db
-      .prepare(
-        `SELECT id, employee_id, year, transaction_type, amount_units, notes, created_at
-         FROM leave_transactions
-         ORDER BY created_at DESC, rowid DESC`,
-      )
-      .all() as Array<{
+    const transactions = await this.db.query<{
       id: string;
       employee_id: string;
       year: number;
@@ -255,7 +245,11 @@ export class GoogleSheetsSyncService {
       amount_units: number;
       notes: string | null;
       created_at: string;
-    }>;
+    }>(
+      `SELECT id, employee_id, year, transaction_type, amount_units, notes, created_at
+       FROM leave_transactions
+       ORDER BY created_at DESC, id DESC`,
+    );
 
     // Sheet 1: Tổng quan
     const statusCounts: Record<LeaveStatus, number> = {
@@ -408,17 +402,20 @@ export class GoogleSheetsSyncService {
     return batches;
   }
 
-  private restoreStatusFromAudit(): void {
+  private async restoreStatusFromAudit(): Promise<void> {
     try {
-      const row = this.db
-        .prepare(
-          `SELECT action, details, created_at
-           FROM audit_logs
-           WHERE action IN ('GOOGLE_SHEETS_SYNC_SUCCEEDED', 'GOOGLE_SHEETS_SYNC_FAILED')
-           ORDER BY created_at DESC, rowid DESC
-           LIMIT 1`,
-        )
-        .get() as { action: string; details: string | null; created_at: string } | undefined;
+      const tieBreak = this.db.dialect === 'sqlite' ? 'rowid' : 'id';
+      const row = await this.db.queryOne<{
+        action: string;
+        details: string | null;
+        created_at: string;
+      }>(
+        `SELECT action, details, created_at
+         FROM audit_logs
+         WHERE action IN ('GOOGLE_SHEETS_SYNC_SUCCEEDED', 'GOOGLE_SHEETS_SYNC_FAILED')
+         ORDER BY created_at DESC, ${tieBreak} DESC
+         LIMIT 1`,
+      );
 
       if (!row) return;
       const details = row.details ? (JSON.parse(row.details) as Record<string, unknown>) : {};

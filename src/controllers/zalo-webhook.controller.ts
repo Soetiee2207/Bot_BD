@@ -49,8 +49,8 @@ export class ZaloWebhookController {
     const botManager = this.container.integrations.zaloBotManager;
 
     const targetBot = params.botCode
-      ? botManager.getBotByCode(params.botCode)
-      : botManager.getDefaultBot();
+      ? await botManager.getBotByCode(params.botCode)
+      : await botManager.getDefaultBot();
 
     let expectedSecret: string | null = null;
     let botId: string | null = null;
@@ -59,10 +59,10 @@ export class ZaloWebhookController {
       if (!targetBot || !targetBot.isActive || targetBot.mode !== 'webhook') {
         throw new NotFoundError('Zalo Webhook chưa được bật cho bot này.', 'ZALO_WEBHOOK_DISABLED');
       }
-      expectedSecret = botManager.getWebhookSecret(targetBot.id);
+      expectedSecret = await botManager.getWebhookSecret(targetBot.id);
       botId = targetBot.id;
     } else if (targetBot && targetBot.isActive && targetBot.mode === 'webhook') {
-      expectedSecret = botManager.getWebhookSecret(targetBot.id);
+      expectedSecret = await botManager.getWebhookSecret(targetBot.id);
       botId = targetBot.id;
     } else {
       const { zalo } = this.container.config;
@@ -86,7 +86,7 @@ export class ZaloWebhookController {
     const body = parseOrThrow(zaloWebhookBodySchema, request.body);
 
     // Must durably persist to Inbox BEFORE returning HTTP 200.
-    this.container.repositories.zaloInbox.enqueue({
+    await this.container.repositories.zaloInbox.enqueue({
       botId,
       source: 'WEBHOOK',
       eventName: body.event_name,
@@ -96,7 +96,7 @@ export class ZaloWebhookController {
       payload: request.body,
       maxAttempts: this.container.config.zalo.inboxMaxAttempts,
       nowIso: this.container.clock.now().toISOString(),
-      secretsToRedact: botManager.getAllSecretsToRedact(),
+      secretsToRedact: await botManager.getAllSecretsToRedact(),
     });
 
     void this.container.integrations.zaloWorker.trigger();

@@ -64,7 +64,7 @@ describe('Task 05.8 – Automated Weekly Excel Report', () => {
     const clock = fixedClock('2026-11-20T09:05:00.000Z');
     ctx = await createTestContext({ clock });
 
-    const emp = ctx.container.services.employees.create(
+    const emp = await ctx.container.services.employees.create(
       {
         employeeCode: 'NV901',
         fullName: 'Nguyễn Thị Báo Cáo',
@@ -75,14 +75,14 @@ describe('Task 05.8 – Automated Weekly Excel Report', () => {
     );
 
     // 1. WEEKLY on Saturday 2026-11-21 (auto-APPROVED by LeaveRequestService)
-    const rWeekly = ctx.container.services.leaveRequests.create(
+    const rWeekly = await ctx.container.services.leaveRequests.create(
       { employeeCode: 'NV901', leaveType: 'WEEKLY', session: 'MORNING', startDate: '2026-11-21' },
       ctx.adminActor,
     );
     expect(rWeekly.request.status).toBe('APPROVED');
 
     // 2. Multi-day ANNUAL spanning 2026-11-22 (Sun) -> 2026-11-23 (Mon next week) => 1 day in W47!
-    const rAnnualMulti = ctx.container.services.leaveRequests.create(
+    const rAnnualMulti = await ctx.container.services.leaveRequests.create(
       {
         employeeCode: 'NV901',
         leaveType: 'ANNUAL',
@@ -93,10 +93,10 @@ describe('Task 05.8 – Automated Weekly Excel Report', () => {
       },
       ctx.adminActor,
     );
-    ctx.container.services.approvals.approve(rAnnualMulti.request.id, ctx.adminActor);
+    await ctx.container.services.approvals.approve(rAnnualMulti.request.id, ctx.adminActor);
 
     // 3. UNPAID PENDING (must NOT count in Sheet 2 / Sheet 3, MUST appear in Sheet 4)
-    ctx.container.services.leaveRequests.create(
+    await ctx.container.services.leaveRequests.create(
       {
         employeeCode: 'NV901',
         leaveType: 'UNPAID',
@@ -108,7 +108,7 @@ describe('Task 05.8 – Automated Weekly Excel Report', () => {
     );
 
     // 4. Bulk 205 COMPENSATORY APPROVED requests on 2026-11-16..2026-11-17 to verify >200 records
-    const insertStmt = ctx.container.db.prepare(
+    const insertStmt = ctx.container.db.rawSqlite!.prepare(
       `INSERT INTO leave_requests (id, employee_id, source, leave_type, session, start_date, end_date, day_count, duration_units, reason, status, decided_by, decided_at, created_at, updated_at)
        VALUES (?, ?, 'ADMIN', 'COMPENSATORY', 'MORNING', '2026-11-17', '2026-11-17', 1, 1, 'Bù trực', 'APPROVED', ?, ?, ?, ?)`,
     );
@@ -147,7 +147,7 @@ describe('Task 05.8 – Automated Weekly Excel Report', () => {
     expect(run2.generated.length).toBe(0);
 
     // Inspect generated W47 Excel workbook
-    const w47 = ctx.container.repositories.weeklyReports.findByWeekKey('2026-W47')!;
+    const w47 = (await ctx.container.repositories.weeklyReports.findByWeekKey('2026-W47'))!;
     expect(w47.fileName).toBe('Bao_cao_lich_nghi_2026-W47.xlsx');
     expect(fs.existsSync(w47.storagePath)).toBe(true);
 
@@ -232,7 +232,7 @@ describe('Task 05.8 – Automated Weekly Excel Report', () => {
     await expect(flakySvc.generateForWeek(w47, ctx.adminActor)).rejects.toThrow(
       'Simulated disk/excel error',
     );
-    const failedRec = ctx.container.repositories.weeklyReports.findByWeekKey('2026-W47')!;
+    const failedRec = (await ctx.container.repositories.weeklyReports.findByWeekKey('2026-W47'))!;
     expect(failedRec.status).toBe('FAILED');
     // No leftover temp files
     expect(fs.readdirSync(storageDir).filter((f) => f.startsWith('.tmp-'))).toEqual([]);
@@ -277,14 +277,13 @@ describe('Task 05.8 – Automated Weekly Excel Report', () => {
     expect(dlRes.headers['content-disposition']).toContain('Bao_cao_lich_nghi_2026-W47.xlsx');
 
     // 14. Retention safety: an expired row pointing outside storageDir must NOT delete outsideFile
-    ctx.container.db
-      .prepare(
-        `INSERT INTO weekly_reports (id, week_key, week_start, week_end, file_name, storage_path, status, file_size_bytes, created_at, updated_at)
-         VALUES ('old-outside', '2024-W01', '2024-01-01', '2024-01-07', 'Bao_cao_lich_nghi_2024-W01.xlsx', ?, 'COMPLETED', 100, '2024-01-05T09:00:00.000Z', '2024-01-05T09:00:00.000Z')`,
-      )
-      .run(outsideFile);
-    flakySvc.cleanupExpiredReports(new Date('2026-11-20T09:05:00.000Z'));
+    await ctx.container.db.execute(
+      `INSERT INTO weekly_reports (id, week_key, week_start, week_end, file_name, storage_path, status, file_size_bytes, created_at, updated_at)
+       VALUES ('old-outside', '2024-W01', '2024-01-01', '2024-01-07', 'Bao_cao_lich_nghi_2024-W01.xlsx', ?, 'COMPLETED', 100, '2024-01-05T09:00:00.000Z', '2024-01-05T09:00:00.000Z')`,
+      [outsideFile],
+    );
+    await flakySvc.cleanupExpiredReports(new Date('2026-11-20T09:05:00.000Z'));
     expect(fs.existsSync(outsideFile)).toBe(true);
-    expect(ctx.container.repositories.weeklyReports.findById('old-outside')).toBeNull();
+    expect(await ctx.container.repositories.weeklyReports.findById('old-outside')).toBeNull();
   });
 });

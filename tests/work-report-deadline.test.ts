@@ -156,7 +156,7 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
     );
     container.integrations.zaloBotManager.syncLoadedBots();
 
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       {
         zaloGroupId: 'grp-work-1',
         name: 'Nhóm Làm Việc',
@@ -166,7 +166,7 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
       },
       adminActor,
     );
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       {
         zaloGroupId: 'grp-leave-1',
         name: 'Nhóm Nghỉ Phép',
@@ -177,7 +177,7 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
       adminActor,
     );
 
-    const empMay = container.services.employees.create(
+    const empMay = await container.services.employees.create(
       {
         employeeCode: '2026',
         fullName: 'Lưu Văn Công',
@@ -189,7 +189,7 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
       },
       adminActor,
     );
-    const empCq = container.services.employees.create(
+    const empCq = await container.services.employees.create(
       {
         employeeCode: '2027',
         fullName: 'Nguyễn Văn Cảnh',
@@ -202,14 +202,14 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
       adminActor,
     );
 
-    container.repositories.employees.upsertZaloBotLink({
+    await container.repositories.employees.upsertZaloBotLink({
       id: 'link-may-1',
       employeeId: empMay.id,
       botId: workBot.id,
       zaloUserId: empMay.zaloUserId!,
       now: clock.now().toISOString(),
     });
-    container.repositories.employees.upsertZaloBotLink({
+    await container.repositories.employees.upsertZaloBotLink({
       id: 'link-cq-1',
       employeeId: empCq.id,
       botId: workBot.id,
@@ -218,7 +218,7 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
     });
 
     const enqueueAndDrain = async (messageId: string, userId: string, text: string) => {
-      container.repositories.zaloInbox.enqueue({
+      await container.repositories.zaloInbox.enqueue({
         botId: workBot.id,
         source: 'POLLING',
         eventName: 'message.text.received',
@@ -432,7 +432,7 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
       adminActor,
     );
     container.integrations.zaloBotManager.syncLoadedBots();
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       {
         zaloGroupId: 'grp-both-1',
         name: 'Nhóm Chung',
@@ -447,7 +447,7 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
     const firstTry = await container.integrations.workReportDeadlineScheduler.checkAndSendAlert();
     expect(firstTry.triggered).toBe(false);
     expect(firstTry.sentGroupCount).toBe(0);
-    expect(container.repositories.workReports.findDeadlineAlert('2026-12-10', '16:00')).toBeNull();
+    expect(await container.repositories.workReports.findDeadlineAlert('2026-12-10', '16:00')).toBeNull();
 
     // Second tick recovers and sends to groupType='BOTH'
     shouldFailSend = false;

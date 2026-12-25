@@ -68,7 +68,7 @@ describe('ZaloRelayPuller – 24/7 Cloudflare Worker Relay', () => {
         const parsed = init?.body ? JSON.parse(String(init.body)) : undefined;
         calls.push({ url, method, auth, body: parsed });
         // Verify events are already in SQLite BEFORE ack is called
-        expect(ctx!.container.repositories.zaloInbox.listAll()).toHaveLength(2);
+        expect(await ctx!.container.repositories.zaloInbox.listAll()).toHaveLength(2);
         return new Response(JSON.stringify({ ok: true, deleted: 2 }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -108,7 +108,7 @@ describe('ZaloRelayPuller – 24/7 Cloudflare Worker Relay', () => {
     });
     expect(triggerSpy).toHaveBeenCalledTimes(1);
 
-    const stored = ctx.container.repositories.zaloInbox.listAll();
+    const stored = await ctx.container.repositories.zaloInbox.listAll();
     expect(stored.map((e) => e.sourceMessageId)).toEqual(['msg-overnight-1', 'msg-overnight-2']);
     expect(stored.every((e) => e.source === 'WEBHOOK')).toBe(true);
   });
@@ -120,7 +120,7 @@ describe('ZaloRelayPuller – 24/7 Cloudflare Worker Relay', () => {
       .mockResolvedValue(0);
 
     // Pre-insert msg-dup-1 as if a previous pull crashed before ack
-    ctx.container.repositories.zaloInbox.enqueue({
+    await ctx.container.repositories.zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-dup-1',
@@ -179,7 +179,7 @@ describe('ZaloRelayPuller – 24/7 Cloudflare Worker Relay', () => {
     );
 
     await puller.pullOnce();
-    expect(ctx.container.repositories.zaloInbox.listAll()).toHaveLength(1);
+    expect(await ctx.container.repositories.zaloInbox.listAll()).toHaveLength(1);
     expect(ackedIds).toEqual([55]);
     expect(triggerSpy).not.toHaveBeenCalled();
   });
@@ -263,7 +263,7 @@ describe('ZaloRelayPuller – 24/7 Cloudflare Worker Relay', () => {
 
     const count = await puller.pullOnce();
     expect(count).toBe(1);
-    expect(ctx.container.repositories.zaloInbox.listAll()).toHaveLength(0);
+    expect(await ctx.container.repositories.zaloInbox.listAll()).toHaveLength(0);
     expect(ackedIds).toEqual([901]);
     expect(triggerSpy).not.toHaveBeenCalled();
   });

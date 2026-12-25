@@ -186,16 +186,16 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     });
     const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
 
-    const activeGroup = container.services.zaloGroups.create(
+    const activeGroup = await container.services.zaloGroups.create(
       { zaloGroupId: 'zgr-hcns-e2e', name: 'Phòng HCNS E2E', isActive: true },
       adminActor,
     );
-    const disabledGroup = container.services.zaloGroups.create(
+    const disabledGroup = await container.services.zaloGroups.create(
       { zaloGroupId: 'zgr-hcns-disabled', name: 'Nhóm đã tắt', isActive: false },
       adminActor,
     );
 
-    const emp1 = container.services.employees.create(
+    const emp1 = await container.services.employees.create(
       {
         employeeCode: 'NV001',
         fullName: 'Nguyễn Văn A',
@@ -205,7 +205,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       },
       adminActor,
     );
-    const emp2 = container.services.employees.create(
+    const emp2 = await container.services.employees.create(
       {
         employeeCode: 'NV002',
         fullName: 'Trần Thị B',
@@ -215,7 +215,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       },
       adminActor,
     );
-    container.services.overtime.recordBatch(
+    await container.services.overtime.recordBatch(
       {
         employeeCodes: ['NV002'],
         workDate: '2026-11-15',
@@ -267,13 +267,13 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       }),
     );
     expect(res1.statusCode).toBe(200);
-    const firstReq = container.services.leaveRequests
-      .list({ employeeId: emp1.id, page: 1, limit: 20 })
+    const firstReq = (await container.services.leaveRequests
+      .list({ employeeId: emp1.id, page: 1, limit: 20 }))
       .items.find((r) => r.sourceMessageId === 'e2e-w-1')!;
     expect(firstReq.status).toBe('PENDING');
 
     // Approve 1st weekly request as manager -> consumes 2/2 weekly units
-    container.services.approvals.approve(firstReq.id, adminActor);
+    await container.services.approvals.approve(firstReq.id, adminActor);
 
     // 2. Second WEEKLY in same ISO week (2026-W47) -> auto REJECTED
     const res2 = await sendWebhook(
@@ -293,12 +293,12 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     );
     expect(res3.statusCode).toBe(200);
 
-    const { items } = container.services.leaveRequests.list({ page: 1, limit: 20 });
+    const { items } = await container.services.leaveRequests.list({ page: 1, limit: 20 });
     expect(items).toHaveLength(2); // 3rd conflicted and was NOT inserted
     expect(items.find((r) => r.sourceMessageId === 'e2e-w-1')?.status).toBe('APPROVED');
     expect(items.find((r) => r.sourceMessageId === 'e2e-w-2')?.status).toBe('REJECTED');
 
-    const summary = container.services.balances.getSummary(emp1.id, 2026)!;
+    const summary = (await container.services.balances.getSummary(emp1.id, 2026)!)!;
     expect(summary.usedWeeklySessions).toBe(2);
     expect(summary.remainingAnnualUnits).toBe(20); // WEEKLY never deducts annual leave
 
@@ -359,7 +359,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       }),
     );
 
-    const list1 = container.services.leaveRequests.list({ employeeId: emp1.id, page: 1, limit: 20 });
+    const list1 = await container.services.leaveRequests.list({ employeeId: emp1.id, page: 1, limit: 20 });
     expect(list1.total).toBe(4);
     expect(list1.items.every((r) => r.status === 'PENDING')).toBe(true);
     expect(list1.items.find((r) => r.sourceMessageId === 'e2e-a-1')?.durationUnits).toBe(1);
@@ -368,14 +368,14 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     expect(list1.items.find((r) => r.sourceMessageId === 'e2e-a-4')?.durationUnits).toBe(8);
 
     // Annual balance MUST NOT be deducted while PENDING
-    expect(container.services.balances.getSummary(emp1.id, 2026)!.remainingAnnualUnits).toBe(20);
+    expect((await container.services.balances.getSummary(emp1.id, 2026))!.remainingAnnualUnits).toBe(20);
 
     // Approve multi-day ANNUAL -> deducts 8 units (4 days)
     const multiReq = list1.items.find((r) => r.sourceMessageId === 'e2e-a-4')!;
-    container.services.approvals.approve(multiReq.id, adminActor);
-    expect(container.services.balances.getSummary(emp1.id, 2026)!.remainingAnnualUnits).toBe(12);
+    await container.services.approvals.approve(multiReq.id, adminActor);
+    expect((await container.services.balances.getSummary(emp1.id, 2026))!.remainingAnnualUnits).toBe(12);
 
-    const list2 = container.services.leaveRequests.list({ employeeId: emp2.id, page: 1, limit: 20 });
+    const list2 = await container.services.leaveRequests.list({ employeeId: emp2.id, page: 1, limit: 20 });
     expect(list2.total).toBe(2);
     expect(list2.items.find((r) => r.leaveType === 'UNPAID')?.status).toBe('PENDING');
     const compReq = list2.items.find((r) => r.leaveType === 'COMPENSATORY')!;
@@ -395,7 +395,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
   it('E2E validation & authorization: rejects bad syntax, missing info, unknown user, non-leader user, unregistered/disabled groups, and duplicate events', async () => {
     const { container, adminActor, sentMessages, sendWebhook } = await setupE2E();
 
-    container.services.employees.create(
+    await container.services.employees.create(
       {
         employeeCode: 'NV003',
         fullName: 'Lê Văn Thường',
@@ -450,14 +450,14 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       }),
     );
     expect(sentMessages).toHaveLength(4);
-    expect(container.services.leaveRequests.list({ page: 1, limit: 20 }).total).toBe(0);
+    expect((await container.services.leaveRequests.list({ page: 1, limit: 20 })).total).toBe(0);
 
     // 5. Duplicate Webhook event with identical message_id -> only 1 leave request & 1 reply
     const validEv = makeWebhookEvent({ messageId: 'e2e-dup-1', text: 'xnt NV001 20/11' });
     await sendWebhook(validEv);
     await sendWebhook(validEv);
-    expect(container.services.leaveRequests.list({ page: 1, limit: 20 }).total).toBe(1);
-    expect(container.repositories.zaloInbox.listAll().filter((e) => e.sourceMessageId === 'e2e-dup-1')).toHaveLength(1);
+    expect((await container.services.leaveRequests.list({ page: 1, limit: 20 })).total).toBe(1);
+    expect((await container.repositories.zaloInbox.listAll()).filter((e) => e.sourceMessageId === 'e2e-dup-1')).toHaveLength(1);
     expect(sentMessages).toHaveLength(5);
   });
 
@@ -484,9 +484,9 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     );
 
     // Attempt 1 created the leave request, failed at sendMessage -> inbox is FAILED (not PROCESSED)
-    expect(e2eA.container.services.leaveRequests.list({ page: 1, limit: 20 }).total).toBe(1);
+    expect((await e2eA.container.services.leaveRequests.list({ page: 1, limit: 20 })).total).toBe(1);
     expect(e2eA.sentMessages).toHaveLength(0);
-    const failedInbox = e2eA.container.repositories.zaloInbox.listAll()[0]!;
+    const failedInbox = (await e2eA.container.repositories.zaloInbox.listAll())[0]!;
     expect(failedInbox.status).toBe('FAILED');
     expect(failedInbox.replySent).toBe(false);
 
@@ -494,10 +494,10 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     e2eA.clock.advanceBy(10_000);
     await e2eA.container.integrations.zaloWorker.drainAvailable();
 
-    expect(e2eA.container.services.leaveRequests.list({ page: 1, limit: 20 }).total).toBe(1);
+    expect((await e2eA.container.services.leaveRequests.list({ page: 1, limit: 20 })).total).toBe(1);
     expect(e2eA.sentMessages).toHaveLength(1);
     expect(e2eA.sentMessages[0]!.text).toContain('Đang chờ xử lý');
-    const retriedInbox = e2eA.container.repositories.zaloInbox.findById(failedInbox.id)!;
+    const retriedInbox = (await e2eA.container.repositories.zaloInbox.findById(failedInbox.id))!;
     expect(retriedInbox.status).toBe('PROCESSED');
     expect(retriedInbox.replySent).toBe(true);
 
@@ -528,7 +528,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     expect(await polling.pollOnce()).toBe(true);
 
     // Simulate process crashing right after claiming event (left in PROCESSING on disk)
-    const claimed = e2eB.container.repositories.zaloInbox.claimNextReady(e2eB.clock.now().toISOString())!;
+    const claimed = (await e2eB.container.repositories.zaloInbox.claimNextReady(e2eB.clock.now().toISOString()))!;
     expect(claimed.status).toBe('PROCESSING');
 
     // Simulate full process shutdown & restart on the SAME SQLite file on disk
@@ -549,16 +549,16 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       zaloClient: restartedClient,
     });
 
-    const recoveredCount = restartedContainer.integrations.zaloWorker.start();
+    const recoveredCount = await restartedContainer.integrations.zaloWorker.start();
     expect(recoveredCount).toBe(1);
     await restartedContainer.integrations.zaloWorker.trigger();
     await restartedContainer.integrations.zaloWorker.stop();
 
-    const recoveredInbox = restartedContainer.repositories.zaloInbox.findById(claimed.id)!;
+    const recoveredInbox = (await restartedContainer.repositories.zaloInbox.findById(claimed.id))!;
     expect(recoveredInbox.status).toBe('PROCESSED');
     expect(recoveredInbox.replySent).toBe(true);
 
-    const leavesAfterRestart = restartedContainer.services.leaveRequests.list({ page: 1, limit: 20 });
+    const leavesAfterRestart = await restartedContainer.services.leaveRequests.list({ page: 1, limit: 20 });
     expect(leavesAfterRestart.total).toBe(1);
     expect(leavesAfterRestart.items[0]!.status).toBe('PENDING');
     expect(mockHttpRestart.sentMessages).toHaveLength(1);

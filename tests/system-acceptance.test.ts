@@ -164,7 +164,7 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
     });
 
     // Credit 8h overtime comp balance for NV701 so xnb can be used
-    ctx!.container.services.overtime.recordBatch(
+    await ctx!.container.services.overtime.recordBatch(
       {
         employeeCodes: ['NV701'],
         workDate: '2026-11-15',
@@ -197,9 +197,14 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
     // Scenario A: Weekly leave (xnt) from Zalo stays PENDING until manager approves -> then 2nd in same week auto-REJECTED
     await sendZaloWebhook('msg-w-1', 'xnt NV701 20/11');
     expect(mocks.sentZaloMessages[0]?.text).toContain('Đang chờ xử lý');
-    const firstWeekly = ctx!.container.services.leaveRequests
-      .list({ employeeId: empId, leaveType: 'WEEKLY', page: 1, limit: 10 })
-      .items[0]!;
+    const firstWeekly = (
+      await ctx!.container.services.leaveRequests.list({
+        employeeId: empId,
+        leaveType: 'WEEKLY',
+        page: 1,
+        limit: 10,
+      })
+    ).items[0]!;
     expect(firstWeekly.status).toBe('PENDING');
     await app.inject({ method: 'POST', url: `/api/leave-requests/${firstWeekly.id}/approve`, headers: adminHeaders, payload: {} });
 
@@ -311,7 +316,7 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
       },
     );
 
-    ctx.container.services.employees.create(
+    await ctx.container.services.employees.create(
       { employeeCode: 'NV801', fullName: 'Kiểm Thử Phục Hồi' },
       ctx.adminActor,
     );
@@ -326,7 +331,7 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
     expect(sync.getStatus().status).toBe('FAILED');
     expect(sync.getStatus().lastError).toContain('503');
     expect(mocks.sheetDataByTitle.get(SHEET_NAMES.EMPLOYEES)?.length).toBe(0); // Cleared!
-    expect(ctx.container.services.employees.search({ page: 1, limit: 50 }).total).toBe(1); // SQLite intact!
+    expect((await ctx.container.services.employees.search({ page: 1, limit: 50 })).total).toBe(1); // SQLite intact!
 
     // 3rd sync recovers 100% of data
     mocks.setFailOnBatchUpdate(false);

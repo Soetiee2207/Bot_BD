@@ -239,17 +239,17 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     );
 
     // Register groups with distinct groupType
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       { zaloGroupId: 'grp-leave-only', name: 'Nhóm Lịch Nghỉ', groupType: 'LEAVE', isActive: true },
       adminActor,
     );
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       { zaloGroupId: 'grp-work-only', name: 'Nhóm Làm Việc', groupType: 'WORK_REPORT', isActive: true },
       adminActor,
     );
 
     // Create team employees & leader
-    container.services.employees.create(
+    await container.services.employees.create(
       {
         employeeCode: '2003',
         fullName: 'Nguyễn Thị Kim Ngân',
@@ -260,7 +260,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       {
         employeeCode: '3001',
         fullName: 'Trần Máy 2',
@@ -269,7 +269,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       {
         employeeCode: '3012',
         fullName: 'Nguyễn Nhật Minh',
@@ -281,7 +281,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     );
 
     // Create & approve full-day leave on 2026-11-18 and morning leave on 2026-11-19 for 3012
-    const lv18 = container.services.leaveRequests.create(
+    const lv18 = await container.services.leaveRequests.create(
       {
         employeeCode: '3012',
         leaveType: 'WEEKLY',
@@ -305,7 +305,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     );
     const baseReportHash = sha256File(reportTpl.filePath);
 
-    expect(() => container.services.workReports.deleteTemplate(reportTpl.id)).toThrow(/Không thể xóa file Excel mẫu gốc/i);
+    await expect(container.services.workReports.deleteTemplate(reportTpl.id)).rejects.toThrow(/Không thể xóa file Excel mẫu gốc/i);
 
     const { zaloInbox } = container.repositories;
     const { zaloWorker } = container.integrations;
@@ -656,12 +656,12 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       fullName: 'Admin BD',
     });
     const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       { zaloGroupId: 'grp-work-long', name: 'Nhóm Làm Việc', groupType: 'WORK_REPORT', isActive: true },
       adminActor,
     );
 
-    container.services.employees.create(
+    await container.services.employees.create(
       {
         employeeCode: '2001',
         fullName: 'Nguyễn Thị Chinh',
@@ -672,15 +672,15 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       { employeeCode: '3001', fullName: 'Nguyễn Thị Hằng', department: 'BD', teamName: 'Tổ Lái Máy' },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       { employeeCode: '3002', fullName: 'Bùi Thị Hương', department: 'BD', teamName: 'Tổ Lái Máy' },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       { employeeCode: '3003', fullName: 'Mai Thị Hương', department: 'BD', teamName: 'Tổ Lái Máy' },
       adminActor,
     );
@@ -761,7 +761,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     expect(maiHuong?.task2).toBe('Cắt bc35 gốc cây');
 
     // Team hint in command ("Tổ Lái Máy") disambiguates duplicate names even when sender has no teamName
-    container.services.employees.create(
+    await container.services.employees.create(
       {
         employeeCode: '2000',
         fullName: 'Quản Lý Chung',
@@ -772,11 +772,11 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       { employeeCode: '2044', fullName: 'Lương Thị Lý', department: 'BD', teamName: 'Tổ Máy' },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       { employeeCode: '2010', fullName: 'Nguyễn Thị Lý', department: 'BD', teamName: 'Tổ Phun tưới & BVTV' },
       adminActor,
     );
@@ -870,16 +870,16 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       adminActor,
     );
 
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       { zaloGroupId: 'grp-shared-1', name: 'Nhóm Chung 1', botId: leaveBot.id, groupType: 'BOTH', isActive: true },
       adminActor,
     );
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       { zaloGroupId: 'grp-shared-2', name: 'Nhóm Chung 2', botId: workBot.id, groupType: 'BOTH', isActive: true },
       adminActor,
     );
 
-    container.services.employees.create(
+    await container.services.employees.create(
       {
         employeeCode: '2025',
         fullName: 'Nguyễn Thị Chinh',
@@ -1143,18 +1143,18 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     });
     const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
 
-    const emp1 = container.services.employees.create(
+    const emp1 = await container.services.employees.create(
       { employeeCode: '2025', fullName: 'Nguyễn Thị Chinh', department: 'BD', teamName: 'Tổ Máy' },
       adminActor,
     );
-    const emp2 = container.services.employees.create(
+    const emp2 = await container.services.employees.create(
       { employeeCode: '2031', fullName: 'Phùng Thị Lâm', department: 'BD', teamName: 'Tổ Máy' },
       adminActor,
     );
 
     // 2026-12-07 is Monday (dayIdx 0), 2026-12-08 is Tuesday (dayIdx 1)
     // emp1 has fixed NT on Monday (dayIdx 0); emp2 has fixed NT on Monday (dayIdx 0) but swaps to Tuesday (dayIdx 1)
-    container.repositories.workSchedules.insertTemplate({
+    await container.repositories.workSchedules.insertTemplate({
       id: 'ws-tpl-1',
       department: 'BD',
       name: 'Lịch BD',
@@ -1223,7 +1223,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     });
 
     // emp2 swaps NT to Tuesday 2026-12-08
-    container.repositories.leaveRequests.insert({
+    await container.repositories.leaveRequests.insert({
       id: 'lv-swap-1',
       employeeId: emp2.id,
       zaloGroupId: null,
@@ -1280,31 +1280,31 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     });
     const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
 
-    const hung = container.services.employees.create(
+    const hung = await container.services.employees.create(
       { employeeCode: 'BD_NEW_03', fullName: 'Kim Việt Hùng', department: 'BD', position: 'Lái máy', teamName: 'Tổ Máy' },
       adminActor,
     );
-    const hungFemale = container.services.employees.create(
+    const hungFemale = await container.services.employees.create(
       { employeeCode: '2040', fullName: 'Chu Thị Hưng', department: 'BD', position: 'Lái máy', teamName: 'Tổ Máy' },
       adminActor,
     );
-    const nga1 = container.services.employees.create(
+    const nga1 = await container.services.employees.create(
       { employeeCode: '2029', fullName: 'Phạm Thị Nga', department: 'BD', position: 'Lái máy', teamName: 'Tổ Máy' },
       adminActor,
     );
-    const nga2 = container.services.employees.create(
+    const nga2 = await container.services.employees.create(
       { employeeCode: 'BD_NEW_04', fullName: 'Lương Thị Nga', department: 'BD', position: 'Lái máy', teamName: 'Tổ Máy' },
       adminActor,
     );
-    const lyFemale = container.services.employees.create(
+    const lyFemale = await container.services.employees.create(
       { employeeCode: '2010', fullName: 'Nguyễn Thị Lý', department: 'BD', position: 'Phun tưới, BVTV', teamName: 'Tổ Phun tưới & BVTV' },
       adminActor,
     );
-    const lyMale = container.services.employees.create(
+    const lyMale = await container.services.employees.create(
       { employeeCode: '2012', fullName: 'Nguyễn Văn Lý', department: 'BD', position: 'Phun tưới, BVTV', teamName: 'Tổ Phun tưới & BVTV' },
       adminActor,
     );
-    const luyen = container.services.employees.create(
+    const luyen = await container.services.employees.create(
       { employeeCode: '2013', fullName: 'Bùi Thị Luyến', department: 'BD', position: 'Phun tưới, BVTV', teamName: 'Tổ Phun tưới & BVTV' },
       adminActor,
     );
@@ -1332,7 +1332,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     );
 
     // Insert WorkSchedule template: Sat (idx 5) = NT for Hùng, Lý (F), Lý (M); Sun (idx 6) = NT for Luyến
-    container.repositories.workSchedules.insertTemplate({
+    await container.repositories.workSchedules.insertTemplate({
       id: 'ws-sync-tpl',
       department: 'BD',
       name: 'Lịch BD',
@@ -1414,16 +1414,16 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     });
 
     // Give Chu Thị Hưng TWO half-day leaves (MORNING UNPAID + AFTERNOON ANNUAL) on Saturday 2026-12-05
-    const lvM = container.services.leaveRequests.create(
+    const lvM = await container.services.leaveRequests.create(
       { employeeCode: '2040', leaveType: 'UNPAID', session: 'MORNING', startDate: '2026-12-05', reason: 'Bận sáng' },
       adminActor,
     );
-    container.services.approvals.approve(lvM.request.id, adminActor);
-    const lvA = container.services.leaveRequests.create(
+    await container.services.approvals.approve(lvM.request.id, adminActor);
+    const lvA = await container.services.leaveRequests.create(
       { employeeCode: '2040', leaveType: 'ANNUAL', session: 'AFTERNOON', startDate: '2026-12-05', reason: 'Bận chiều' },
       adminActor,
     );
-    container.services.approvals.approve(lvA.request.id, adminActor);
+    await container.services.approvals.approve(lvA.request.id, adminActor);
 
     // Inspect Daily View for Saturday 2026-12-05 (nextDayPlan = Sunday 2026-12-06)
     const satView = await container.services.workReports.getDailyView('2026-12-05');
@@ -1511,7 +1511,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     ]);
 
     // 4. Verify WEEKLY swap on Wednesday 2026-12-02 auto-resyncs Saturday 2026-12-05 plan Excel!
-    container.services.leaveRequests.create(
+    await container.services.leaveRequests.create(
       { employeeCode: 'BD_NEW_03', leaveType: 'WEEKLY', session: 'FULL_DAY', startDate: '2026-12-02' },
       adminActor,
     );

@@ -525,16 +525,38 @@ export type BotTemplateContext = Pick<ZaloBot, 'id' | 'senderTitle' | 'footerTex
 };
 
 export class BotTemplateRenderer {
+  private readonly cache = new Map<string, Map<string, { content: string; updatedAt: string }>>();
+
   constructor(private readonly templatesRepo: BotTemplateRepository) {}
 
-  getEffectiveTemplate(
+  async refreshBot(botId: string): Promise<void> {
+    const rows = await this.templatesRepo.listByBotId(botId);
+    const botMap = new Map<string, { content: string; updatedAt: string }>();
+    for (const row of rows) {
+      botMap.set(row.templateKey, { content: row.content, updatedAt: row.updatedAt });
+    }
+    this.cache.set(botId, botMap);
+  }
+
+  invalidateBot(botId: string): void {
+    this.cache.delete(botId);
+  }
+
+  async getEffectiveTemplate(
     bot: BotTemplateContext,
     key: BotTemplateKey,
-  ): { content: string; isCustomized: boolean; updatedAt: string | null } {
-    const custom = this.templatesRepo.findByBotAndKey(bot.id, key);
+  ): Promise<{ content: string; isCustomized: boolean; updatedAt: string | null }> {
+    const custom = await this.templatesRepo.findByBotAndKey(bot.id, key);
     if (custom) {
+      let botMap = this.cache.get(bot.id);
+      if (!botMap) {
+        botMap = new Map();
+        this.cache.set(bot.id, botMap);
+      }
+      botMap.set(key, { content: custom.content, updatedAt: custom.updatedAt });
       return { content: custom.content, isCustomized: true, updatedAt: custom.updatedAt };
     }
+    this.cache.get(bot.id)?.delete(key);
     return {
       content: getDefaultTemplateContent(key, bot.botScope ?? 'BOTH'),
       isCustomized: false,
@@ -548,8 +570,11 @@ export class BotTemplateRenderer {
     vars: Record<string, string | number | null | undefined> = {},
     overrideContent?: string,
   ): string {
+    const cached = this.cache.get(bot.id)?.get(key);
     const templateContent =
-      overrideContent !== undefined ? overrideContent : this.getEffectiveTemplate(bot, key).content;
+      overrideContent !== undefined
+        ? overrideContent
+        : (cached?.content ?? getDefaultTemplateContent(key, bot.botScope ?? 'BOTH'));
 
     return renderTemplate(templateContent, {
       senderTitle: bot.senderTitle,
@@ -559,11 +584,12 @@ export class BotTemplateRenderer {
     });
   }
 
-  preview(
+  async preview(
     bot: BotTemplateContext,
     key: BotTemplateKey,
     customContent?: string,
-  ): { renderedText: string; length: number } {
+  ): Promise<{ renderedText: string; length: number }> {
+    await this.refreshBot(bot.id);
     const introBody = this.renderForBot(bot, 'intro');
     const sampleVars: Record<string, string> = {
       employeeName: 'Nguyễn Văn An',

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import { todayIn } from '../domain/calendar.js';
 import type { BackupService } from '../integrations/backup/backup.service.js';
 import {
@@ -94,7 +94,7 @@ export class WeeklyMaintenanceService {
   private readonly activeGenerations = new Set<string>();
 
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly repo: WeeklyMaintenanceRepository,
     private readonly audit: AuditService,
     private readonly clock: Clock,
@@ -133,11 +133,11 @@ export class WeeklyMaintenanceService {
     return resolveExistingStoragePath(tpl.filePath, [templatesRoot]);
   }
 
-  private getActiveCatalog(department: string): {
+  private async getActiveCatalog(department: string): Promise<{
     template: WeeklyMaintenanceTemplateRecord | null;
     catalog: ParsedWeeklyMaintenanceTemplate;
-  } {
-    const tpl = this.repo.findActiveTemplate(department);
+  }> {
+    const tpl = await this.repo.findActiveTemplate(department);
     if (!tpl) {
       return { template: null, catalog: createDefaultWeeklyMaintenanceCatalog() };
     }
@@ -197,10 +197,10 @@ export class WeeklyMaintenanceService {
     };
 
     try {
-      inImmediateTransaction(this.db, () => {
-        this.repo.deactivateTemplates(department, now);
-        this.repo.insertTemplate(tpl);
-        this.audit.record(
+      await inAsyncTransaction(this.db, async () => {
+        await this.repo.deactivateTemplates(department, now);
+        await this.repo.insertTemplate(tpl);
+        await this.audit.record(
           ctx,
           AUDIT_ACTIONS.WEEKLY_MAINTENANCE_TEMPLATE_UPLOADED,
           { type: 'weekly_maintenance_template', id },
@@ -225,12 +225,15 @@ export class WeeklyMaintenanceService {
     return this.summarizeTemplate(tpl);
   }
 
-  getWeekView(params?: { department?: string; startDate?: string }): WeeklyMaintenanceViewResponse {
+  async getWeekView(params?: {
+    department?: string;
+    startDate?: string;
+  }): Promise<WeeklyMaintenanceViewResponse> {
     const department = (params?.department ?? 'BD').trim() || 'BD';
     const weekRange = this.resolveWeek(params?.startDate);
-    const { template, catalog } = this.getActiveCatalog(department);
-    const saved = this.repo.findReportByStartDate(department, weekRange.startDate);
-    const dailyEntries = this.repo.listDailyDoneEntriesInRange(
+    const { template, catalog } = await this.getActiveCatalog(department);
+    const saved = await this.repo.findReportByStartDate(department, weekRange.startDate);
+    const dailyEntries = await this.repo.listDailyDoneEntriesInRange(
       weekRange.startDate,
       weekRange.endDate,
     );
@@ -298,8 +301,11 @@ export class WeeklyMaintenanceService {
 
     this.activeGenerations.add(lockKey);
     try {
-      const { catalog } = this.getActiveCatalog(department);
-      const entries = this.repo.listDailyDoneEntriesInRange(weekRange.startDate, weekRange.endDate);
+      const { catalog } = await this.getActiveCatalog(department);
+      const entries = await this.repo.listDailyDoneEntriesInRange(
+        weekRange.startDate,
+        weekRange.endDate,
+      );
 
       const requestedMode = params.mode ?? 'AUTO';
       const aggResult =
@@ -314,8 +320,8 @@ export class WeeklyMaintenanceService {
             );
 
       const now = this.clock.now().toISOString();
-      inImmediateTransaction(this.db, () => {
-        this.repo.upsertReport({
+      await inAsyncTransaction(this.db, async () => {
+        await this.repo.upsertReport({
           id: newId(),
           department,
           weekNumber: weekRange.weekNumber,
@@ -330,7 +336,7 @@ export class WeeklyMaintenanceService {
           createdAt: now,
           updatedAt: now,
         });
-        this.audit.record(
+        await this.audit.record(
           ctx,
           AUDIT_ACTIONS.WEEKLY_MAINTENANCE_GENERATED,
           { type: 'weekly_maintenance_report', id: lockKey },
@@ -345,7 +351,7 @@ export class WeeklyMaintenanceService {
       });
 
       return {
-        view: this.getWeekView({ department, startDate: weekRange.startDate }),
+        view: await this.getWeekView({ department, startDate: weekRange.startDate }),
         mode: aggResult.mode,
         modelUsed: aggResult.modelUsed,
         fallbackReason: aggResult.fallbackReason,
@@ -355,21 +361,21 @@ export class WeeklyMaintenanceService {
     }
   }
 
-  saveState(
+  async saveState(
     params: {
       department?: string;
       startDate?: string;
       state: WeeklyMaintenanceState;
     },
     ctx: ActorContext,
-  ): WeeklyMaintenanceViewResponse {
+  ): Promise<WeeklyMaintenanceViewResponse> {
     const department = (params.department ?? 'BD').trim() || 'BD';
     const weekRange = this.resolveWeek(params.startDate);
-    const existing = this.repo.findReportByStartDate(department, weekRange.startDate);
+    const existing = await this.repo.findReportByStartDate(department, weekRange.startDate);
     const now = this.clock.now().toISOString();
 
-    inImmediateTransaction(this.db, () => {
-      this.repo.upsertReport({
+    await inAsyncTransaction(this.db, async () => {
+      await this.repo.upsertReport({
         id: existing?.id ?? newId(),
         department,
         weekNumber: weekRange.weekNumber,
@@ -384,7 +390,7 @@ export class WeeklyMaintenanceService {
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       });
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.WEEKLY_MAINTENANCE_UPDATED,
         { type: 'weekly_maintenance_report', id: `${department}:${weekRange.startDate}` },
@@ -400,8 +406,8 @@ export class WeeklyMaintenanceService {
     startDate?: string;
   }): Promise<{ buffer: Buffer; fileName: string }> {
     const department = (params?.department ?? 'BD').trim() || 'BD';
-    const view = this.getWeekView({ department, startDate: params?.startDate });
-    const tpl = this.repo.findActiveTemplate(department);
+    const view = await this.getWeekView({ department, startDate: params?.startDate });
+    const tpl = await this.repo.findActiveTemplate(department);
     const templateFilePath = tpl ? await this.resolveTemplateFilePath(tpl) : null;
 
     const buffer = await buildWeeklyMaintenanceExcelCopy({

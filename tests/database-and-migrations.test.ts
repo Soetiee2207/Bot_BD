@@ -37,7 +37,7 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
 
   it('enforces foreign key constraints across employees, leave_balances, leave_requests, and leave_transactions', async () => {
     ctx = await createTestContext();
-    const { db } = ctx.container;
+    const db = ctx.container.db.rawSqlite!;
 
     // 1. leave_balances referencing a non-existent employee must fail
     expect(() =>
@@ -66,7 +66,7 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
     ).toThrow(/FOREIGN KEY constraint failed/i);
 
     // 3. Deleting an employee who already has leave_balances / leave_requests is restricted
-    const emp = ctx.container.services.employees.create(
+    const emp = await ctx.container.services.employees.create(
       {
         employeeCode: 'NV100',
         fullName: 'Nguyễn Văn A',
@@ -82,7 +82,7 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
 
   it('enforces admin role-department constraints and append-only triggers on leave_transactions and audit_logs', async () => {
     ctx = await createTestContext();
-    const { db } = ctx.container;
+    const db = ctx.container.db.rawSqlite!;
 
     // Migration 008 allows DEPARTMENT_MANAGER with a department, and blocks one without a department
     expect(() =>
@@ -104,7 +104,7 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
     ).not.toThrow();
 
     // Audit logs cannot be updated or deleted
-    const logs = ctx.container.services.audit.list({ limit: 1 });
+    const logs = await ctx.container.services.audit.list({ limit: 1 });
     expect(logs.length).toBeGreaterThan(0);
     expect(() =>
       db.prepare('UPDATE audit_logs SET action = ? WHERE id = ?').run('TAMPERED', logs[0]!.id),
@@ -114,7 +114,7 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
     );
 
     // Leave transactions cannot be updated or deleted, and running balance must match
-    const emp = ctx.container.services.employees.create(
+    const emp = await ctx.container.services.employees.create(
       {
         employeeCode: 'NV101',
         fullName: 'Trần Thị B',
@@ -122,7 +122,7 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
       },
       ctx.adminActor,
     );
-    const txs = ctx.container.services.balances.listTransactions(emp.id, 2026);
+    const txs = await ctx.container.services.balances.listTransactions(emp.id, 2026);
     expect(txs).toHaveLength(1);
 
     expect(() =>
@@ -144,7 +144,7 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
     ).toThrow(/LEDGER_BALANCE_MISMATCH/);
 
     // Trigger trg_leave_transactions_deduct_requires_approved: cannot insert DEDUCT_ANNUAL for a PENDING request
-    const pendingReq = ctx.container.services.leaveRequests.create(
+    const pendingReq = await ctx.container.services.leaveRequests.create(
       {
         employeeCode: 'NV101',
         leaveType: 'ANNUAL',
@@ -167,9 +167,10 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
 
   it('re-running migrations on a populated database preserves all existing data intact', async () => {
     ctx = await createTestContext();
-    const { db, services } = ctx.container;
+    const { services } = ctx.container;
+    const db = ctx.container.db.rawSqlite!;
 
-    const emp = services.employees.create(
+    const emp = await services.employees.create(
       {
         employeeCode: 'NV_KEEP',
         fullName: 'Bảo Toàn Dữ Liệu',
@@ -178,7 +179,7 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
       },
       ctx.adminActor,
     );
-    const req = services.leaveRequests.create(
+    const req = await services.leaveRequests.create(
       {
         employeeCode: 'NV_KEEP',
         leaveType: 'ANNUAL',
@@ -188,11 +189,11 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
       },
       ctx.adminActor,
     );
-    services.approvals.approve(req.request.id, ctx.adminActor);
+    await services.approvals.approve(req.request.id, ctx.adminActor);
 
-    const beforeSummary = services.balances.getSummary(emp.id, 2026)!;
-    const beforeTxCount = services.balances.listTransactions(emp.id, 2026).length;
-    const beforeAuditCount = services.audit.list({ limit: 500 }).length;
+    const beforeSummary = (await services.balances.getSummary(emp.id, 2026))!;
+    const beforeTxCount = (await services.balances.listTransactions(emp.id, 2026)).length;
+    const beforeAuditCount = (await services.audit.list({ limit: 500 })).length;
 
     // Re-run migrations multiple times
     const expectedVersions = MIGRATIONS.map((m) => m.version);
@@ -203,10 +204,10 @@ describe('Task 03 – Test #13: Migrations, Foreign Keys & Database Integrity Co
     expect(mig1.alreadyApplied).toEqual(expectedVersions);
     expect(mig2.currentVersion).toBe(latestVersion);
 
-    const afterEmp = services.employees.getById(emp.id);
-    const afterSummary = services.balances.getSummary(emp.id, 2026)!;
-    const afterTxCount = services.balances.listTransactions(emp.id, 2026).length;
-    const afterAuditCount = services.audit.list({ limit: 500 }).length;
+    const afterEmp = await services.employees.getById(emp.id);
+    const afterSummary = (await services.balances.getSummary(emp.id, 2026))!;
+    const afterTxCount = (await services.balances.listTransactions(emp.id, 2026)).length;
+    const afterAuditCount = (await services.audit.list({ limit: 500 })).length;
 
     expect(afterEmp.fullName).toBe('Bảo Toàn Dữ Liệu');
     expect(afterSummary).toEqual(beforeSummary);

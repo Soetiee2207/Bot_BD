@@ -22,17 +22,18 @@ export class LeaveRequestController {
           ? { department: scope }
           : request.query;
 
-    const { items, total, page, limit } = this.container.services.leaveRequests.list(rawQuery);
+    const { items, total, page, limit } = await this.container.services.leaveRequests.list(rawQuery);
     const adminNamesById = new Map(
-      this.container.repositories.admins.list().map((a) => [a.id, a.fullName]),
+      (await this.container.repositories.admins.list()).map((a) => [a.id, a.fullName]),
     );
     const empCache = new Map<string, Employee | null>();
-    const data = items.map((r) => {
+    const data: Array<ReturnType<typeof presentLeaveRequest>> = [];
+    for (const r of items) {
       if (!empCache.has(r.employeeId)) {
-        empCache.set(r.employeeId, this.container.repositories.employees.findById(r.employeeId));
+        empCache.set(r.employeeId, await this.container.repositories.employees.findById(r.employeeId));
       }
-      return presentLeaveRequest(r, empCache.get(r.employeeId) ?? null, adminNamesById);
-    });
+      data.push(presentLeaveRequest(r, empCache.get(r.employeeId) ?? null, adminNamesById));
+    }
     return reply.code(200).send({
       data,
       meta: { total, page, limit },
@@ -42,7 +43,7 @@ export class LeaveRequestController {
   exportExcel = async (request: FastifyRequest, reply: FastifyReply) => {
     const scope = getDepartmentScope(request);
     const adminNamesById = new Map(
-      this.container.repositories.admins.list().map((a) => [a.id, a.fullName]),
+      (await this.container.repositories.admins.list()).map((a) => [a.id, a.fullName]),
     );
     const file = await this.container.services.leaveRequests.exportApprovedExcel(request.query, {
       departmentScope: scope,
@@ -64,11 +65,11 @@ export class LeaveRequestController {
     const { ids } = parseOrThrow(leaveResetExportSchema, request.body);
     const uniqueIds = Array.from(new Set(ids));
     for (const id of uniqueIds) {
-      const current = this.container.services.leaveRequests.getById(id);
-      const currentEmp = this.container.repositories.employees.findById(current.employeeId);
+      const current = await this.container.services.leaveRequests.getById(id);
+      const currentEmp = await this.container.repositories.employees.findById(current.employeeId);
       assertDepartmentAccess(request, currentEmp?.department);
     }
-    const resetCount = this.container.services.leaveRequests.resetExportStatus(
+    const resetCount = await this.container.services.leaveRequests.resetExportStatus(
       uniqueIds,
       request.actor!,
     );
@@ -79,10 +80,10 @@ export class LeaveRequestController {
 
   detail = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const req = this.container.services.leaveRequests.getById(id);
-    const emp = this.container.repositories.employees.findById(req.employeeId);
+    const req = await this.container.services.leaveRequests.getById(id);
+    const emp = await this.container.repositories.employees.findById(req.employeeId);
     assertDepartmentAccess(request, emp?.department);
-    const txs = this.container.repositories.balances.listTransactionsForRequest(req.id);
+    const txs = await this.container.repositories.balances.listTransactionsForRequest(req.id);
     return reply.code(200).send({
       data: {
         ...presentLeaveRequest(req, emp),
@@ -96,14 +97,14 @@ export class LeaveRequestController {
     if (scope && typeof request.body === 'object' && request.body !== null) {
       const code = (request.body as Record<string, unknown>).employeeCode;
       if (typeof code === 'string' && code.trim().length > 0) {
-        const emp = this.container.repositories.employees.findByCode(code.trim());
+        const emp = await this.container.repositories.employees.findByCode(code.trim());
         if (emp) {
           assertDepartmentAccess(request, emp.department);
         }
       }
     }
-    const result = this.container.services.leaveRequests.create(request.body, request.actor!);
-    const emp = this.container.repositories.employees.findById(result.request.employeeId);
+    const result = await this.container.services.leaveRequests.create(request.body, request.actor!);
+    const emp = await this.container.repositories.employees.findById(result.request.employeeId);
     const statusCode = result.outcome === 'DUPLICATE_MESSAGE' ? 200 : 201;
     return reply.code(statusCode).send({
       data: presentLeaveRequest(result.request, emp),
@@ -113,12 +114,12 @@ export class LeaveRequestController {
 
   approve = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const current = this.container.services.leaveRequests.getById(id);
-    const currentEmp = this.container.repositories.employees.findById(current.employeeId);
+    const current = await this.container.services.leaveRequests.getById(id);
+    const currentEmp = await this.container.repositories.employees.findById(current.employeeId);
     assertDepartmentAccess(request, currentEmp?.department);
 
-    const result = this.container.services.approvals.approve(id, request.actor!);
-    const emp = this.container.repositories.employees.findById(result.request.employeeId);
+    const result = await this.container.services.approvals.approve(id, request.actor!);
+    const emp = await this.container.repositories.employees.findById(result.request.employeeId);
     await this.notifyZaloDecisionIfApplicable(request, result.request, emp);
     return reply.code(200).send({
       data: {
@@ -130,12 +131,12 @@ export class LeaveRequestController {
 
   reject = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const current = this.container.services.leaveRequests.getById(id);
-    const currentEmp = this.container.repositories.employees.findById(current.employeeId);
+    const current = await this.container.services.leaveRequests.getById(id);
+    const currentEmp = await this.container.repositories.employees.findById(current.employeeId);
     assertDepartmentAccess(request, currentEmp?.department);
 
-    const rejected = this.container.services.approvals.reject(id, request.body, request.actor!);
-    const emp = this.container.repositories.employees.findById(rejected.employeeId);
+    const rejected = await this.container.services.approvals.reject(id, request.body, request.actor!);
+    const emp = await this.container.repositories.employees.findById(rejected.employeeId);
     await this.notifyZaloDecisionIfApplicable(request, rejected, emp);
     return reply.code(200).send({
       data: presentLeaveRequest(rejected, emp),
@@ -144,11 +145,11 @@ export class LeaveRequestController {
 
   update = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const current = this.container.services.leaveRequests.getById(id);
-    const emp = this.container.repositories.employees.findById(current.employeeId);
+    const current = await this.container.services.leaveRequests.getById(id);
+    const emp = await this.container.repositories.employees.findById(current.employeeId);
     assertDepartmentAccess(request, emp?.department);
 
-    const updated = this.container.services.leaveRequests.updateByAdmin(id, request.body, request.actor!);
+    const updated = await this.container.services.leaveRequests.updateByAdmin(id, request.body, request.actor!);
     return reply.code(200).send({
       data: presentLeaveRequest(updated, emp),
     });
@@ -156,11 +157,11 @@ export class LeaveRequestController {
 
   remove = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const current = this.container.services.leaveRequests.getById(id);
-    const emp = this.container.repositories.employees.findById(current.employeeId);
+    const current = await this.container.services.leaveRequests.getById(id);
+    const emp = await this.container.repositories.employees.findById(current.employeeId);
     assertDepartmentAccess(request, emp?.department);
 
-    this.container.services.leaveRequests.deleteByAdmin(id, request.actor!);
+    await this.container.services.leaveRequests.deleteByAdmin(id, request.actor!);
     return reply.code(200).send({ ok: true });
   };
 
@@ -172,12 +173,12 @@ export class LeaveRequestController {
 
     for (const id of uniqueIds) {
       try {
-        const current = this.container.services.leaveRequests.getById(id);
-        const currentEmp = this.container.repositories.employees.findById(current.employeeId);
+        const current = await this.container.services.leaveRequests.getById(id);
+        const currentEmp = await this.container.repositories.employees.findById(current.employeeId);
         assertDepartmentAccess(request, currentEmp?.department);
 
-        const result = this.container.services.approvals.approve(id, request.actor!);
-        const emp = this.container.repositories.employees.findById(result.request.employeeId);
+        const result = await this.container.services.approvals.approve(id, request.actor!);
+        const emp = await this.container.repositories.employees.findById(result.request.employeeId);
         await this.notifyZaloDecisionIfApplicable(request, result.request, emp);
         approved.push({
           ...presentLeaveRequest(result.request, emp),
@@ -216,14 +217,14 @@ export class LeaveRequestController {
 
     const group =
       leaveReq.source === 'ZALO' && leaveReq.zaloGroupId
-        ? this.container.repositories.zaloGroups.findById(leaveReq.zaloGroupId)
+        ? await this.container.repositories.zaloGroups.findById(leaveReq.zaloGroupId)
         : null;
 
     const resolvedBot =
-      (leaveReq.zaloBotId ? botManager.getBot(leaveReq.zaloBotId) : null) ??
-      (group?.botId ? botManager.getBot(group.botId) : null) ??
-      (employee?.department ? botManager.findActiveBotByDepartment(employee.department) : null) ??
-      botManager.getDefaultBot();
+      (leaveReq.zaloBotId ? await botManager.getBot(leaveReq.zaloBotId) : null) ??
+      (group?.botId ? await botManager.getBot(group.botId) : null) ??
+      (employee?.department ? await botManager.findActiveBotByDepartment(employee.department) : null) ??
+      (await botManager.getDefaultBot());
 
     const hasActiveBot = resolvedBot !== null && resolvedBot.isActive && resolvedBot.mode !== 'disabled';
     if (resolvedBot !== null && !hasActiveBot) {
@@ -234,8 +235,11 @@ export class LeaveRequestController {
     }
 
     const client = resolvedBot
-      ? botManager.getClient(resolvedBot.id)
+      ? await botManager.getClient(resolvedBot.id)
       : this.container.integrations.zaloClient;
+    if (resolvedBot) {
+      await renderer.refreshBot(resolvedBot.id);
+    }
     const botCtx = resolvedBot ? { bot: resolvedBot, renderer } : undefined;
     const text = formatApprovalDecisionMessage(employee, leaveReq, botCtx);
     let sentGroupChatId: string | null = null;
@@ -262,7 +266,7 @@ export class LeaveRequestController {
 
     // Also notify the employee directly via 1-1 chat if their Zalo user ID is linked for this bot
     const directZaloUserId = employee
-      ? this.container.services.employees.getZaloUserIdForBot(
+      ? await this.container.services.employees.getZaloUserIdForBot(
           employee.id,
           resolvedBot?.id ?? leaveReq.zaloBotId ?? null,
         )

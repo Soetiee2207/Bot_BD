@@ -1,4 +1,4 @@
-import type { Db } from '../database/connection.js';
+import type { AsyncDb } from '../database/async-db.js';
 import type { BotMessageTemplate } from '../domain/entities.js';
 import { newId } from '../shared/ids.js';
 
@@ -21,43 +21,54 @@ function map(row: BotTemplateRow): BotMessageTemplate {
 }
 
 export class BotTemplateRepository {
-  constructor(private readonly db: Db) {}
+  constructor(private readonly db: AsyncDb) {}
 
-  listByBotId(botId: string): BotMessageTemplate[] {
-    const rows = this.db
-      .prepare('SELECT * FROM bot_message_templates WHERE bot_id = ? ORDER BY template_key ASC')
-      .all(botId) as BotTemplateRow[];
+  async listByBotId(botId: string): Promise<BotMessageTemplate[]> {
+    const rows = await this.db.query<BotTemplateRow>(
+      'SELECT * FROM bot_message_templates WHERE bot_id = ? ORDER BY template_key ASC',
+      [botId],
+    );
     return rows.map(map);
   }
 
-  findByBotAndKey(botId: string, templateKey: string): BotMessageTemplate | null {
-    const row = this.db
-      .prepare('SELECT * FROM bot_message_templates WHERE bot_id = ? AND template_key = ?')
-      .get(botId, templateKey) as BotTemplateRow | undefined;
+  async findByBotAndKey(botId: string, templateKey: string): Promise<BotMessageTemplate | null> {
+    const row = await this.db.queryOne<BotTemplateRow>(
+      'SELECT * FROM bot_message_templates WHERE bot_id = ? AND template_key = ?',
+      [botId, templateKey],
+    );
     return row ? map(row) : null;
   }
 
-  upsert(botId: string, templateKey: string, content: string, updatedAt: string): BotMessageTemplate {
+  async upsert(
+    botId: string,
+    templateKey: string,
+    content: string,
+    updatedAt: string,
+  ): Promise<BotMessageTemplate> {
     const id = newId();
-    this.db
-      .prepare(
-        `INSERT INTO bot_message_templates (id, bot_id, template_key, content, updated_at)
-         VALUES (@id, @botId, @templateKey, @content, @updatedAt)
-         ON CONFLICT(bot_id, template_key) DO UPDATE SET
-           content = excluded.content,
-           updated_at = excluded.updated_at`,
-      )
-      .run({ id, botId, templateKey, content, updatedAt });
-    return this.findByBotAndKey(botId, templateKey)!;
+    await this.db.execute(
+      `INSERT INTO bot_message_templates (id, bot_id, template_key, content, updated_at)
+       VALUES (@id, @botId, @templateKey, @content, @updatedAt)
+       ON CONFLICT(bot_id, template_key) DO UPDATE SET
+         content = EXCLUDED.content,
+         updated_at = EXCLUDED.updated_at`,
+      { id, botId, templateKey, content, updatedAt },
+    );
+    return (await this.findByBotAndKey(botId, templateKey))!;
   }
 
-  deleteByBotAndKey(botId: string, templateKey: string): number {
-    return this.db
-      .prepare('DELETE FROM bot_message_templates WHERE bot_id = ? AND template_key = ?')
-      .run(botId, templateKey).changes;
+  async deleteByBotAndKey(botId: string, templateKey: string): Promise<number> {
+    const res = await this.db.execute(
+      'DELETE FROM bot_message_templates WHERE bot_id = ? AND template_key = ?',
+      [botId, templateKey],
+    );
+    return res.rowCount;
   }
 
-  deleteAllByBotId(botId: string): number {
-    return this.db.prepare('DELETE FROM bot_message_templates WHERE bot_id = ?').run(botId).changes;
+  async deleteAllByBotId(botId: string): Promise<number> {
+    const res = await this.db.execute('DELETE FROM bot_message_templates WHERE bot_id = ?', [
+      botId,
+    ]);
+    return res.rowCount;
   }
 }

@@ -1,4 +1,4 @@
-import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import {
   compareIsoDates,
   formatIsoWeekRangeVn,
@@ -87,7 +87,7 @@ function isWeeklyUniqueViolation(err: unknown): boolean {
  */
 export class LeaveRequestService {
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly requests: LeaveRequestRepository,
     private readonly employees: EmployeeService,
     private readonly audit: AuditService,
@@ -98,7 +98,7 @@ export class LeaveRequestService {
     private readonly overtime?: OvertimeService,
   ) {}
 
-  create(rawInput: unknown, ctx: ActorContext): CreateLeaveResult {
+  async create(rawInput: unknown, ctx: ActorContext): Promise<CreateLeaveResult> {
     const input = parseOrThrow(leaveRequestCreateSchema, rawInput);
     const startDate = input.startDate;
     const endDate = input.endDate ?? input.startDate;
@@ -111,26 +111,26 @@ export class LeaveRequestService {
       );
     }
 
-    const result = inImmediateTransaction(this.db, () => {
+    const result = await inAsyncTransaction(this.db, async () => {
       // 1. Idempotency on inbound message id.
       if (input.sourceMessageId) {
-        const existing = this.requests.findBySourceMessage(input.source, input.sourceMessageId);
+        const existing = await this.requests.findBySourceMessage(input.source, input.sourceMessageId);
         if (existing) return { request: existing, outcome: 'DUPLICATE_MESSAGE' as const };
       }
 
       // 2. Employee must exist and be active.
-      const employee = this.employees.requireActiveByCode(input.employeeCode);
+      const employee = await this.employees.requireActiveByCode(input.employeeCode);
 
-      if (input.zaloGroupId && !this.requests.zaloGroupExists(input.zaloGroupId)) {
+      if (input.zaloGroupId && !(await this.requests.zaloGroupExists(input.zaloGroupId))) {
         throw new ValidationError('Nhóm Zalo không tồn tại trong hệ thống.', [
           { field: 'zaloGroupId', message: 'Không tìm thấy nhóm Zalo.' },
         ]);
       }
 
       // 3. Overlap with the employee's active requests (session-aware).
-      const conflicts = this.requests
-        .findActiveOverlapping(employee.id, startDate, endDate)
-        .filter((r) => sessionsOverlap(r.session, input.session));
+      const conflicts = (
+        await this.requests.findActiveOverlapping(employee.id, startDate, endDate)
+      ).filter((r) => sessionsOverlap(r.session, input.session));
       if (conflicts.length > 0) {
         throw new ConflictError('Đơn nghỉ bị trùng lịch với đơn đã gửi trước đó.', 'LEAVE_OVERLAP', {
           conflictingRequests: conflicts.map((c) => ({
@@ -159,7 +159,7 @@ export class LeaveRequestService {
         this.overtime &&
         isCompHoursEnforced(startDate)
       ) {
-        const balance = this.overtime.getBalance(employee.id);
+        const balance = await this.overtime.getBalance(employee.id);
         if (compHours <= 0 || balance.usableHours <= 0 || compHours > balance.usableHours + 0.001) {
           throw new BusinessRuleError(
             `${employee.employeeCode} không đủ giờ nghỉ bù (còn ${formatCompHoursNumber(balance.usableHours)}h khả dụng, yêu cầu ${formatCompHoursNumber(compHours)}h).`,
@@ -203,7 +203,7 @@ export class LeaveRequestService {
       //     but still auto-reject early if weekly limit is already exhausted.
       if (isWeekly && !isPastDated) {
         if (input.source === 'ZALO') {
-          const usedUnits = this.requests.sumApprovedWeeklyUnits(
+          const usedUnits = await this.requests.sumApprovedWeeklyUnits(
             base.employeeId,
             base.weekKey as string,
           );
@@ -216,8 +216,8 @@ export class LeaveRequestService {
       }
 
       // 4b. Everything else -> PENDING for manager approval.
-      this.requests.insert(base);
-      this.audit.record(ctx, AUDIT_ACTIONS.LEAVE_REQUEST_CREATED, { type: 'leave_request', id: base.id }, {
+      await this.requests.insert(base);
+      await this.audit.record(ctx, AUDIT_ACTIONS.LEAVE_REQUEST_CREATED, { type: 'leave_request', id: base.id }, {
         employeeId: employee.id,
         leaveType: base.leaveType,
         session: base.session,
@@ -230,19 +230,19 @@ export class LeaveRequestService {
     });
 
     if (result.outcome === 'WEEKLY_AUTO_APPROVED') {
-      this.workSchedules?.scheduleLeaveSync(result.request);
+      await this.workSchedules?.scheduleLeaveSync(result.request);
     }
     return result;
   }
 
-  private autoDecideWeekly(base: LeaveRequest, ctx: ActorContext, now: string): CreateLeaveResult {
+  private async autoDecideWeekly(base: LeaveRequest, ctx: ActorContext, now: string): Promise<CreateLeaveResult> {
     const weekKey = base.weekKey as string;
-    const usedUnits = this.requests.sumApprovedWeeklyUnits(base.employeeId, weekKey);
+    const usedUnits = await this.requests.sumApprovedWeeklyUnits(base.employeeId, weekKey);
     if (usedUnits + base.durationUnits <= WEEKLY_MAX_UNITS_PER_WEEK) {
       const approved: LeaveRequest = { ...base, status: 'APPROVED', decidedAt: now };
       try {
-        this.requests.insert(approved);
-        this.audit.record(ctx, AUDIT_ACTIONS.LEAVE_WEEKLY_AUTO_APPROVED, { type: 'leave_request', id: approved.id }, {
+        await this.requests.insert(approved);
+        await this.audit.record(ctx, AUDIT_ACTIONS.LEAVE_WEEKLY_AUTO_APPROVED, { type: 'leave_request', id: approved.id }, {
           employeeId: approved.employeeId,
           weekKey,
           date: approved.startDate,
@@ -257,7 +257,7 @@ export class LeaveRequestService {
     return this.autoRejectWeekly(base, ctx, now);
   }
 
-  private autoRejectWeekly(base: LeaveRequest, ctx: ActorContext, now: string): CreateLeaveResult {
+  private async autoRejectWeekly(base: LeaveRequest, ctx: ActorContext, now: string): Promise<CreateLeaveResult> {
     const weekKey = base.weekKey as string;
     const rejected: LeaveRequest = {
       ...base,
@@ -265,8 +265,8 @@ export class LeaveRequestService {
       decidedAt: now,
       rejectionReason: `Đã sử dụng hết hạn mức nghỉ tuần (${formatIsoWeekRangeVn(weekKey)}, tối đa 1 ngày / ${WEEKLY_MAX_UNITS_PER_WEEK} buổi mỗi tuần).`,
     };
-    this.requests.insert(rejected);
-    this.audit.record(ctx, AUDIT_ACTIONS.LEAVE_WEEKLY_AUTO_REJECTED, { type: 'leave_request', id: rejected.id }, {
+    await this.requests.insert(rejected);
+    await this.audit.record(ctx, AUDIT_ACTIONS.LEAVE_WEEKLY_AUTO_REJECTED, { type: 'leave_request', id: rejected.id }, {
       employeeId: rejected.employeeId,
       weekKey,
       date: rejected.startDate,
@@ -275,15 +275,15 @@ export class LeaveRequestService {
     return { request: rejected, outcome: 'WEEKLY_AUTO_REJECTED' };
   }
 
-  getById(id: string): LeaveRequest {
-    const r = this.requests.findById(id);
+  async getById(id: string): Promise<LeaveRequest> {
+    const r = await this.requests.findById(id);
     if (!r) throw new NotFoundError('Không tìm thấy đơn nghỉ.', 'LEAVE_REQUEST_NOT_FOUND');
     return r;
   }
 
-  list(rawQuery: unknown): { items: LeaveRequest[]; total: number; page: number; limit: number } {
+  async list(rawQuery: unknown): Promise<{ items: LeaveRequest[]; total: number; page: number; limit: number }> {
     const q = parseOrThrow(leaveListQuerySchema, rawQuery);
-    const { items, total } = this.requests.list({
+    const { items, total } = await this.requests.list({
       status: q.status as LeaveStatus | undefined,
       leaveType: q.leaveType,
       employeeId: q.employeeId,
@@ -315,7 +315,7 @@ export class LeaveRequestService {
     const shouldMarkExported = q.markExported !== 'false';
 
     const effectiveDepartment = options?.departmentScope?.trim() || q.department || undefined;
-    const { items } = this.requests.list({
+    const { items } = await this.requests.list({
       status: 'APPROVED',
       leaveType: q.leaveType,
       employeeId: q.employeeId,
@@ -337,10 +337,10 @@ export class LeaveRequestService {
     }
 
     const empCache = new Map<string, Employee | null>();
-    const resolveEmp = (employeeId: string): Employee | null => {
+    const resolveEmp = async (employeeId: string): Promise<Employee | null> => {
       if (!empCache.has(employeeId)) {
         try {
-          empCache.set(employeeId, this.employees.getById(employeeId));
+          empCache.set(employeeId, await this.employees.getById(employeeId));
         } catch {
           empCache.set(employeeId, null);
         }
@@ -348,9 +348,11 @@ export class LeaveRequestService {
       return empCache.get(employeeId) ?? null;
     };
 
-    const enriched = items
-      .map((req) => ({ req, employee: resolveEmp(req.employeeId) }))
-      .sort((a, b) => {
+    const enriched: Array<{ req: LeaveRequest; employee: Employee | null }> = [];
+    for (const req of items) {
+      enriched.push({ req, employee: await resolveEmp(req.employeeId) });
+    }
+    enriched.sort((a, b) => {
         const byStart = a.req.startDate.localeCompare(b.req.startDate);
         if (byStart !== 0) return byStart;
         const teamA = a.employee?.teamName ?? '';
@@ -405,8 +407,8 @@ export class LeaveRequestService {
         .map(({ req }) => req.id);
       if (idsToMark.length > 0) {
         const nowIso = this.clock.now().toISOString();
-        inImmediateTransaction(this.db, () => {
-          this.requests.markExported(idsToMark, nowIso, options?.actorId ?? null);
+        await inAsyncTransaction(this.db, async () => {
+          await this.requests.markExported(idsToMark, nowIso, options?.actorId ?? null);
         });
       }
     }
@@ -427,13 +429,13 @@ export class LeaveRequestService {
     };
   }
 
-  resetExportStatus(ids: string[], ctx: ActorContext): number {
+  async resetExportStatus(ids: string[], ctx: ActorContext): Promise<number> {
     const uniqueIds = Array.from(new Set(ids));
     if (uniqueIds.length === 0) return 0;
-    return inImmediateTransaction(this.db, () => {
-      const resetCount = this.requests.resetExported(uniqueIds);
+    return inAsyncTransaction(this.db, async () => {
+      const resetCount = await this.requests.resetExported(uniqueIds);
       if (resetCount > 0) {
-        this.audit.record(
+        await this.audit.record(
           ctx,
           AUDIT_ACTIONS.LEAVE_REQUEST_EXPORT_RESET,
           { type: 'leave_request', id: uniqueIds.length === 1 ? uniqueIds[0]! : 'batch' },
@@ -444,15 +446,15 @@ export class LeaveRequestService {
     });
   }
 
-  getWeeklyUsedUnits(employeeId: string, weekKey: string): number {
+  async getWeeklyUsedUnits(employeeId: string, weekKey: string): Promise<number> {
     return this.requests.sumApprovedWeeklyUnits(employeeId, weekKey);
   }
 
-  getPendingAnnualUnitsForYear(employeeId: string, year: number): number {
+  async getPendingAnnualUnitsForYear(employeeId: string, year: number): Promise<number> {
     return this.requests.sumPendingAnnualUnitsForYear(employeeId, year);
   }
 
-  countPendingForEmployee(employeeId: string): number {
+  async countPendingForEmployee(employeeId: string): Promise<number> {
     return this.requests.countPendingForEmployee(employeeId);
   }
 
@@ -464,7 +466,7 @@ export class LeaveRequestService {
    * - APPROVED ANNUAL / UNPAID / COMPENSATORY requests cannot be amended here
    *   because they are already approved / posted to the ledger.
    */
-  amendSchedule(
+  async amendSchedule(
     params: {
       employeeCode: string;
       leaveType: LeaveType;
@@ -476,7 +478,7 @@ export class LeaveRequestService {
       newSession: LeaveSession;
     },
     ctx: ActorContext,
-  ): AmendScheduleResult {
+  ): Promise<AmendScheduleResult> {
     const newDayCount = inclusiveDayCount(params.newStartDate, params.newEndDate);
     if (newDayCount > this.options.maxRangeDays) {
       throw new ValidationError(
@@ -492,9 +494,9 @@ export class LeaveRequestService {
       }
     }
 
-    const result = inImmediateTransaction(this.db, () => {
-      const employee = this.employees.requireActiveByCode(params.employeeCode);
-      const target = this.requests.findAmendCandidate(
+    const result = await inAsyncTransaction(this.db, async () => {
+      const employee = await this.employees.requireActiveByCode(params.employeeCode);
+      const target = await this.requests.findAmendCandidate(
         employee.id,
         params.leaveType,
         params.oldStartDate,
@@ -532,9 +534,9 @@ export class LeaveRequestService {
         throw new ValidationError('Ngày nghỉ mới trùng với ngày nghỉ hiện tại của đơn.');
       }
 
-      const conflicts = this.requests
-        .findActiveOverlapping(employee.id, params.newStartDate, params.newEndDate)
-        .filter((r) => r.id !== target.id && sessionsOverlap(r.session, params.newSession));
+      const conflicts = (
+        await this.requests.findActiveOverlapping(employee.id, params.newStartDate, params.newEndDate)
+      ).filter((r) => r.id !== target.id && sessionsOverlap(r.session, params.newSession));
 
       if (conflicts.length > 0) {
         throw new ConflictError(
@@ -549,7 +551,7 @@ export class LeaveRequestService {
         target.leaveType === 'WEEKLY' &&
         target.status === 'APPROVED' &&
         newWeekKey &&
-        this.requests.sumApprovedWeeklyUnitsExcluding(employee.id, newWeekKey, target.id) +
+        (await this.requests.sumApprovedWeeklyUnitsExcluding(employee.id, newWeekKey, target.id)) +
           newUnits >
           WEEKLY_MAX_UNITS_PER_WEEK
       ) {
@@ -561,7 +563,7 @@ export class LeaveRequestService {
 
       const updatedAt = this.clock.now().toISOString();
 
-      this.requests.updateSchedule({
+      await this.requests.updateSchedule({
         id: target.id,
         startDate: params.newStartDate,
         endDate: params.newEndDate,
@@ -583,7 +585,7 @@ export class LeaveRequestService {
         updatedAt,
       };
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.LEAVE_REQUEST_AMENDED,
         { type: 'leave_request', id: target.id },
@@ -607,8 +609,8 @@ export class LeaveRequestService {
     });
 
     if (result.previous.status === 'APPROVED' || result.updated.status === 'APPROVED') {
-      this.workSchedules?.scheduleLeaveSync(result.previous);
-      this.workSchedules?.scheduleLeaveSync(result.updated);
+      await this.workSchedules?.scheduleLeaveSync(result.previous);
+      await this.workSchedules?.scheduleLeaveSync(result.updated);
     }
     return result;
   }
@@ -620,7 +622,7 @@ export class LeaveRequestService {
    * - If an APPROVED ANNUAL request is cancelled, posts positive ADJUSTMENT
    *   transactions to restore the employee's annual leave balance.
    */
-  cancelRequest(
+  async cancelRequest(
     params: {
       employeeCode: string;
       leaveType: LeaveType;
@@ -629,10 +631,10 @@ export class LeaveRequestService {
       session: LeaveSession | null;
     },
     ctx: ActorContext,
-  ): CancelRequestResult {
-    const result = inImmediateTransaction(this.db, () => {
-      const employee = this.employees.requireActiveByCode(params.employeeCode);
-      const candidates = this.requests.findCancelCandidates(
+  ): Promise<CancelRequestResult> {
+    const result = await inAsyncTransaction(this.db, async () => {
+      const employee = await this.employees.requireActiveByCode(params.employeeCode);
+      const candidates = await this.requests.findCancelCandidates(
         employee.id,
         params.leaveType,
         params.startDate,
@@ -655,7 +657,7 @@ export class LeaveRequestService {
 
       const target = candidates[0]!;
       const now = this.clock.now().toISOString();
-      const transitioned = this.requests.transitionStatus({
+      const transitioned = await this.requests.transitionStatus({
         id: target.id,
         expectedStatus: target.status,
         newStatus: 'REJECTED',
@@ -671,7 +673,7 @@ export class LeaveRequestService {
       if (target.status === 'APPROVED' && target.leaveType === 'ANNUAL' && this.balances) {
         const perYear = durationUnitsByYear(target.startDate, target.endDate, target.session);
         for (const [year, units] of perYear) {
-          this.balances.post(
+          await this.balances.post(
             target.employeeId,
             year,
             'ADJUSTMENT',
@@ -684,12 +686,12 @@ export class LeaveRequestService {
       }
 
       if (target.status === 'APPROVED' && target.leaveType === 'COMPENSATORY' && this.overtime) {
-        this.overtime.refundOnLeaveCancel(target, ctx);
+        await this.overtime.refundOnLeaveCancel(target, ctx);
       }
 
-      const cancelled = this.requests.findById(target.id)!;
+      const cancelled = (await this.requests.findById(target.id))!;
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.LEAVE_REQUEST_CANCELLED,
         { type: 'leave_request', id: target.id },
@@ -708,15 +710,15 @@ export class LeaveRequestService {
     });
 
     if (result.previous.status === 'APPROVED') {
-      this.workSchedules?.scheduleLeaveSync(result.previous);
+      await this.workSchedules?.scheduleLeaveSync(result.previous);
     }
     return result;
   }
 
-  updateByAdmin(id: string, rawInput: unknown, ctx: ActorContext): LeaveRequest {
+  async updateByAdmin(id: string, rawInput: unknown, ctx: ActorContext): Promise<LeaveRequest> {
     const input = parseOrThrow(leaveRequestAdminUpdateSchema, rawInput);
-    const result = inImmediateTransaction(this.db, () => {
-      const current = this.requests.findById(id);
+    const result = await inAsyncTransaction(this.db, async () => {
+      const current = await this.requests.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy đơn nghỉ.', 'LEAVE_REQUEST_NOT_FOUND');
       }
@@ -754,9 +756,9 @@ export class LeaveRequestService {
       const nextWeekKey = nextLeaveType === 'WEEKLY' ? isoWeekKey(nextStartDate) : null;
 
       if (current.status !== 'REJECTED') {
-        const conflicts = this.requests
-          .findActiveOverlapping(current.employeeId, nextStartDate, nextEndDate)
-          .filter((r) => r.id !== id && sessionsOverlap(r.session, nextSession));
+        const conflicts = (
+          await this.requests.findActiveOverlapping(current.employeeId, nextStartDate, nextEndDate)
+        ).filter((r) => r.id !== id && sessionsOverlap(r.session, nextSession));
         if (conflicts.length > 0) {
           throw new ConflictError('Ngày nghỉ bị trùng lịch với một đơn nghỉ khác.', 'LEAVE_OVERLAP');
         }
@@ -764,7 +766,7 @@ export class LeaveRequestService {
 
       if (current.status === 'APPROVED') {
         if (nextLeaveType === 'WEEKLY' && nextWeekKey) {
-          const used = this.requests.sumApprovedWeeklyUnitsExcluding(
+          const used = await this.requests.sumApprovedWeeklyUnitsExcluding(
             current.employeeId,
             nextWeekKey,
             id,
@@ -781,7 +783,7 @@ export class LeaveRequestService {
         if (current.leaveType === 'ANNUAL' && this.balances) {
           const oldPerYear = durationUnitsByYear(current.startDate, current.endDate, current.session);
           for (const [year, units] of oldPerYear) {
-            this.balances.post(
+            await this.balances.post(
               current.employeeId,
               year,
               'ADJUSTMENT',
@@ -800,7 +802,7 @@ export class LeaveRequestService {
             const yearEndIso = `${year}-12-31`;
             const segmentEnd = nextEndDate <= yearEndIso ? nextEndDate : yearEndIso;
             const segmentMonth = Number(segmentEnd.slice(5, 7));
-            const availableForMonth = this.balances.getAvailableUnitsForMonth(
+            const availableForMonth = await this.balances.getAvailableUnitsForMonth(
               current.employeeId,
               year,
               segmentMonth,
@@ -811,7 +813,7 @@ export class LeaveRequestService {
                 'INSUFFICIENT_ANNUAL_BALANCE',
               );
             }
-            this.balances.post(
+            await this.balances.post(
               current.employeeId,
               year,
               'ADJUSTMENT',
@@ -836,7 +838,7 @@ export class LeaveRequestService {
             weekKey: nextWeekKey,
             reason: nextReason,
           };
-          this.overtime.recalculateForLeaveUpdate(current, draftUpdated, ctx);
+          await this.overtime.recalculateForLeaveUpdate(current, draftUpdated, ctx);
         }
       } else if (
         (current.status === 'PENDING' || current.status === 'SUBMITTED') &&
@@ -845,7 +847,7 @@ export class LeaveRequestService {
         this.overtime &&
         isCompHoursEnforced(nextStartDate)
       ) {
-        const balance = this.overtime.getBalance(current.employeeId);
+        const balance = await this.overtime.getBalance(current.employeeId);
         const currentHeld =
           current.leaveType === 'COMPENSATORY' &&
           current.compHours &&
@@ -861,7 +863,7 @@ export class LeaveRequestService {
       }
 
       const now = this.clock.now().toISOString();
-      this.requests.updateAdminFields({
+      await this.requests.updateAdminFields({
         id,
         leaveType: nextLeaveType,
         session: nextSession,
@@ -876,8 +878,8 @@ export class LeaveRequestService {
         updatedAt: now,
       });
 
-      const updated = this.requests.findById(id)!;
-      this.audit.record(
+      const updated = (await this.requests.findById(id))!;
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.LEAVE_REQUEST_UPDATED,
         { type: 'leave_request', id },
@@ -903,15 +905,15 @@ export class LeaveRequestService {
     });
 
     if (result.previous.status === 'APPROVED' || result.updated.status === 'APPROVED') {
-      this.workSchedules?.scheduleLeaveSync(result.previous);
-      this.workSchedules?.scheduleLeaveSync(result.updated);
+      await this.workSchedules?.scheduleLeaveSync(result.previous);
+      await this.workSchedules?.scheduleLeaveSync(result.updated);
     }
     return result.updated;
   }
 
-  deleteByAdmin(id: string, ctx: ActorContext): LeaveRequest {
-    const previous = inImmediateTransaction(this.db, () => {
-      const current = this.requests.findById(id);
+  async deleteByAdmin(id: string, ctx: ActorContext): Promise<LeaveRequest> {
+    const previous = await inAsyncTransaction(this.db, async () => {
+      const current = await this.requests.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy đơn nghỉ.', 'LEAVE_REQUEST_NOT_FOUND');
       }
@@ -920,7 +922,7 @@ export class LeaveRequestService {
         if (current.leaveType === 'ANNUAL' && this.balances) {
           const perYear = durationUnitsByYear(current.startDate, current.endDate, current.session);
           for (const [year, units] of perYear) {
-            this.balances.post(
+            await this.balances.post(
               current.employeeId,
               year,
               'ADJUSTMENT',
@@ -932,14 +934,14 @@ export class LeaveRequestService {
           }
         }
         if (current.leaveType === 'COMPENSATORY' && this.overtime) {
-          this.overtime.refundOnLeaveCancel(current, ctx);
+          await this.overtime.refundOnLeaveCancel(current, ctx);
         }
       }
 
       const now = this.clock.now().toISOString();
-      this.requests.softDelete(id, now);
+      await this.requests.softDelete(id, now);
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.LEAVE_REQUEST_DELETED,
         { type: 'leave_request', id },
@@ -956,7 +958,7 @@ export class LeaveRequestService {
     });
 
     if (previous.status === 'APPROVED') {
-      this.workSchedules?.scheduleLeaveSync(previous);
+      await this.workSchedules?.scheduleLeaveSync(previous);
     }
     return previous;
   }

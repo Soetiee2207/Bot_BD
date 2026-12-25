@@ -58,7 +58,7 @@ export class WorkScheduleController {
       );
     }
     const effectiveDept = scope ?? (query.department?.trim() || undefined);
-    const templates = this.container.services.workSchedules.listTemplates(effectiveDept);
+    const templates = await this.container.services.workSchedules.listTemplates(effectiveDept);
     return reply.code(200).send({ data: templates });
   };
 
@@ -79,9 +79,9 @@ export class WorkScheduleController {
 
   getWeek = async (request: FastifyRequest, reply: FastifyReply) => {
     const query = parseOrThrow(workScheduleWeekQuerySchema, request.query);
-    const availableDepts = this.container.services.adminUsers.listDepartments();
+    const availableDepts = await this.container.services.adminUsers.listDepartments();
     const fallbackDept =
-      this.container.services.workSchedules.listTemplates()[0]?.department ??
+      (await this.container.services.workSchedules.listTemplates())[0]?.department ??
       availableDepts[0] ??
       '';
 

@@ -1,4 +1,4 @@
-import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import { formatIsoWeekRangeVn } from '../domain/calendar.js';
 import type { LeaveRequest, LeaveTransaction } from '../domain/entities.js';
 import {
@@ -33,7 +33,7 @@ export interface ApprovalResult {
  */
 export class LeaveApprovalService {
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly requests: LeaveRequestRepository,
     private readonly balances: LeaveBalanceService,
     private readonly audit: AuditService,
@@ -43,18 +43,18 @@ export class LeaveApprovalService {
     private readonly overtime?: OvertimeService,
   ) {}
 
-  approve(requestId: string, ctx: ActorContext): ApprovalResult {
+  async approve(requestId: string, ctx: ActorContext): Promise<ApprovalResult> {
     const adminId = this.requireAdmin(ctx);
 
-    const result = inImmediateTransaction(this.db, () => {
-      const current = this.requests.findById(requestId);
+    const result = await inAsyncTransaction(this.db, async () => {
+      const current = await this.requests.findById(requestId);
       if (!current) {
         throw new NotFoundError('Không tìm thấy đơn nghỉ.', 'LEAVE_REQUEST_NOT_FOUND');
       }
       this.assertDecidable(current);
 
       if (this.employees) {
-        const emp = this.employees.findById(current.employeeId);
+        const emp = await this.employees.findById(current.employeeId);
         if (!emp || !emp.isActive) {
           throw new BusinessRuleError(
             'Nhân viên không tồn tại hoặc đã ngừng hoạt động.',
@@ -66,7 +66,7 @@ export class LeaveApprovalService {
       // Check the 1-day (2-unit)/week limit BEFORE updating status so we return
       // a clean BusinessRuleError (422) rather than hitting the DB trigger.
       if (current.leaveType === 'WEEKLY' && current.weekKey) {
-        const usedUnitsInWeek = this.requests.sumApprovedWeeklyUnits(
+        const usedUnitsInWeek = await this.requests.sumApprovedWeeklyUnits(
           current.employeeId,
           current.weekKey,
         );
@@ -80,14 +80,14 @@ export class LeaveApprovalService {
       }
 
       // Guard against approving a request that conflicts with an already-APPROVED request
-      const overlappingApproved = this.requests
-        .findActiveOverlapping(current.employeeId, current.startDate, current.endDate)
-        .filter(
-          (r) =>
-            r.id !== current.id &&
-            r.status === 'APPROVED' &&
-            sessionsOverlap(r.session, current.session),
-        );
+      const overlappingApproved = (
+        await this.requests.findActiveOverlapping(current.employeeId, current.startDate, current.endDate)
+      ).filter(
+        (r) =>
+          r.id !== current.id &&
+          r.status === 'APPROVED' &&
+          sessionsOverlap(r.session, current.session),
+      );
       if (overlappingApproved.length > 0) {
         throw new ConflictError(
           'Đơn nghỉ bị trùng lịch với một đơn đã được duyệt khác.',
@@ -97,7 +97,7 @@ export class LeaveApprovalService {
       }
 
       const now = this.clock.now().toISOString();
-      const updated = this.requests.transitionStatus({
+      const updated = await this.requests.transitionStatus({
         id: current.id,
         expectedStatus: current.status,
         newStatus: 'APPROVED',
@@ -120,7 +120,7 @@ export class LeaveApprovalService {
           const yearEndIso = `${year}-12-31`;
           const segmentEnd = current.endDate <= yearEndIso ? current.endDate : yearEndIso;
           const segmentMonth = Number(segmentEnd.slice(5, 7));
-          const availableForMonth = this.balances.getAvailableUnitsForMonth(
+          const availableForMonth = await this.balances.getAvailableUnitsForMonth(
             current.employeeId,
             year,
             segmentMonth,
@@ -138,7 +138,7 @@ export class LeaveApprovalService {
             );
           }
 
-          const tx = this.balances.post(
+          const tx = await this.balances.post(
             current.employeeId,
             year,
             'DEDUCT_ANNUAL',
@@ -152,11 +152,11 @@ export class LeaveApprovalService {
       }
 
       if (current.leaveType === 'COMPENSATORY' && this.overtime) {
-        this.overtime.deductOnLeaveApproval(current, ctx);
+        await this.overtime.deductOnLeaveApproval(current, ctx);
       }
 
-      const approved = this.requests.findById(current.id)!;
-      this.audit.record(
+      const approved = (await this.requests.findById(current.id))!;
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.LEAVE_REQUEST_APPROVED,
         { type: 'leave_request', id: approved.id },
@@ -179,23 +179,23 @@ export class LeaveApprovalService {
       return { request: approved, transactions };
     });
 
-    this.workSchedules?.scheduleLeaveSync(result.request);
+    await this.workSchedules?.scheduleLeaveSync(result.request);
     return result;
   }
 
-  reject(requestId: string, rawInput: unknown, ctx: ActorContext): LeaveRequest {
+  async reject(requestId: string, rawInput: unknown, ctx: ActorContext): Promise<LeaveRequest> {
     const adminId = this.requireAdmin(ctx);
     const input = parseOrThrow(leaveRejectSchema, rawInput);
 
-    return inImmediateTransaction(this.db, () => {
-      const current = this.requests.findById(requestId);
+    return inAsyncTransaction(this.db, async () => {
+      const current = await this.requests.findById(requestId);
       if (!current) {
         throw new NotFoundError('Không tìm thấy đơn nghỉ.', 'LEAVE_REQUEST_NOT_FOUND');
       }
       this.assertDecidable(current);
 
       const now = this.clock.now().toISOString();
-      const updated = this.requests.transitionStatus({
+      const updated = await this.requests.transitionStatus({
         id: current.id,
         expectedStatus: current.status,
         newStatus: 'REJECTED',
@@ -207,8 +207,8 @@ export class LeaveApprovalService {
         throw new ConflictError('Đơn nghỉ đã được xử lý trước đó.', 'LEAVE_REQUEST_ALREADY_DECIDED');
       }
 
-      const rejected = this.requests.findById(current.id)!;
-      this.audit.record(
+      const rejected = (await this.requests.findById(current.id))!;
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.LEAVE_REQUEST_REJECTED,
         { type: 'leave_request', id: rejected.id },

@@ -169,30 +169,30 @@ export class ZaloEventRouter {
     for (const chunk of chunks) {
       await client.sendMessage({ chat_id: chatId, text: chunk });
     }
-    this.deps.inbox?.markReplySent(inboxEvent.id, this.deps.clock.now().toISOString());
+    await this.deps.inbox?.markReplySent(inboxEvent.id, this.deps.clock.now().toISOString());
     inboxEvent.replySent = true;
   }
 
-  private resolveBotContext(inboxEvent: ZaloInboxEvent): {
+  private async resolveBotContext(inboxEvent: ZaloInboxEvent): Promise<{
     bot: ZaloBot | null;
     client: ZaloClientPort;
     botNames: string[];
     autoRegisterGroups: boolean;
     botCtx?: BotFormatterContext;
-  } {
+  }> {
     const manager = this.deps.botManager;
     const renderer = this.deps.templateRenderer;
 
     let bot: ZaloBot | null = null;
     if (manager) {
       bot = inboxEvent.botId
-        ? manager.getBot(inboxEvent.botId)
-        : manager.getDefaultBot();
+        ? await manager.getBot(inboxEvent.botId)
+        : await manager.getDefaultBot();
     }
 
     const client =
       bot && manager
-        ? manager.getClient(bot.id)
+        ? await manager.getClient(bot.id)
         : this.deps.zaloClient;
     const botNames = bot
       ? bot.botName
@@ -202,6 +202,9 @@ export class ZaloEventRouter {
     const autoRegisterGroups = bot
       ? bot.autoRegisterGroups
       : Boolean(this.deps.autoRegisterGroups);
+    if (bot && renderer) {
+      await renderer.refreshBot(bot.id);
+    }
     const botCtx = bot && renderer ? { bot, renderer } : undefined;
 
     return { bot, client, botNames, autoRegisterGroups, botCtx };
@@ -238,12 +241,12 @@ export class ZaloEventRouter {
     }
 
     const { bot, client, botNames, autoRegisterGroups, botCtx } =
-      this.resolveBotContext(inboxEvent);
+      await this.resolveBotContext(inboxEvent);
 
-    let group = this.deps.zaloGroups.findActiveByZaloGroupId(message.chat.id);
+    let group = await this.deps.zaloGroups.findActiveByZaloGroupId(message.chat.id);
     let newlyRegisteredGroup = false;
     if (!group && autoRegisterGroups) {
-      const ensured = this.deps.zaloGroups.ensureAutoRegistered(
+      const ensured = await this.deps.zaloGroups.ensureAutoRegistered(
         message.chat.id,
         {
           actorType: 'BOT',
@@ -489,7 +492,7 @@ export class ZaloEventRouter {
       });
     }
 
-    const resolvedEmployee = this.deps.employees.resolveEmployeeByRef(parsed.employeeRef, {
+    const resolvedEmployee = await this.deps.employees.resolveEmployeeByRef(parsed.employeeRef, {
       senderTeamName: senderEmployee.teamName,
     });
     if (resolvedEmployee.status !== 'MATCHED') {
@@ -575,7 +578,7 @@ export class ZaloEventRouter {
     botCtx?: BotFormatterContext;
   }): Promise<{ senderEmployee: Employee } | { outcome: ZaloRouteOutcome }> {
     const { zaloUserId, chatId, inboxEvent, bot, client, botCtx } = params;
-    const senderEmployee = this.deps.employees.findByZaloUserId(zaloUserId, bot?.id ?? null);
+    const senderEmployee = await this.deps.employees.findByZaloUserId(zaloUserId, bot?.id ?? null);
     if (!senderEmployee) {
       await this.sendReplyAndTrack(client, inboxEvent, chatId, formatZaloUnlinkedUserReply(botCtx));
       return { outcome: { action: 'REPLIED_UNLINKED_USER' } };
@@ -619,10 +622,10 @@ export class ZaloEventRouter {
     botCtx?: BotFormatterContext;
   }): Promise<ZaloRouteOutcome> {
     const { parsed, senderZaloUserId, chatId, inboxEvent, bot, client, botCtx } = params;
-    const senderForContext = this.deps.employees.findByZaloUserId(senderZaloUserId, bot?.id ?? null);
+    const senderForContext = await this.deps.employees.findByZaloUserId(senderZaloUserId, bot?.id ?? null);
     let targetEmp: Employee | null = null;
     if (parsed.employeeRef) {
-      const resolved = this.deps.employees.resolveEmployeeByRef(parsed.employeeRef, {
+      const resolved = await this.deps.employees.resolveEmployeeByRef(parsed.employeeRef, {
         senderTeamName: senderForContext?.teamName ?? null,
       });
       if (resolved.status !== 'MATCHED') {
@@ -650,13 +653,13 @@ export class ZaloEventRouter {
     const year = yearOf(today);
     const month = Number(today.slice(5, 7));
     const weekKey = isoWeekKey(today);
-    const weeklyUsedUnits = this.deps.leaveRequests.getWeeklyUsedUnits(targetEmp.id, weekKey);
-    const annualSummary = this.deps.balances?.getSummary(targetEmp.id, year) ?? null;
+    const weeklyUsedUnits = await this.deps.leaveRequests.getWeeklyUsedUnits(targetEmp.id, weekKey);
+    const annualSummary = (await this.deps.balances?.getSummary(targetEmp.id, year)) ?? null;
     const availableThroughMonthUnits =
-      this.deps.balances?.getAvailableUnitsForMonth(targetEmp.id, year, month) ?? null;
-    const pendingAnnualUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(targetEmp.id, year);
-    const pendingRequestCount = this.deps.leaveRequests.countPendingForEmployee(targetEmp.id);
-    const compHoursSummary = this.deps.overtime?.getBalance(targetEmp.id) ?? null;
+      (await this.deps.balances?.getAvailableUnitsForMonth(targetEmp.id, year, month)) ?? null;
+    const pendingAnnualUnits = await this.deps.leaveRequests.getPendingAnnualUnitsForYear(targetEmp.id, year);
+    const pendingRequestCount = await this.deps.leaveRequests.countPendingForEmployee(targetEmp.id);
+    const compHoursSummary = (await this.deps.overtime?.getBalance(targetEmp.id)) ?? null;
 
     await this.sendReplyAndTrack(
       client,
@@ -693,7 +696,7 @@ export class ZaloEventRouter {
   }): Promise<ZaloRouteOutcome> {
     const { parsed, senderZaloUserId, chatId, inboxEvent, bot, client, botCtx } = params;
     try {
-      const reg = this.deps.employees.registerZaloUser(
+      const reg = await this.deps.employees.registerZaloUser(
         {
           employeeCode: parsed.employeeCode,
           fullName: parsed.fullName,
@@ -734,7 +737,7 @@ export class ZaloEventRouter {
   }): Promise<ZaloRouteOutcome> {
     const { parsed, employee, inboxEvent, chatId, client, botCtx } = params;
     try {
-      const amendResult = this.deps.leaveRequests.amendSchedule(
+      const amendResult = await this.deps.leaveRequests.amendSchedule(
         {
           employeeCode: employee.employeeCode,
           leaveType: parsed.leaveType,
@@ -784,7 +787,7 @@ export class ZaloEventRouter {
   }): Promise<ZaloRouteOutcome> {
     const { parsed, employee, inboxEvent, chatId, client, botCtx } = params;
     try {
-      const cancelResult = this.deps.leaveRequests.cancelRequest(
+      const cancelResult = await this.deps.leaveRequests.cancelRequest(
         {
           employeeCode: employee.employeeCode,
           leaveType: parsed.leaveType,
@@ -853,13 +856,13 @@ export class ZaloEventRouter {
         if (parsed.leaveType === 'ANNUAL' && this.deps.balances) {
           const reqYear = yearOf(range.endDate);
           const reqMonth = Number(range.endDate.slice(5, 7));
-          const availableForMonth = this.deps.balances.getAvailableUnitsForMonth(
+          const availableForMonth = await this.deps.balances.getAvailableUnitsForMonth(
             employee.id,
             reqYear,
             reqMonth,
           );
           if (availableForMonth !== null) {
-            const pendingUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
+            const pendingUnits = await this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
             const effectiveAvailable = Math.max(0, availableForMonth - pendingUnits);
             const requestedUnits = durationUnits(range.startDate, range.endDate, rangeSession);
             if (effectiveAvailable < requestedUnits) {
@@ -872,7 +875,7 @@ export class ZaloEventRouter {
         }
 
         try {
-          const res = this.deps.leaveRequests.create(
+          const res = await this.deps.leaveRequests.create(
             {
               employeeCode: employee.employeeCode,
               leaveType: parsed.leaveType,
@@ -917,18 +920,18 @@ export class ZaloEventRouter {
     if (parsed.leaveType === 'ANNUAL' && this.deps.balances) {
       const reqYear = yearOf(parsed.endDate);
       const reqMonth = Number(parsed.endDate.slice(5, 7));
-      const availableForMonth = this.deps.balances.getAvailableUnitsForMonth(
+      const availableForMonth = await this.deps.balances.getAvailableUnitsForMonth(
         employee.id,
         reqYear,
         reqMonth,
       );
       if (availableForMonth !== null) {
-        const pendingUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
+        const pendingUnits = await this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
         const effectiveAvailable = Math.max(0, availableForMonth - pendingUnits);
         const requestedUnits = durationUnits(parsed.startDate, parsed.endDate, parsed.session);
         if (effectiveAvailable < requestedUnits) {
           const weeklyExhausted =
-            this.deps.leaveRequests.getWeeklyUsedUnits(employee.id, isoWeekKey(parsed.startDate)) >=
+            (await this.deps.leaveRequests.getWeeklyUsedUnits(employee.id, isoWeekKey(parsed.startDate))) >=
             WEEKLY_MAX_UNITS_PER_WEEK;
           await this.sendReplyAndTrack(
             client,
@@ -953,7 +956,7 @@ export class ZaloEventRouter {
     }
 
     try {
-      const result = this.deps.leaveRequests.create(
+      const result = await this.deps.leaveRequests.create(
         {
           employeeCode: employee.employeeCode,
           leaveType: parsed.leaveType,
@@ -970,13 +973,13 @@ export class ZaloEventRouter {
         { actorType: 'BOT', adminId: null, ipAddress: null },
       );
 
-      const buildContext = (req: LeaveRequest): LeaveReplyContext => {
+      const buildContext = async (req: LeaveRequest): Promise<LeaveReplyContext> => {
         if (req.leaveType === 'WEEKLY' && req.weekKey) {
           const yr = yearOf(req.startDate);
           const mo = Number(req.startDate.slice(5, 7));
-          const availableAnnual = this.deps.balances?.getAvailableUnitsForMonth(employee.id, yr, mo);
+          const availableAnnual = await this.deps.balances?.getAvailableUnitsForMonth(employee.id, yr, mo);
           return {
-            weeklyUsedUnits: this.deps.leaveRequests.getWeeklyUsedUnits(employee.id, req.weekKey),
+            weeklyUsedUnits: await this.deps.leaveRequests.getWeeklyUsedUnits(employee.id, req.weekKey),
             weeklyMaxUnits: WEEKLY_MAX_UNITS_PER_WEEK,
             annualRemainingUnits: availableAnnual ?? null,
           };
@@ -984,10 +987,10 @@ export class ZaloEventRouter {
         if (req.leaveType === 'ANNUAL') {
           const yr = yearOf(req.startDate);
           const mo = Number(req.startDate.slice(5, 7));
-          const availableAnnual = this.deps.balances?.getAvailableUnitsForMonth(employee.id, yr, mo);
+          const availableAnnual = await this.deps.balances?.getAvailableUnitsForMonth(employee.id, yr, mo);
           return {
             annualRemainingUnits: availableAnnual ?? null,
-            annualPendingUnits: this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, yr),
+            annualPendingUnits: await this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, yr),
           };
         }
         return {};
@@ -1003,7 +1006,7 @@ export class ZaloEventRouter {
             formatLeaveCreatedReply(
               employee,
               { request: result.request, outcome: inferredOutcome },
-              buildContext(result.request),
+              await buildContext(result.request),
               botCtx,
             ),
           );
@@ -1016,7 +1019,7 @@ export class ZaloEventRouter {
         client,
         inboxEvent,
         chatId,
-        formatLeaveCreatedReply(employee, result, buildContext(result.request), botCtx),
+        formatLeaveCreatedReply(employee, result, await buildContext(result.request), botCtx),
       );
 
       return { action: 'LEAVE_CREATED', leaveRequestId: result.request.id };
@@ -1119,14 +1122,14 @@ export class ZaloEventRouter {
       const lineSourceId = `${messageId}#L${lineNumber}`;
 
       if (parsed.kind === 'OVERTIME') {
-        const otRes = this.executeOvertimeLines(parsed, senderEmployee, lineSourceId, group, bot);
+        const otRes = await this.executeOvertimeLines(parsed, senderEmployee, lineSourceId, group, bot);
         summaryLines.push(...otRes.lines);
         if (otRes.succeededCount > 0) createdCount++;
         continue;
       }
 
       if (parsed.kind === 'COMP_LEAVE') {
-        const compRes = this.executeCompLeaveLines({
+        const compRes = await this.executeCompLeaveLines({
           parsed,
           senderEmployee,
           rawLine,
@@ -1153,7 +1156,7 @@ export class ZaloEventRouter {
         continue;
       }
 
-      const resolvedTarget = this.deps.employees.resolveEmployeeByRef(parsed.employeeRef, {
+      const resolvedTarget = await this.deps.employees.resolveEmployeeByRef(parsed.employeeRef, {
         senderTeamName: senderEmployee.teamName,
       });
       if (resolvedTarget.status !== 'MATCHED') {
@@ -1172,7 +1175,7 @@ export class ZaloEventRouter {
         continue;
       }
 
-      const lineOutcome = this.executeSingleActionInBatch({
+      const lineOutcome = await this.executeSingleActionInBatch({
         lineNumber,
         rawLine,
         parsed,
@@ -1199,7 +1202,7 @@ export class ZaloEventRouter {
       : { action: 'REPLIED_BUSINESS_ERROR', leaveRequestId: firstLeaveRequestId };
   }
 
-  private executeSingleActionInBatch(params: {
+  private async executeSingleActionInBatch(params: {
     lineNumber: number;
     rawLine: string;
     parsed: Exclude<
@@ -1219,7 +1222,7 @@ export class ZaloEventRouter {
     group: ZaloGroup;
     bot: ZaloBot | null;
     lineSourceId: string;
-  }): { summaryLine: string; leaveRequestId?: string; created?: boolean; duplicate?: boolean } {
+  }): Promise<{ summaryLine: string; leaveRequestId?: string; created?: boolean; duplicate?: boolean }> {
     const { lineNumber, rawLine, parsed, employee, group, bot, lineSourceId } = params;
     const actor = { actorType: 'BOT' as const, adminId: null, ipAddress: null };
     const formatDateShort = (s: string, e: string) =>
@@ -1227,7 +1230,7 @@ export class ZaloEventRouter {
 
     try {
       if (parsed.kind === 'AMEND') {
-        const res = this.deps.leaveRequests.amendSchedule(
+        const res = await this.deps.leaveRequests.amendSchedule(
           {
             employeeCode: employee.employeeCode,
             leaveType: parsed.leaveType,
@@ -1249,7 +1252,7 @@ export class ZaloEventRouter {
       }
 
       if (parsed.kind === 'CANCEL') {
-        const res = this.deps.leaveRequests.cancelRequest(
+        const res = await this.deps.leaveRequests.cancelRequest(
           {
             employeeCode: employee.employeeCode,
             leaveType: parsed.leaveType,
@@ -1284,13 +1287,13 @@ export class ZaloEventRouter {
         if (parsed.leaveType === 'ANNUAL' && this.deps.balances) {
           const reqYear = yearOf(range.endDate);
           const reqMonth = Number(range.endDate.slice(5, 7));
-          const availableForMonth = this.deps.balances.getAvailableUnitsForMonth(
+          const availableForMonth = await this.deps.balances.getAvailableUnitsForMonth(
             employee.id,
             reqYear,
             reqMonth,
           );
           if (availableForMonth !== null) {
-            const pendingUnits = this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
+            const pendingUnits = await this.deps.leaveRequests.getPendingAnnualUnitsForYear(employee.id, reqYear);
             const effectiveAvailable = Math.max(0, availableForMonth - pendingUnits);
             const requestedUnits = durationUnits(range.startDate, range.endDate, rangeSession);
             if (effectiveAvailable < requestedUnits) {
@@ -1305,7 +1308,7 @@ export class ZaloEventRouter {
 
         const itemSourceId = ranges.length === 1 ? lineSourceId : `${lineSourceId}#${idx + 1}`;
         try {
-          const result = this.deps.leaveRequests.create(
+          const result = await this.deps.leaveRequests.create(
             {
               employeeCode: employee.employeeCode,
               leaveType: parsed.leaveType,
@@ -1373,13 +1376,13 @@ export class ZaloEventRouter {
     }
   }
 
-  private executeOvertimeLines(
+  private async executeOvertimeLines(
     parsed: Extract<ZaloParseResult, { kind: 'OVERTIME' }>,
     senderEmployee: Employee,
     sourceMessageId: string,
     group?: ZaloGroup | null,
     bot?: ZaloBot | null,
-  ): { lines: string[]; succeededCount: number } {
+  ): Promise<{ lines: string[]; succeededCount: number }> {
     if (!this.deps.overtime) {
       return { lines: ['❌ Hệ thống chưa kích hoạt tính năng tăng ca.'], succeededCount: 0 };
     }
@@ -1389,7 +1392,7 @@ export class ZaloEventRouter {
     const seenIds = new Set<string>();
 
     for (const ref of parsed.employeeRefs) {
-      const resolved = this.deps.employees.resolveEmployeeByRef(ref, {
+      const resolved = await this.deps.employees.resolveEmployeeByRef(ref, {
         senderTeamName: senderEmployee.teamName,
       });
       if (resolved.status !== 'MATCHED') {
@@ -1412,7 +1415,7 @@ export class ZaloEventRouter {
 
     let succeededCount = 0;
     if (matchedCodes.length > 0) {
-      const batch = this.deps.overtime.recordBatch(
+      const batch = await this.deps.overtime.recordBatch(
         {
           employeeCodes: matchedCodes,
           workDate: parsed.workDate,
@@ -1462,14 +1465,14 @@ export class ZaloEventRouter {
     return { lines, succeededCount };
   }
 
-  private executeCompLeaveLines(params: {
+  private async executeCompLeaveLines(params: {
     parsed: Extract<ZaloParseResult, { kind: 'COMP_LEAVE' }>;
     senderEmployee: Employee;
     rawLine: string;
     group: ZaloGroup;
     bot: ZaloBot | null;
     baseSourceId: string;
-  }): { lines: string[]; firstLeaveRequestId?: string; createdCount: number } {
+  }): Promise<{ lines: string[]; firstLeaveRequestId?: string; createdCount: number }> {
     const { parsed, senderEmployee, rawLine, group, bot, baseSourceId } = params;
     const actor = { actorType: 'BOT' as const, adminId: null, ipAddress: null };
     const entries =
@@ -1489,7 +1492,7 @@ export class ZaloEventRouter {
     const seenIds = new Set<string>();
 
     for (const ref of parsed.employeeRefs) {
-      const resolved = this.deps.employees.resolveEmployeeByRef(ref, {
+      const resolved = await this.deps.employees.resolveEmployeeByRef(ref, {
         senderTeamName: senderEmployee.teamName,
       });
       if (resolved.status !== 'MATCHED') {
@@ -1520,7 +1523,7 @@ export class ZaloEventRouter {
               ? `${baseSourceId}#${target.employeeCode}`
               : `${baseSourceId}#${target.employeeCode}#${entryIdx + 1}`;
         try {
-          const res = this.deps.leaveRequests.create(
+          const res = await this.deps.leaveRequests.create(
             {
               employeeCode: target.employeeCode,
               leaveType: 'COMPENSATORY',
@@ -1577,7 +1580,7 @@ export class ZaloEventRouter {
       return { action: 'REPLIED_BUSINESS_ERROR' };
     }
 
-    const res = this.executeOvertimeLines(parsed, senderEmployee, messageId, group, bot);
+    const res = await this.executeOvertimeLines(parsed, senderEmployee, messageId, group, bot);
     const dateDdMm = `${parsed.workDate.slice(8, 10)}/${parsed.workDate.slice(5, 7)}`;
     await this.sendReplyAndTrack(
       client,
@@ -1606,7 +1609,7 @@ export class ZaloEventRouter {
     botCtx?: BotFormatterContext;
   }): Promise<ZaloRouteOutcome> {
     const { parsed, senderEmployee, inboxEvent, chatId, messageId, rawText, group, bot, client } = params;
-    const res = this.executeCompLeaveLines({
+    const res = await this.executeCompLeaveLines({
       parsed,
       senderEmployee,
       rawLine: rawText,
@@ -1668,10 +1671,11 @@ export class ZaloEventRouter {
     const resolveErrors: string[] = [];
     const effectiveTeamContext = WORK_REPORT_TEAM_LABELS[teamKey] ?? parsed.teamHint ?? senderEmployee.teamName;
 
-    parsed.doneItems.forEach((item, idx) => {
+    for (let idx = 0; idx < parsed.doneItems.length; idx += 1) {
+      const item = parsed.doneItems[idx]!;
       const resolvedEmps: Employee[] = [];
       for (const ref of item.employeeRefs) {
-        const res = this.deps.employees.resolveEmployeeByRef(ref, {
+        const res = await this.deps.employees.resolveEmployeeByRef(ref, {
           senderTeamName: effectiveTeamContext,
         });
         if (res.status !== 'MATCHED') {
@@ -1681,7 +1685,7 @@ export class ZaloEventRouter {
         }
       }
       resolvedPerItem.push(resolvedEmps);
-    });
+    }
 
     if (resolveErrors.length > 0) {
       await this.sendReplyAndTrack(
@@ -1807,21 +1811,27 @@ export class ZaloEventRouter {
 
     const resolveErrors: string[] = [];
     const effectiveTeamContext = WORK_REPORT_TEAM_LABELS[teamKey] ?? parsed.teamHint ?? senderEmployee.teamName;
-    const normalizedRows = parsed.rows.map((row, idx) => {
+    const normalizedRows: typeof parsed.rows = [];
+    for (let idx = 0; idx < parsed.rows.length; idx += 1) {
+      const row = parsed.rows[idx]!;
       const ref = row.employeeRef.trim();
-      if (!ref) return row;
-      const resolved = this.deps.employees.resolveEmployeeByRef(ref, {
+      if (!ref) {
+        normalizedRows.push(row);
+        continue;
+      }
+      const resolved = await this.deps.employees.resolveEmployeeByRef(ref, {
         senderTeamName: effectiveTeamContext,
       });
       if (resolved.status !== 'MATCHED') {
         resolveErrors.push(`Dòng ${idx + 1}: ${resolved.message}`);
-        return row;
+        normalizedRows.push(row);
+        continue;
       }
-      return {
+      normalizedRows.push({
         ...row,
         employeeRef: resolved.employee.employeeCode,
-      };
-    });
+      });
+    }
 
     if (resolveErrors.length > 0) {
       await this.sendReplyAndTrack(

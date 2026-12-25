@@ -112,16 +112,16 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
       adminActor,
     );
 
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       { zaloGroupId: 'grp-bd-1', name: 'Nhóm Bảo Dưỡng', groupType: 'LEAVE', isActive: true },
       adminActor,
     );
 
-    const empLeader = container.services.employees.create(
+    const empLeader = await container.services.employees.create(
       { employeeCode: '2003', fullName: 'Nguyễn Thị Kim Ngân', department: 'BD', zaloUserId: 'z-2003', canRegisterZalo: true },
       adminActor,
     );
-    const empWorker = container.services.employees.create(
+    const empWorker = await container.services.employees.create(
       { employeeCode: '3012', fullName: 'Nguyễn Nhật Minh', department: 'BD' },
       adminActor,
     );
@@ -135,7 +135,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     const { zaloWorker } = container.integrations;
 
     // 1. Team leader sends batch `tc` for 2003 and 3012 (17:00-21:00 -> auto +4h each)
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-tc-1',
@@ -152,42 +152,42 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     expect(sentMessages[0]!.text).toContain('+4h');
     expect(sentMessages[0]!.text).toContain('Chờ duyệt');
 
-    const savedOtLeader = container.services.overtime.listRecords({ employeeId: empLeader.id, page: 1, limit: 10 }).items[0]!;
-    const savedOt = container.services.overtime.listRecords({ employeeId: empWorker.id, page: 1, limit: 10 }).items[0]!;
+    const savedOtLeader = ((await container.services.overtime.listRecords({ employeeId: empLeader.id, page: 1, limit: 10 }))).items[0]!;
+    const savedOt = ((await container.services.overtime.listRecords({ employeeId: empWorker.id, page: 1, limit: 10 }))).items[0]!;
     expect(savedOt.status).toBe('PENDING');
     expect(savedOt.startTime).toBe('17:00');
     expect(savedOt.endTime).toBe('21:00');
     expect(savedOt.hours).toBe(4);
 
     // Before manager approval, comp hours must remain 0h
-    expect(container.services.overtime.getBalance(empLeader.id)).toMatchObject({
+    expect((await container.services.overtime.getBalance(empLeader.id))).toMatchObject({
       availableHours: 0,
       pendingHours: 0,
       usableHours: 0,
     });
-    expect(container.services.overtime.getBalance(empWorker.id)).toMatchObject({
+    expect((await container.services.overtime.getBalance(empWorker.id))).toMatchObject({
       availableHours: 0,
       pendingHours: 0,
       usableHours: 0,
     });
 
     // Manager approves both pending overtime records -> comp hours credited
-    container.services.overtime.approveRecord(savedOtLeader.id, adminActor);
-    container.services.overtime.approveRecord(savedOt.id, adminActor);
+    await container.services.overtime.approveRecord(savedOtLeader.id, adminActor);
+    await container.services.overtime.approveRecord(savedOt.id, adminActor);
 
-    expect(container.services.overtime.getBalance(empLeader.id)).toMatchObject({
+    expect((await container.services.overtime.getBalance(empLeader.id))).toMatchObject({
       availableHours: 4,
       pendingHours: 0,
       usableHours: 4,
     });
-    expect(container.services.overtime.getBalance(empWorker.id)).toMatchObject({
+    expect((await container.services.overtime.getBalance(empWorker.id))).toMatchObject({
       availableHours: 4,
       pendingHours: 0,
       usableHours: 4,
     });
 
     // 2. Requesting 6h xnb for 3012 fails (exceeds 4h usableHours)
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-xnb-over',
@@ -201,7 +201,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     expect(sentMessages[1]!.text).toContain('không đủ giờ nghỉ bù');
 
     // 3. Valid `xnb 3012 2.5 20/11` -> PENDING, pendingHours=2.5, usableHours=1.5, availableHours still 4
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-xnb-ok',
@@ -213,23 +213,23 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     });
     await zaloWorker.drainAvailable();
     expect(sentMessages[2]!.text).toContain('NB-2.5');
-    expect(container.services.overtime.getBalance(empWorker.id)).toMatchObject({
+    expect((await container.services.overtime.getBalance(empWorker.id))).toMatchObject({
       availableHours: 4,
       pendingHours: 2.5,
       usableHours: 1.5,
     });
 
     // 4. Approve 2.5h xnb -> availableHours becomes 1.5, pendingHours 0
-    const req3012 = container.services.leaveRequests.list({ employeeId: empWorker.id, page: 1, limit: 10 }).items[0]!;
-    container.services.approvals.approve(req3012.id, adminActor);
-    expect(container.services.overtime.getBalance(empWorker.id)).toMatchObject({
+    const req3012 = ((await container.services.leaveRequests.list({ employeeId: empWorker.id, page: 1, limit: 10 }))).items[0]!;
+    await container.services.approvals.approve(req3012.id, adminActor);
+    expect((await container.services.overtime.getBalance(empWorker.id))).toMatchObject({
       availableHours: 1.5,
       pendingHours: 0,
       usableHours: 1.5,
     });
 
     // 5. Cancel approved `xnb` via `huy 3012 xnb 20/11` -> REFUND_CANCEL (+2.5h) restores 4h!
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-xnb-cancel',
@@ -240,13 +240,13 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
       nowIso: DEFAULT_TEST_NOW,
     });
     await zaloWorker.drainAvailable();
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(4);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(4);
     expect(sentMessages.at(-1)!.text).toContain('Đã hoàn 2.5h nghỉ bù');
 
     // 6. Verify NB-4 symbol formatting and real weekly schedule Excel sync if Book1.xlsx exists
     expect(formatLeaveExcelSymbol('COMPENSATORY', 'FULL_DAY', 4)).toBe('NB-4');
 
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-xnb-2003',
@@ -257,7 +257,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
       nowIso: DEFAULT_TEST_NOW,
     });
     await zaloWorker.drainAvailable();
-    const req2003 = container.services.leaveRequests.list({ employeeId: empLeader.id, page: 1, limit: 10 }).items[0]!;
+    const req2003 = ((await container.services.leaveRequests.list({ employeeId: empLeader.id, page: 1, limit: 10 }))).items[0]!;
 
     const book1Path = findBook1Sample();
     if (book1Path) {
@@ -269,7 +269,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
         },
         adminActor,
       );
-      container.services.approvals.approve(req2003.id, adminActor);
+      await container.services.approvals.approve(req2003.id, adminActor);
       const { buffer } = await container.services.workSchedules.exportWeekExcel({
         department: 'BD',
         weekKey: '2026-W47',
@@ -360,7 +360,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     expect(updateOt.json().data.startTime).toBe('17:00');
     expect(updateOt.json().data.endTime).toBe('22:00');
     expect(updateOt.json().data.hours).toBe(5);
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(6.5);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(6.5);
 
     const deleteOt = await app.inject({
       method: 'DELETE',
@@ -368,7 +368,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
       headers,
     });
     expect(deleteOt.statusCode).toBe(200);
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(1.5);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(1.5);
 
     const listOtAfterDel = await app.inject({
       method: 'GET',
@@ -385,7 +385,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     const { zaloWorker } = container.integrations;
 
     // 1. `tc` with full accented name + unknown name + unaccented name mixed on same line -> valid employee still recorded, invalid reported immediately
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-tc-names',
@@ -409,14 +409,14 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     expect(tcReply).toContain('Chờ duyệt');
     expect(tcReply).toContain('HỌ VÀ TÊN CÓ DẤU');
     expect(tcReply).toContain('Ten Khong Ton Tai');
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(0);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(0);
 
-    const pending3012 = container.services.overtime.listRecords({ employeeId: empWorker.id, status: 'PENDING', page: 1, limit: 10 }).items[0]!;
-    container.services.overtime.approveRecord(pending3012.id, adminActor);
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(3);
+    const pending3012 = ((await container.services.overtime.listRecords({ employeeId: empWorker.id, status: 'PENDING', page: 1, limit: 10 }))).items[0]!;
+    await container.services.overtime.approveRecord(pending3012.id, adminActor);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(3);
 
     // 2. `xnb` using exact full accented names for multiple employees
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-xnb-names',
@@ -447,19 +447,19 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     const { zaloWorker } = container.integrations;
 
     // Assign teams & positions for filtering tests
-    container.services.employees.update(
+    await container.services.employees.update(
       empLeader.id,
       { teamName: 'Tổ Cảnh quan', position: 'Tổ trưởng' },
       adminActor,
     );
-    container.services.employees.update(
+    await container.services.employees.update(
       empWorker.id,
       { teamName: 'Tổ Máy', position: 'Kỹ thuật viên' },
       adminActor,
     );
 
     // 1. Zalo `tc` creates PENDING records without crediting comp hours or syncing Timesheet
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-ot-flow-1',
@@ -474,7 +474,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-ot-flow-2',
@@ -493,8 +493,8 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
 
     expect(sentMessages[0]!.text).toContain('Chờ duyệt');
     expect(sentMessages[0]!.text).toContain('Giờ nghỉ bù sẽ được cộng sau khi Quản lý duyệt');
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(0);
-    expect(container.services.overtime.getBalance(empLeader.id).availableHours).toBe(0);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(0);
+    expect((await container.services.overtime.getBalance(empLeader.id)).availableHours).toBe(0);
 
     // Timesheet view before approval must NOT show +3 overtime (2026-11-18 belongs to period 2026-11: 2026-10-21..2026-11-21)
     const tsBefore = await container.services.timesheets.getPeriodView({
@@ -532,7 +532,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     });
     expect(adminCreateRes.statusCode).toBe(201);
     expect(adminCreateRes.json().data.succeeded[0].record.status).toBe('APPROVED');
-    expect(container.services.overtime.getBalance(empLeader.id).availableHours).toBe(2);
+    expect((await container.services.overtime.getBalance(empLeader.id)).availableHours).toBe(2);
 
     // List pending records (should have 3: 2003 & 3012 on 18/11, 3012 on 19/11)
     const pendingRes = await app.inject({
@@ -588,7 +588,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     });
     expect(dupApproveRes.statusCode).toBe(409);
     expect(dupApproveRes.json().error.code).toBe('OVERTIME_ALREADY_DECIDED');
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(3);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(3);
 
     // 4. Reject recWorker19: missing reason -> 400; valid reason -> REJECTED, 0h added, Zalo notified, PATCH blocked (409)
     const badReject = await app.inject({
@@ -608,7 +608,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     expect(rejectRes.statusCode).toBe(200);
     expect(rejectRes.json().data.status).toBe('REJECTED');
     expect(rejectRes.json().data.rejectionReason).toBe('Không có kế hoạch tăng ca');
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(3);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(3);
     expect(sentMessages.some((m) => m.text.includes('TĂNG CA BỊ TỪ CHỐI') && m.text.includes('Không có kế hoạch tăng ca'))).toBe(true);
 
     const editRejectedRes = await app.inject({
@@ -630,7 +630,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     expect(batchRes.statusCode).toBe(200);
     expect(batchRes.json().data.approvedCount).toBe(1);
     expect(batchRes.json().data.failedCount).toBe(1);
-    expect(container.services.overtime.getBalance(empLeader.id).availableHours).toBe(5);
+    expect((await container.services.overtime.getBalance(empLeader.id)).availableHours).toBe(5);
 
     // 6. Test rich filters (search unaccented, teamName, position, source, status=PROCESSED, sortBy/sortDir, pagination)
     const searchFiltered = await app.inject({
@@ -675,7 +675,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     const { container, adminActor, empLeader, empWorker, sentMessages } = await setupContext();
 
     // Seed +8h comp hours for empWorker via ADMIN overtime
-    const otSeed = container.services.overtime.recordBatch(
+    const otSeed = await container.services.overtime.recordBatch(
       {
         employeeCodes: ['3012'],
         workDate: '2026-11-15',
@@ -686,7 +686,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
       },
       adminActor,
     );
-    container.services.overtime.recordBatch(
+    await container.services.overtime.recordBatch(
       {
         employeeCodes: ['3012'],
         workDate: '2026-11-16',
@@ -697,18 +697,18 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
       },
       adminActor,
     );
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(8);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(8);
 
     // Editing hours without startTime/endTime clears stale startTime/endTime
     const otRecId = otSeed.succeeded[0]!.record.id;
-    const patchedOt = container.services.overtime.updateRecord(otRecId, { hours: 5 }, adminActor);
+    const patchedOt = await container.services.overtime.updateRecord(otRecId, { hours: 5 }, adminActor);
     expect(patchedOt.hours).toBe(5);
     expect(patchedOt.startTime).toBeNull();
     expect(patchedOt.endTime).toBeNull();
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(9);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(9);
 
     // 1. Create & approve 4h COMPENSATORY leave -> balance = 5h
-    const createdLeave = container.services.leaveRequests.create(
+    const createdLeave = await container.services.leaveRequests.create(
       {
         employeeCode: '3012',
         leaveType: 'COMPENSATORY',
@@ -722,39 +722,39 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
       adminActor,
     );
     const leaveId = createdLeave.request.id;
-    container.services.approvals.approve(leaveId, adminActor);
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(5);
+    await container.services.approvals.approve(leaveId, adminActor);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(5);
 
     // Increase compHours 4h -> 6h -> balance = 3h
-    container.services.leaveRequests.updateByAdmin(
+    await container.services.leaveRequests.updateByAdmin(
       leaveId,
       { session: 'FULL_DAY', compHours: 6 },
       adminActor,
     );
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(3);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(3);
 
     // Switch COMPENSATORY -> UNPAID (+6h refunded) -> balance = 9h
-    container.services.leaveRequests.updateByAdmin(
+    await container.services.leaveRequests.updateByAdmin(
       leaveId,
       { leaveType: 'UNPAID', session: 'FULL_DAY' },
       adminActor,
     );
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(9);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(9);
 
     // Switch back UNPAID -> COMPENSATORY (6h) -> must NOT throw SQLITE_CONSTRAINT_UNIQUE
-    container.services.leaveRequests.updateByAdmin(
+    await container.services.leaveRequests.updateByAdmin(
       leaveId,
       { leaveType: 'COMPENSATORY', session: 'FULL_DAY', compHours: 6 },
       adminActor,
     );
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(3);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(3);
 
     // Cancel/delete approved leave -> full 6h refunded (balance restored to 9h, zero leak)
-    container.services.leaveRequests.deleteByAdmin(leaveId, adminActor);
-    expect(container.services.overtime.getBalance(empWorker.id).availableHours).toBe(9);
+    await container.services.leaveRequests.deleteByAdmin(leaveId, adminActor);
+    expect((await container.services.overtime.getBalance(empWorker.id)).availableHours).toBe(9);
 
     // 2. Department-restricted bot rejects Zalo `tc` for employee in another department
-    const otherEmp = container.services.employees.create(
+    const otherEmp = await container.services.employees.create(
       { employeeCode: '9001', fullName: 'Nhân Sự Ngoài Bộ Phận', department: 'HCNS' },
       adminActor,
     );
@@ -773,7 +773,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
       adminActor,
     );
     container.integrations.zaloBotManager.syncLoadedBots();
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       {
         zaloGroupId: 'grp-bd-restricted',
         name: 'Nhóm BD Restricted',
@@ -783,7 +783,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
       },
       adminActor,
     );
-    container.repositories.employees.upsertZaloBotLink({
+    await container.repositories.employees.upsertZaloBotLink({
       id: 'link-leader-restricted',
       employeeId: empLeader.id,
       botId: restrictedBot.id,
@@ -792,7 +792,7 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     });
 
     const msgBefore = sentMessages.length;
-    container.repositories.zaloInbox.enqueue({
+    await container.repositories.zaloInbox.enqueue({
       botId: restrictedBot.id,
       source: 'WEBHOOK',
       eventName: 'message.text.received',
@@ -811,6 +811,6 @@ describe('Task 04 – Overtime (tc), Compensatory Hours Pool (xnb), NB-<hours> E
     await container.integrations.zaloWorker.drainAvailable();
 
     expect(sentMessages[msgBefore]!.text).toContain('Không thuộc phòng BD');
-    expect(container.services.overtime.listRecords({ employeeId: otherEmp.id, page: 1, limit: 10 }).total).toBe(0);
+    expect((await container.services.overtime.listRecords({ employeeId: otherEmp.id, page: 1, limit: 10 })).total).toBe(0);
   });
 });

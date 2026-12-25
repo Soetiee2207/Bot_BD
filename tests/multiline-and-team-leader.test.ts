@@ -46,7 +46,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     now: new Date(DEFAULT_TEST_NOW),
   };
 
-  it('parses multi-line leave/overtime batch under single @Bot mention while keeping bc/kh as single block', () => {
+  it('parses multi-line leave/overtime batch under single @Bot mention while keeping bc/kh as single block', async () => {
     const batch = parseZaloMultiLineMessage(
       `@Bot Bảo Dưỡng\nxnt 3012 29/11\nxnp 3004 29/11 0,5 sáng Lý do: Nhà có tang\n\ntc 3012, 3004 29/11 17:00-19:00 Cắt cỏ sân green`,
       parserOpts,
@@ -131,17 +131,17 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     );
     expect(bdManager.department).toBe('BD');
 
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       { zaloGroupId: 'grp-bd-leave', name: 'Nhóm Lịch Nghỉ BD', groupType: 'LEAVE', isActive: true },
       adminActor,
     );
 
     // Regular employee (NOT team leader) vs Team leader (canRegisterZalo = true) vs 2 target workers
-    container.services.employees.create(
+    await container.services.employees.create(
       { employeeCode: '3001', fullName: 'Nguyễn Văn Thường', department: 'BD', canRegisterZalo: false },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       {
         employeeCode: '3002',
         fullName: 'Lê Đã Liên Kết Nhưng Không Quyền',
@@ -151,11 +151,11 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       },
       adminActor,
     );
-    const leader = container.services.employees.create(
+    const leader = await container.services.employees.create(
       { employeeCode: '2003', fullName: 'Nguyễn Thị Kim Ngân', department: 'BD', canRegisterZalo: true },
       adminActor,
     );
-    const worker1 = container.services.employees.create(
+    const worker1 = await container.services.employees.create(
       {
         employeeCode: '3012',
         fullName: 'Nguyễn Nhật Minh',
@@ -165,7 +165,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       },
       adminActor,
     );
-    const worker2 = container.services.employees.create(
+    const worker2 = await container.services.employees.create(
       {
         employeeCode: '3004',
         fullName: 'Phạm Văn Bốn',
@@ -180,7 +180,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     const { zaloWorker } = container.integrations;
 
     // 1. Non-leader attempts `dk` -> blocked with ZALO_REGISTER_NOT_ALLOWED message
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-dk-deny',
@@ -192,7 +192,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     });
 
     // 2. Linked employee with canRegisterZalo=false attempts command -> blocked ("Chỉ Tổ trưởng...")
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-cmd-deny',
@@ -204,7 +204,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     });
 
     // 3. Team leader calls `dk` -> succeeds
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-dk-leader',
@@ -219,10 +219,10 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     expect(sentMessages[0]!.text).toContain('Tổ trưởng');
     expect(sentMessages[1]!.text).toContain('Chỉ Tổ trưởng');
     expect(sentMessages[2]!.text).toContain('Định danh thành công');
-    expect(container.services.employees.getById(leader.id).zaloUserId).toBe('zalo-leader-2003');
+    expect((await container.services.employees.getById(leader.id))!.zaloUserId).toBe('zalo-leader-2003');
 
     // 4. Team leader submits multi-line batch for OTHER workers (3012, unknown 9999, 3004)
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-batch-1',
@@ -247,8 +247,8 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     expect(batchReply).toContain('3004 - Phạm Văn Bốn');
 
     // Verify Zalo `xnt` stays PENDING (NOT auto-approved) until manager `baoduong` approves
-    const w3012 = container.services.leaveRequests.list({ employeeId: worker1.id, page: 1, limit: 10 }).items[0]!;
-    const a3004 = container.services.leaveRequests.list({ employeeId: worker2.id, page: 1, limit: 10 }).items[0]!;
+    const w3012 = ((await container.services.leaveRequests.list({ employeeId: worker1.id, page: 1, limit: 10 }))).items[0]!;
+    const a3004 = ((await container.services.leaveRequests.list({ employeeId: worker2.id, page: 1, limit: 10 }))).items[0]!;
     expect(w3012.leaveType).toBe('WEEKLY');
     expect(w3012.status).toBe('PENDING');
     expect(a3004.status).toBe('PENDING');
@@ -273,7 +273,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       },
     });
     expect(approveRes.statusCode).toBe(200);
-    expect(container.services.leaveRequests.getById(w3012.id).status).toBe('APPROVED');
+    expect((await container.services.leaveRequests.getById(w3012.id))!.status).toBe('APPROVED');
   });
 
   it('supports name-only dk, unaccented/fuzzy/short-name commands, team disambiguation, and immediate error on ambiguous or unknown names', async () => {
@@ -301,36 +301,36 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       fullName: 'Admin',
     });
     const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
-    container.services.zaloGroups.create(
+    await container.services.zaloGroups.create(
       { zaloGroupId: 'grp-bd-names', name: 'Nhóm Lịch Nghỉ', groupType: 'LEAVE', isActive: true },
       adminActor,
     );
 
-    const leaderMay = container.services.employees.create(
+    const leaderMay = await container.services.employees.create(
       { employeeCode: '2025', fullName: 'Lưu Văn Công', department: 'BD', teamName: 'Tổ Máy', canRegisterZalo: true },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       { employeeCode: '2028', fullName: 'Bùi Thị Hương', department: 'BD', teamName: 'Tổ Máy', leaveBalance: { year: 2026, annualLimitDays: 15, monthlyLimitDays: 2, openingBalanceDays: 15 } },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       { employeeCode: '2045', fullName: 'Hoàng Thị Mai Hương', department: 'BD', teamName: 'Tổ Máy', leaveBalance: { year: 2026, annualLimitDays: 15, monthlyLimitDays: 2, openingBalanceDays: 15 } },
       adminActor,
     );
-    const huongPhunTuoi = container.services.employees.create(
+    const huongPhunTuoi = await container.services.employees.create(
       { employeeCode: '2006', fullName: 'Lê Thị Hương', department: 'BD', teamName: 'Tổ Phun tưới & BVTV', canRegisterZalo: true },
       adminActor,
     );
-    const thiet = container.services.employees.create(
+    const thiet = await container.services.employees.create(
       { employeeCode: '2030', fullName: 'Hoàng Văn Thiết', department: 'BD', teamName: 'Tổ Máy', leaveBalance: { year: 2026, annualLimitDays: 15, monthlyLimitDays: 2, openingBalanceDays: 15 } },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       { employeeCode: '2021', fullName: 'Nguyễn Thị Nga', department: 'BD', teamName: 'Tổ Máy' },
       adminActor,
     );
-    container.services.employees.create(
+    await container.services.employees.create(
       { employeeCode: '2022', fullName: 'Trần Thị Nga', department: 'BD', teamName: 'Tổ Máy' },
       adminActor,
     );
@@ -339,7 +339,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     const { zaloWorker } = container.integrations;
 
     // 1. Name-only `dk` with full accented name for leaderMay (unaccented must be rejected)
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-dk-unaccented-reject',
@@ -349,7 +349,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-dk-name-only',
@@ -360,7 +360,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       nowIso: DEFAULT_TEST_NOW,
     });
     // 2. Team leader Tổ Phun tưới registers with full accented name (short name rejected)
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-dk-le-huong',
@@ -371,15 +371,15 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       nowIso: DEFAULT_TEST_NOW,
     });
     await zaloWorker.drainAvailable();
-    expect(container.services.employees.getById(leaderMay.id).zaloUserId).toBe('z-luu-cong');
-    expect(container.services.employees.getById(huongPhunTuoi.id).zaloUserId).toBe('z-le-huong');
+    expect((await container.services.employees.getById(leaderMay.id))!.zaloUserId).toBe('z-luu-cong');
+    expect((await container.services.employees.getById(huongPhunTuoi.id))!.zaloUserId).toBe('z-le-huong');
     expect(sentMessages[0]!.text).toContain('HỌ VÀ TÊN CÓ DẤU');
 
     // 3. Strict validation:
     //    - abbreviated "Nga" -> NOT_FOUND with full accented suggestions
     //    - unknown "Tran Van Khong Co" -> NOT_FOUND
     //    - batch with full accented names succeeds; unaccented/fuzzy rejected
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-ambig-single',
@@ -389,7 +389,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-unknown-single',
@@ -399,7 +399,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-batch-strict',
@@ -415,7 +415,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       nowIso: DEFAULT_TEST_NOW,
     });
     // 4. Leader Tổ Phun tưới submits full accented name "xnt Lê Thị Hương 25/11"
-    zaloInbox.enqueue({
+    await zaloInbox.enqueue({
       source: 'WEBHOOK',
       eventName: 'message.text.received',
       sourceMessageId: 'msg-team-huong',
@@ -439,7 +439,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     expect(sentMessages[5]!.text).toContain('bui huong');
 
     expect(sentMessages[6]!.text).toContain('2006 - Lê Thị Hương');
-    expect(container.services.leaveRequests.list({ employeeId: thiet.id, page: 1, limit: 10 }).items).toHaveLength(1);
-    expect(container.services.leaveRequests.list({ employeeId: huongPhunTuoi.id, page: 1, limit: 10 }).items).toHaveLength(1);
+    expect((await container.services.leaveRequests.list({ employeeId: thiet.id, page: 1, limit: 10 })).items).toHaveLength(1);
+    expect((await container.services.leaveRequests.list({ employeeId: huongPhunTuoi.id, page: 1, limit: 10 })).items).toHaveLength(1);
   });
 });

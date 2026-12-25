@@ -1,7 +1,9 @@
 import { loadConfig } from '../config/env.js';
 import { createContainer } from '../container.js';
+import { wrapSqliteDb, type AsyncDb } from '../database/async-db.js';
 import { openDatabase } from '../database/connection.js';
 import { runMigrations } from '../database/migrations/index.js';
+import { openPostgresDatabase } from '../database/pg.js';
 import { randomToken } from '../shared/ids.js';
 
 /**
@@ -43,11 +45,21 @@ function parseArgs(argv: string[]): {
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const config = loadConfig();
-  const db = openDatabase(config.databasePath, { busyTimeoutMs: config.dbBusyTimeoutMs });
+  let asyncDb: AsyncDb;
+  if (config.dbDriver === 'postgres') {
+    if (!config.databaseUrl) {
+      throw new Error('DATABASE_URL is required when DB_DRIVER=postgres');
+    }
+    asyncDb = openPostgresDatabase(config.databaseUrl);
+  } else {
+    const sqliteDb = openDatabase(config.databasePath, { busyTimeoutMs: config.dbBusyTimeoutMs });
+    runMigrations(sqliteDb);
+    asyncDb = wrapSqliteDb(sqliteDb);
+  }
 
   try {
-    runMigrations(db);
-    const container = createContainer(db, config);
+    const container = createContainer(asyncDb, config);
+    await container.init();
 
     const username = (args.username ?? process.env.ADMIN_INIT_USERNAME ?? 'admin').trim();
     const fullName = (
@@ -77,7 +89,7 @@ async function main(): Promise<void> {
     }
     console.log('====================================================');
   } finally {
-    db.close();
+    await asyncDb.close();
   }
 }
 

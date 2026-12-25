@@ -78,37 +78,37 @@ describe('Task 07.1 – Crypto, Migration 008 & Repositories', () => {
       footerText: 'Trân trọng,\nPhòng Hành chính Nhân sự.',
     };
 
-    repositories.zaloBots.insert(botIT);
-    repositories.zaloBots.insert(botHCNS);
+    await repositories.zaloBots.insert(botIT);
+    await repositories.zaloBots.insert(botHCNS);
 
     // Duplicate code (case-insensitive) must fail
-    expect(() =>
+    await expect(
       repositories.zaloBots.insert({
         ...botIT,
         id: 'bot-it-dup',
         code: 'IT',
       }),
-    ).toThrow(/UNIQUE constraint failed/i);
+    ).rejects.toThrow(/UNIQUE constraint failed/i);
 
     // Only one default bot allowed
-    expect(() =>
+    await expect(
       repositories.zaloBots.insert({
         ...botIT,
         id: 'bot-other-default',
         code: 'sale',
         isDefault: true,
       }),
-    ).toThrow(/UNIQUE constraint failed/i);
+    ).rejects.toThrow(/UNIQUE constraint failed/i);
 
     // Templates cascade-delete when bot is deleted
     repositories.botTemplates.upsert('bot-it', 'intro', 'Xin chào từ Phòng IT', '2026-11-18T00:00:00Z');
-    expect(repositories.botTemplates.listByBotId('bot-it')).toHaveLength(1);
-    repositories.zaloBots.delete('bot-it');
-    expect(repositories.botTemplates.listByBotId('bot-it')).toHaveLength(0);
+    expect(await repositories.botTemplates.listByBotId('bot-it')).toHaveLength(1);
+    await repositories.zaloBots.delete('bot-it');
+    expect(await repositories.botTemplates.listByBotId('bot-it')).toHaveLength(0);
 
     // Re-insert botIT to test per-bot inbox deduplication
-    repositories.zaloBots.insert(botIT);
-    const r1 = repositories.zaloInbox.enqueue({
+    await repositories.zaloBots.insert(botIT);
+    const r1 = await repositories.zaloInbox.enqueue({
       botId: 'bot-it',
       source: 'POLLING',
       eventName: 'message.text.received',
@@ -119,7 +119,7 @@ describe('Task 07.1 – Crypto, Migration 008 & Repositories', () => {
       maxAttempts: 5,
       nowIso: '2026-11-18T00:00:00Z',
     });
-    const r2 = repositories.zaloInbox.enqueue({
+    const r2 = await repositories.zaloInbox.enqueue({
       botId: 'bot-it',
       source: 'POLLING',
       eventName: 'message.text.received',
@@ -130,7 +130,7 @@ describe('Task 07.1 – Crypto, Migration 008 & Repositories', () => {
       maxAttempts: 5,
       nowIso: '2026-11-18T00:00:01Z',
     });
-    const r3 = repositories.zaloInbox.enqueue({
+    const r3 = await repositories.zaloInbox.enqueue({
       botId: 'bot-hcns',
       source: 'POLLING',
       eventName: 'message.text.received',
@@ -145,10 +145,10 @@ describe('Task 07.1 – Crypto, Migration 008 & Repositories', () => {
     expect(r1.inserted).toBe(true);
     expect(r2.inserted).toBe(false);
     expect(r3.inserted).toBe(true);
-    expect(db.prepare('SELECT COUNT(*) AS c FROM zalo_inbox_events').get()).toEqual({ c: 2 });
+    expect(await db.queryOne('SELECT COUNT(*) AS c FROM zalo_inbox_events')).toEqual({ c: 2 });
   });
 
-  it('bootstraps default bot from legacy env idempotently and backfills existing groups', () => {
+  it('bootstraps default bot from legacy env idempotently and backfills existing groups', async () => {
     const db = openDatabase(':memory:');
     try {
       runMigrations(db);
@@ -170,7 +170,8 @@ describe('Task 07.1 – Crypto, Migration 008 & Repositories', () => {
       });
 
       const container = createContainer(db, config, clock);
-      const firstBot = container.repositories.zaloBots.findDefault();
+      await container.init();
+      const firstBot = await container.repositories.zaloBots.findDefault();
       expect(firstBot).not.toBeNull();
       expect(firstBot!.code).toBe('baoduong');
       expect(firstBot!.department).toBe('BD');
@@ -179,19 +180,19 @@ describe('Task 07.1 – Crypto, Migration 008 & Repositories', () => {
       const key = deriveEncryptionKey(config.botSecretsEncryptionKey);
       expect(decryptSecret(firstBot!.botTokenEnc, key)).toBe('999888:legacy-env-token');
 
-      const backfilledGroup = container.repositories.zaloGroups.findById('g1');
+      const backfilledGroup = await container.repositories.zaloGroups.findById('g1');
       expect(backfilledGroup?.botId).toBe(firstBot!.id);
 
       // Calling bootstrap again does not duplicate
-      const second = bootstrapDefaultBotFromEnv(
-        db,
+      const second = await bootstrapDefaultBotFromEnv(
+        container.db,
         container.repositories.zaloBots,
         container.repositories.zaloGroups,
         config,
         clock,
       );
       expect(second?.id).toBe(firstBot!.id);
-      expect(container.repositories.zaloBots.count()).toBe(1);
+      expect(await container.repositories.zaloBots.count()).toBe(1);
     } finally {
       db.close();
     }

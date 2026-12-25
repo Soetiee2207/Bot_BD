@@ -1,4 +1,4 @@
-import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import type { ZaloGroup } from '../domain/entities.js';
 import type { ZaloBotRepository } from '../repositories/zalo-bot.repository.js';
 import type { ZaloGroupRepository } from '../repositories/zalo-group.repository.js';
@@ -15,24 +15,24 @@ import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.ser
 
 export class ZaloGroupService {
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly groups: ZaloGroupRepository,
     private readonly audit: AuditService,
     private readonly clock: Clock,
     private readonly bots?: ZaloBotRepository,
   ) {}
 
-  private assertBotExists(botId: string | null | undefined): void {
+  private async assertBotExists(botId: string | null | undefined): Promise<void> {
     if (!botId || !this.bots) return;
-    if (!this.bots.findById(botId)) {
+    if (!(await this.bots.findById(botId))) {
       throw new NotFoundError('Không tìm thấy Bot Zalo được gán cho nhóm.', 'ZALO_BOT_NOT_FOUND');
     }
   }
 
-  create(rawInput: unknown, ctx: ActorContext): ZaloGroup {
+  async create(rawInput: unknown, ctx: ActorContext): Promise<ZaloGroup> {
     const input = parseOrThrow(zaloGroupCreateSchema, rawInput);
-    return inImmediateTransaction(this.db, () => {
-      const existing = this.groups.findByZaloGroupId(input.zaloGroupId);
+    return inAsyncTransaction(this.db, async () => {
+      const existing = await this.groups.findByZaloGroupId(input.zaloGroupId);
       if (existing) {
         throw new ConflictError(
           `Nhóm Zalo ${input.zaloGroupId} đã được đăng ký trong hệ thống.`,
@@ -41,7 +41,7 @@ export class ZaloGroupService {
       }
 
       const botId = input.botId?.trim() || null;
-      this.assertBotExists(botId);
+      await this.assertBotExists(botId);
 
       const now = this.clock.now().toISOString();
       const group: ZaloGroup = {
@@ -54,8 +54,8 @@ export class ZaloGroupService {
         createdAt: now,
         updatedAt: now,
       };
-      this.groups.insert(group);
-      this.audit.record(ctx, AUDIT_ACTIONS.ZALO_GROUP_CREATED, { type: 'zalo_group', id: group.id }, {
+      await this.groups.insert(group);
+      await this.audit.record(ctx, AUDIT_ACTIONS.ZALO_GROUP_CREATED, { type: 'zalo_group', id: group.id }, {
         zaloGroupId: group.zaloGroupId,
         name: group.name,
         botId: group.botId,
@@ -66,16 +66,16 @@ export class ZaloGroupService {
     });
   }
 
-  update(id: string, rawInput: unknown, ctx: ActorContext): ZaloGroup {
+  async update(id: string, rawInput: unknown, ctx: ActorContext): Promise<ZaloGroup> {
     const input = parseOrThrow(zaloGroupUpdateSchema, rawInput);
-    return inImmediateTransaction(this.db, () => {
-      const current = this.groups.findById(id);
+    return inAsyncTransaction(this.db, async () => {
+      const current = await this.groups.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy nhóm Zalo.', 'ZALO_GROUP_NOT_FOUND');
       }
 
       const nextBotId = input.botId === undefined ? current.botId : input.botId?.trim() || null;
-      this.assertBotExists(nextBotId);
+      await this.assertBotExists(nextBotId);
 
       const updated: ZaloGroup = {
         ...current,
@@ -85,7 +85,7 @@ export class ZaloGroupService {
         isActive: input.isActive ?? current.isActive,
         updatedAt: this.clock.now().toISOString(),
       };
-      this.groups.update(updated);
+      await this.groups.update(updated);
 
       const changes: Record<string, { from: unknown; to: unknown }> = {};
       if (current.name !== updated.name) changes.name = { from: current.name, to: updated.name };
@@ -97,7 +97,7 @@ export class ZaloGroupService {
         changes.isActive = { from: current.isActive, to: updated.isActive };
       }
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ZALO_GROUP_UPDATED,
         { type: 'zalo_group', id: updated.id },
@@ -107,22 +107,22 @@ export class ZaloGroupService {
     });
   }
 
-  getById(id: string): ZaloGroup {
-    const g = this.groups.findById(id);
+  async getById(id: string): Promise<ZaloGroup> {
+    const g = await this.groups.findById(id);
     if (!g) {
       throw new NotFoundError('Không tìm thấy nhóm Zalo.', 'ZALO_GROUP_NOT_FOUND');
     }
     return g;
   }
 
-  delete(id: string, ctx: ActorContext): void {
-    inImmediateTransaction(this.db, () => {
-      const current = this.groups.findById(id);
+  async delete(id: string, ctx: ActorContext): Promise<void> {
+    await inAsyncTransaction(this.db, async () => {
+      const current = await this.groups.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy nhóm Zalo.', 'ZALO_GROUP_NOT_FOUND');
       }
-      this.groups.deleteById(id);
-      this.audit.record(
+      await this.groups.deleteById(id);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ZALO_GROUP_DELETED,
         { type: 'zalo_group', id },
@@ -131,7 +131,7 @@ export class ZaloGroupService {
     });
   }
 
-  list(rawQuery: unknown): ZaloGroup[] {
+  async list(rawQuery: unknown): Promise<ZaloGroup[]> {
     const q = parseOrThrow(zaloGroupListQuerySchema, rawQuery);
     return this.groups.list({
       isActive: q.isActive,
@@ -141,8 +141,8 @@ export class ZaloGroupService {
   }
 
   /** Resolves an active, registered Zalo group by external Zalo chat.id. */
-  findActiveByZaloGroupId(zaloGroupId: string): ZaloGroup | null {
-    const g = this.groups.findByZaloGroupId(zaloGroupId);
+  async findActiveByZaloGroupId(zaloGroupId: string): Promise<ZaloGroup | null> {
+    const g = await this.groups.findByZaloGroupId(zaloGroupId);
     if (!g || !g.isActive) return null;
     return g;
   }
@@ -152,13 +152,13 @@ export class ZaloGroupService {
    * Respects explicit deactivation: if the group already exists with isActive=false,
    * returns null so it stays disabled.
    */
-  ensureAutoRegistered(
+  async ensureAutoRegistered(
     zaloGroupId: string,
     ctx: ActorContext,
     botId?: string | null,
-  ): { group: ZaloGroup; created: boolean } | null {
-    return inImmediateTransaction(this.db, () => {
-      const existing = this.groups.findByZaloGroupId(zaloGroupId);
+  ): Promise<{ group: ZaloGroup; created: boolean } | null> {
+    return inAsyncTransaction(this.db, async () => {
+      const existing = await this.groups.findByZaloGroupId(zaloGroupId);
       if (existing) {
         return existing.isActive ? { group: existing, created: false } : null;
       }
@@ -174,8 +174,8 @@ export class ZaloGroupService {
         createdAt: now,
         updatedAt: now,
       };
-      this.groups.insert(group);
-      this.audit.record(
+      await this.groups.insert(group);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ZALO_GROUP_CREATED,
         { type: 'zalo_group', id: group.id },

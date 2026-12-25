@@ -92,7 +92,6 @@ export class ZaloBotManager {
         botCode: runtime.bot.code,
         timeoutSeconds: this.deps.config.zalo.pollingTimeoutSeconds,
         maxAttempts: this.deps.config.zalo.inboxMaxAttempts,
-        secretsToRedact: this.getAllSecretsToRedact(),
         getSecretsToRedact: () => this.getAllSecretsToRedact(),
         logger: this.deps.logger,
       },
@@ -101,8 +100,8 @@ export class ZaloBotManager {
     runner.start();
   }
 
-  syncLoadedBots(): void {
-    const activeBots = this.deps.zaloBots.list({ isActive: true });
+  async syncLoadedBots(): Promise<void> {
+    const activeBots = await this.deps.zaloBots.list({ isActive: true });
     const activeIds = new Set(activeBots.map((b) => b.id));
 
     for (const [id, runtime] of this.runtimes) {
@@ -129,9 +128,9 @@ export class ZaloBotManager {
     }
   }
 
-  startAll(): void {
+  async startAll(): Promise<void> {
     this.started = true;
-    this.syncLoadedBots();
+    await this.syncLoadedBots();
     for (const runtime of this.runtimes.values()) {
       this.ensurePollingRunner(runtime);
     }
@@ -157,7 +156,7 @@ export class ZaloBotManager {
     }
     this.runtimes.delete(botId);
 
-    const bot = this.deps.zaloBots.findById(botId);
+    const bot = await this.deps.zaloBots.findById(botId);
     if (!bot || !bot.isActive) {
       return;
     }
@@ -176,13 +175,13 @@ export class ZaloBotManager {
     this.runtimes.delete(botId);
   }
 
-  getBot(botId: string): ZaloBot | null {
+  async getBot(botId: string): Promise<ZaloBot | null> {
     const rt = this.runtimes.get(botId);
     if (rt) return rt.bot;
     return this.deps.zaloBots.findById(botId);
   }
 
-  getBotByCode(code: string): ZaloBot | null {
+  async getBotByCode(code: string): Promise<ZaloBot | null> {
     const target = code.trim().toLowerCase();
     for (const rt of this.runtimes.values()) {
       if (rt.bot.code.toLowerCase() === target) return rt.bot;
@@ -190,23 +189,23 @@ export class ZaloBotManager {
     return this.deps.zaloBots.findByCode(code);
   }
 
-  getDefaultBot(): ZaloBot | null {
+  async getDefaultBot(): Promise<ZaloBot | null> {
     for (const rt of this.runtimes.values()) {
       if (rt.bot.isDefault) return rt.bot;
     }
     return this.deps.zaloBots.findDefault();
   }
 
-  findActiveBotByDepartment(department: string): ZaloBot | null {
+  async findActiveBotByDepartment(department: string): Promise<ZaloBot | null> {
     return this.deps.zaloBots.findActiveByDepartment(department);
   }
 
-  getClient(botId?: string | null): ZaloClientPort {
+  async getClient(botId?: string | null): Promise<ZaloClientPort> {
     if (botId) {
       const rt = this.runtimes.get(botId);
       if (rt) return rt.client;
 
-      const bot = this.deps.zaloBots.findById(botId);
+      const bot = await this.deps.zaloBots.findById(botId);
       if (bot) {
         try {
           const runtime = this.buildRuntime(bot);
@@ -224,7 +223,7 @@ export class ZaloBotManager {
       return this.deps.overrideDefaultClient;
     }
 
-    const def = this.getDefaultBot();
+    const def = await this.getDefaultBot();
     if (def) {
       const rt = this.runtimes.get(def.id);
       if (rt) return rt.client;
@@ -242,10 +241,10 @@ export class ZaloBotManager {
     return createDisabledZaloClient();
   }
 
-  getWebhookSecret(botId: string): string | null {
+  async getWebhookSecret(botId: string): Promise<string | null> {
     const rt = this.runtimes.get(botId);
     if (rt) return rt.decryptedWebhookSecret;
-    const bot = this.deps.zaloBots.findById(botId);
+    const bot = await this.deps.zaloBots.findById(botId);
     if (!bot?.webhookSecretEnc) return null;
     try {
       return decryptSecret(bot.webhookSecretEnc, this.encryptionKey);
@@ -259,7 +258,7 @@ export class ZaloBotManager {
     return { pollingRunning: Boolean(rt?.pollingRunner) };
   }
 
-  getAllSecretsToRedact(): string[] {
+  async getAllSecretsToRedact(): Promise<string[]> {
     const secrets = new Set<string>();
     if (this.deps.config.zalo.botToken) secrets.add(this.deps.config.zalo.botToken);
     if (this.deps.config.zalo.webhookSecret) secrets.add(this.deps.config.zalo.webhookSecret);
@@ -269,7 +268,7 @@ export class ZaloBotManager {
       if (rt.decryptedWebhookSecret) secrets.add(rt.decryptedWebhookSecret);
     }
 
-    for (const bot of this.deps.zaloBots.list()) {
+    for (const bot of await this.deps.zaloBots.list()) {
       try {
         const { token, webhookSecret } = this.decryptBotSecrets(bot);
         if (token) secrets.add(token);
@@ -283,7 +282,7 @@ export class ZaloBotManager {
   }
 
   async testConnection(botId: string): Promise<ZaloGetMeResult> {
-    const bot = this.deps.zaloBots.findById(botId);
+    const bot = await this.deps.zaloBots.findById(botId);
     if (!bot) {
       throw new ZaloApiError('Không tìm thấy bot Zalo.', { retryable: false });
     }

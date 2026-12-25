@@ -1,4 +1,4 @@
-import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import { todayIn, yearOf } from '../domain/calendar.js';
 import {
   normAscii,
@@ -44,7 +44,7 @@ export class EmployeeService {
   private onEmployeeChangedHook: ((event: EmployeeChangedEvent) => void) | null = null;
 
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly employees: EmployeeRepository,
     private readonly balances: LeaveBalanceService,
     private readonly audit: AuditService,
@@ -64,11 +64,11 @@ export class EmployeeService {
   }
 
   /** Creates an employee and (optionally) its leave balance for a year, atomically. */
-  create(rawInput: unknown, ctx: ActorContext): Employee {
+  async create(rawInput: unknown, ctx: ActorContext): Promise<Employee> {
     const input = parseOrThrow(employeeCreateSchema, rawInput);
-    const employee = inImmediateTransaction(this.db, () => {
-      this.assertUniqueCode(input.employeeCode, null);
-      if (input.zaloUserId) this.assertUniqueZalo(input.zaloUserId, null);
+    const employee = await inAsyncTransaction(this.db, async () => {
+      await this.assertUniqueCode(input.employeeCode, null);
+      if (input.zaloUserId) await this.assertUniqueZalo(input.zaloUserId, null);
 
       const now = this.clock.now().toISOString();
       const department = input.department && input.department.length > 0 ? input.department : null;
@@ -88,10 +88,10 @@ export class EmployeeService {
         createdAt: now,
         updatedAt: now,
       };
-      this.employees.insert(employee);
+      await this.employees.insert(employee);
       if (employee.zaloUserId) {
-        const defaultBotId = this.employees.findDefaultBotId();
-        this.employees.upsertZaloBotLink({
+        const defaultBotId = await this.employees.findDefaultBotId();
+        await this.employees.upsertZaloBotLink({
           id: newId(),
           employeeId: employee.id,
           botId: defaultBotId,
@@ -99,17 +99,17 @@ export class EmployeeService {
           now,
         });
       }
-      this.audit.record(ctx, AUDIT_ACTIONS.EMPLOYEE_CREATED, { type: 'employee', id: employee.id }, {
+      await this.audit.record(ctx, AUDIT_ACTIONS.EMPLOYEE_CREATED, { type: 'employee', id: employee.id }, {
         employeeCode: employee.employeeCode,
         fullName: employee.fullName,
         department: employee.department,
         position: employee.position,
       });
       if (input.leaveBalance) {
-        this.balances.createYear(employee.id, input.leaveBalance, ctx);
+        await this.balances.createYear(employee.id, input.leaveBalance, ctx);
       } else {
         const currentYear = yearOf(todayIn('Asia/Ho_Chi_Minh', this.clock.now()));
-        this.balances.createYear(
+        await this.balances.createYear(
           employee.id,
           {
             year: currentYear,
@@ -127,13 +127,13 @@ export class EmployeeService {
     return employee;
   }
 
-  update(id: string, rawInput: unknown, ctx: ActorContext): Employee {
+  async update(id: string, rawInput: unknown, ctx: ActorContext): Promise<Employee> {
     const input = parseOrThrow(employeeUpdateSchema, rawInput);
-    const { previous, updated } = inImmediateTransaction(this.db, () => {
-      const current = this.employees.findById(id);
+    const { previous, updated } = await inAsyncTransaction(this.db, async () => {
+      const current = await this.employees.findById(id);
       if (!current) throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
-      if (input.employeeCode !== undefined) this.assertUniqueCode(input.employeeCode, id);
-      if (input.zaloUserId) this.assertUniqueZalo(input.zaloUserId, id);
+      if (input.employeeCode !== undefined) await this.assertUniqueCode(input.employeeCode, id);
+      if (input.zaloUserId) await this.assertUniqueZalo(input.zaloUserId, id);
 
       const nextDepartment =
         input.department === undefined
@@ -167,11 +167,11 @@ export class EmployeeService {
         isActive: input.isActive ?? current.isActive,
         updatedAt: this.clock.now().toISOString(),
       };
-      this.employees.update(updated);
+      await this.employees.update(updated);
       if (input.zaloUserId !== undefined) {
         if (updated.zaloUserId) {
-          const defaultBotId = this.employees.findDefaultBotId();
-          this.employees.upsertZaloBotLink({
+          const defaultBotId = await this.employees.findDefaultBotId();
+          await this.employees.upsertZaloBotLink({
             id: newId(),
             employeeId: updated.id,
             botId: defaultBotId,
@@ -179,7 +179,7 @@ export class EmployeeService {
             now: updated.updatedAt,
           });
         } else {
-          this.employees.deleteZaloLinksByEmployee(updated.id);
+          await this.employees.deleteZaloLinksByEmployee(updated.id);
         }
       }
       const changes: Record<string, { from: unknown; to: unknown }> = {};
@@ -196,27 +196,27 @@ export class EmployeeService {
       ] as const) {
         if (current[key] !== updated[key]) changes[key] = { from: current[key], to: updated[key] };
       }
-      this.audit.record(ctx, AUDIT_ACTIONS.EMPLOYEE_UPDATED, { type: 'employee', id }, { changes });
+      await this.audit.record(ctx, AUDIT_ACTIONS.EMPLOYEE_UPDATED, { type: 'employee', id }, { changes });
       return { previous: current, updated };
     });
     this.emitEmployeeChanged({ action: 'UPDATE', employee: updated, previous });
     return updated;
   }
 
-  getById(id: string): Employee {
-    const e = this.employees.findById(id);
+  async getById(id: string): Promise<Employee> {
+    const e = await this.employees.findById(id);
     if (!e) throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
     return e;
   }
 
-  delete(id: string, ctx: ActorContext): Employee {
-    const deleted = inImmediateTransaction(this.db, () => {
-      const current = this.employees.findById(id);
+  async delete(id: string, ctx: ActorContext): Promise<Employee> {
+    const deleted = await inAsyncTransaction(this.db, async () => {
+      const current = await this.employees.findById(id);
       if (!current) throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
       const now = this.clock.now().toISOString();
       const deletedCode = `${current.employeeCode}__del_${id.slice(0, 8)}`;
-      this.employees.softDelete(id, deletedCode, now);
-      this.audit.record(
+      await this.employees.softDelete(id, deletedCode, now);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.EMPLOYEE_DELETED,
         { type: 'employee', id },
@@ -228,23 +228,23 @@ export class EmployeeService {
     return deleted;
   }
 
-  findByCode(code: string): Employee | null {
+  async findByCode(code: string): Promise<Employee | null> {
     return this.employees.findByCode(code);
   }
 
-  findByZaloUserId(zaloUserId: string, botId?: string | null): Employee | null {
+  async findByZaloUserId(zaloUserId: string, botId?: string | null): Promise<Employee | null> {
     return this.employees.findByZaloUserId(zaloUserId, botId);
   }
 
-  getZaloUserIdForBot(employeeId: string, botId?: string | null): string | null {
+  async getZaloUserIdForBot(employeeId: string, botId?: string | null): Promise<string | null> {
     return this.employees.getZaloUserIdForBot(employeeId, botId);
   }
 
-  listZaloLinksByEmployee(employeeId: string) {
+  async listZaloLinksByEmployee(employeeId: string) {
     return this.employees.listZaloLinksByEmployee(employeeId);
   }
 
-  listAll(activeOnly = true): Employee[] {
+  async listAll(activeOnly = true): Promise<Employee[]> {
     return this.employees.listAll(activeOnly);
   }
 
@@ -253,8 +253,11 @@ export class EmployeeService {
    * Searches active employees first; falls back to inactive employees only for clean matches
    * so inactive staff never collide with active names.
    */
-  resolveEmployeeByRef(ref: string, opts: ResolveEmployeeOptions = {}): EmployeeResolveResult {
-    const allEmployees = this.employees.listAll(false);
+  async resolveEmployeeByRef(
+    ref: string,
+    opts: ResolveEmployeeOptions = {},
+  ): Promise<EmployeeResolveResult> {
+    const allEmployees = await this.employees.listAll(false);
     if (opts.activeOnly === false) {
       return resolveEmployeeName(ref, allEmployees, opts);
     }
@@ -281,9 +284,9 @@ export class EmployeeService {
     return activeResult;
   }
 
-  search(rawQuery: unknown): { items: Employee[]; total: number; page: number; limit: number } {
+  async search(rawQuery: unknown): Promise<{ items: Employee[]; total: number; page: number; limit: number }> {
     const q = parseOrThrow(employeeListQuerySchema, rawQuery);
-    const { items, total } = this.employees.search({
+    const { items, total } = await this.employees.search({
       search: q.search || undefined,
       department: q.department || undefined,
       position: q.position || undefined,
@@ -297,9 +300,9 @@ export class EmployeeService {
   }
 
   /** Resolves an employee that is allowed to submit leave (exists and active). */
-  requireActiveByCode(rawCode: unknown): Employee {
+  async requireActiveByCode(rawCode: unknown): Promise<Employee> {
     const code = parseOrThrow(employeeCodeSchema, rawCode);
-    const e = this.employees.findByCode(code);
+    const e = await this.employees.findByCode(code);
     if (!e) throw new NotFoundError(`Không tìm thấy nhân viên có mã ${code}.`, 'EMPLOYEE_NOT_FOUND');
     if (!e.isActive) {
       throw new BusinessRuleError(`Nhân viên ${code} đang ở trạng thái không hoạt động.`, 'EMPLOYEE_INACTIVE');
@@ -311,7 +314,7 @@ export class EmployeeService {
    * Self-registers a Zalo user ID against an active employee record (scoped per Bot).
    * Supports both `dk [Mã NV] [Họ và Tên]` (explicit code + name) and `dk [Họ và Tên]` (name-only via resolver).
    */
-  registerZaloUser(
+  async registerZaloUser(
     params: {
       employeeCode?: unknown;
       fullName: string;
@@ -320,18 +323,18 @@ export class EmployeeService {
       isDefaultBot?: boolean;
     },
     ctx: ActorContext,
-  ): ZaloRegistrationResult {
+  ): Promise<ZaloRegistrationResult> {
     const zaloUserId = parseOrThrow(zaloUserIdSchema, params.zaloUserId);
     const rawCode = typeof params.employeeCode === 'string' ? params.employeeCode.trim() : '';
     const botId = params.botId ?? null;
     const isDefaultBot = params.isDefaultBot ?? (botId === null);
 
-    return inImmediateTransaction(this.db, () => {
+    return inAsyncTransaction(this.db, async () => {
       let employee: Employee;
 
       if (rawCode.length > 0) {
         const code = parseOrThrow(employeeCodeSchema, rawCode);
-        const found = this.employees.findByCode(code);
+        const found = await this.employees.findByCode(code);
         if (!found) {
           throw new NotFoundError(`Không tìm thấy nhân viên có mã ${code}.`, 'EMPLOYEE_NOT_FOUND');
         }
@@ -345,7 +348,7 @@ export class EmployeeService {
         }
         employee = found;
       } else {
-        const resolved = this.resolveEmployeeByRef(params.fullName);
+        const resolved = await this.resolveEmployeeByRef(params.fullName);
         if (resolved.status === 'AMBIGUOUS') {
           throw new ConflictError(resolved.message, 'EMPLOYEE_NAME_AMBIGUOUS');
         }
@@ -368,13 +371,13 @@ export class EmployeeService {
         );
       }
 
-      const existingBotLink = this.employees.findZaloLinkByEmployeeAndBot(
+      const existingBotLink = await this.employees.findZaloLinkByEmployeeAndBot(
         employee.id,
         botId,
         isDefaultBot,
       );
       if (existingBotLink === zaloUserId) {
-        this.employees.upsertZaloBotLink({
+        await this.employees.upsertZaloBotLink({
           id: newId(),
           employeeId: employee.id,
           botId,
@@ -390,7 +393,11 @@ export class EmployeeService {
         );
       }
 
-      const existingOwner = this.employees.findOwnerByBotZaloUserId(zaloUserId, botId, isDefaultBot);
+      const existingOwner = await this.employees.findOwnerByBotZaloUserId(
+        zaloUserId,
+        botId,
+        isDefaultBot,
+      );
       if (existingOwner && existingOwner.id !== employee.id) {
         throw new ConflictError(
           `Tài khoản Zalo này đã được liên kết với nhân viên ${existingOwner.employeeCode} (${existingOwner.fullName}).`,
@@ -399,7 +406,7 @@ export class EmployeeService {
       }
 
       const now = this.clock.now().toISOString();
-      this.employees.upsertZaloBotLink({
+      await this.employees.upsertZaloBotLink({
         id: newId(),
         employeeId: employee.id,
         botId,
@@ -414,11 +421,11 @@ export class EmployeeService {
           zaloUserId,
           updatedAt: now,
         };
-        this.employees.update(updated);
+        await this.employees.update(updated);
         returnedEmployee = updated;
       }
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.EMPLOYEE_UPDATED,
         { type: 'employee', id: employee.id },
@@ -431,15 +438,15 @@ export class EmployeeService {
     });
   }
 
-  private assertUniqueCode(code: string, selfId: string | null): void {
-    const other = this.employees.findByCode(code);
+  private async assertUniqueCode(code: string, selfId: string | null): Promise<void> {
+    const other = await this.employees.findByCode(code);
     if (other && other.id !== selfId) {
       throw new ConflictError(`Mã nhân viên ${code} đã tồn tại.`, 'EMPLOYEE_CODE_EXISTS');
     }
   }
 
-  private assertUniqueZalo(zaloUserId: string, selfId: string | null): void {
-    const other = this.employees.findByZaloUserId(zaloUserId);
+  private async assertUniqueZalo(zaloUserId: string, selfId: string | null): Promise<void> {
+    const other = await this.employees.findByZaloUserId(zaloUserId);
     if (other && other.id !== selfId) {
       throw new ConflictError('Zalo User ID đã được gán cho nhân viên khác.', 'ZALO_USER_ID_EXISTS');
     }

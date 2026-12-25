@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import { addDaysIso, todayIn } from '../domain/calendar.js';
 import {
   DEADLINE_TIME_RE,
@@ -255,7 +255,7 @@ export class WorkReportService {
   }
 
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly repo: WorkReportRepository,
     private readonly employees: EmployeeRepository,
     private readonly leaveRequests: LeaveRequestRepository,
@@ -270,8 +270,8 @@ export class WorkReportService {
     private readonly templateStorage?: FileStorageAdapter,
   ) {}
 
-  private ensureReportRow(reportDate: string): DailyWorkReport {
-    const existing = this.repo.findReportByDate(reportDate);
+  private async ensureReportRow(reportDate: string): Promise<DailyWorkReport> {
+    const existing = await this.repo.findReportByDate(reportDate);
     if (existing) return existing;
     const now = this.clock.now().toISOString();
     const report: DailyWorkReport = {
@@ -284,21 +284,23 @@ export class WorkReportService {
       createdAt: now,
       updatedAt: now,
     };
-    this.repo.insertReport(report);
+    await this.repo.insertReport(report);
     return report;
   }
 
-  private getApprovedLeavesForDate(dateIso: string): ApprovedLeaveForPlan[] {
-    const allApproved = this.leaveRequests.list({
-      status: 'APPROVED',
-      from: dateIso,
-      to: dateIso,
-      limit: 1000,
-      offset: 0,
-    }).items;
+  private async getApprovedLeavesForDate(dateIso: string): Promise<ApprovedLeaveForPlan[]> {
+    const allApproved = (
+      await this.leaveRequests.list({
+        status: 'APPROVED',
+        from: dateIso,
+        to: dateIso,
+        limit: 1000,
+        offset: 0,
+      })
+    ).items;
 
     const empMap = new Map(
-      this.employees.search({ limit: 5000, offset: 0 }).items.map((e) => [e.id, e]),
+      (await this.employees.search({ limit: 5000, offset: 0 })).items.map((e) => [e.id, e]),
     );
 
     const results: ApprovedLeaveForPlan[] = allApproved.map((request) => {
@@ -313,7 +315,7 @@ export class WorkReportService {
 
     if (this.workSchedules) {
       const seenEmpIds = new Set(results.map((r) => r.request.employeeId));
-      const weeklyOffs = this.workSchedules.getWeeklyOffEmployeesForDate(dateIso);
+      const weeklyOffs = await this.workSchedules.getWeeklyOffEmployeesForDate(dateIso);
       const nowIso = this.clock.now().toISOString();
       for (const wo of weeklyOffs) {
         if (seenEmpIds.has(wo.employeeId)) continue;
@@ -354,10 +356,10 @@ export class WorkReportService {
   }
 
   private async getPlanTeamMap(employees?: Employee[]): Promise<Map<string, WorkReportTeamKey>> {
-    const activePlanTpl = this.repo.findActiveTemplate('DAILY_PLAN');
+    const activePlanTpl = await this.repo.findActiveTemplate('DAILY_PLAN');
     const tplPath = await this.resolveTemplateFilePath(activePlanTpl?.filePath);
     if (!tplPath) return new Map();
-    const allEmps = employees ?? this.employees.search({ limit: 5000, offset: 0 }).items;
+    const allEmps = employees ?? (await this.employees.search({ limit: 5000, offset: 0 })).items;
     const layout = await this.getCachedDailyPlanLayout(tplPath, allEmps);
     return this.buildPlanTeamMapFromLayout(layout);
   }
@@ -374,12 +376,14 @@ export class WorkReportService {
     return map;
   }
 
-  computeTeamHeadcounts(
+  async computeTeamHeadcounts(
     dateIso: string,
     planTeamByEmpId?: Map<string, WorkReportTeamKey>,
-  ): TeamHeadcountSummary[] {
-    const activeEmployees = this.employees.search({ isActive: true, limit: 5000, offset: 0 }).items;
-    const approvedLeaves = this.getApprovedLeavesForDate(dateIso);
+  ): Promise<TeamHeadcountSummary[]> {
+    const activeEmployees = (
+      await this.employees.search({ isActive: true, limit: 5000, offset: 0 })
+    ).items;
+    const approvedLeaves = await this.getApprovedLeavesForDate(dateIso);
     const leavesByEmp = new Map<string, ApprovedLeaveForPlan[]>();
     for (const l of approvedLeaves) {
       const list = leavesByEmp.get(l.request.employeeId) ?? [];
@@ -456,7 +460,7 @@ export class WorkReportService {
     });
   }
 
-  listTemplates(): WorkReportTemplate[] {
+  async listTemplates(): Promise<WorkReportTemplate[]> {
     return this.repo.listTemplates();
   }
 
@@ -507,10 +511,10 @@ export class WorkReportService {
     };
 
     try {
-      inImmediateTransaction(this.db, () => {
-        this.repo.deactivateTemplatesByKind(input.templateKind, now);
-        this.repo.insertTemplate(tpl);
-        this.audit.record(
+      await inAsyncTransaction(this.db, async () => {
+        await this.repo.deactivateTemplatesByKind(input.templateKind, now);
+        await this.repo.insertTemplate(tpl);
+        await this.audit.record(
           ctx,
           AUDIT_ACTIONS.WORK_REPORT_TEMPLATE_UPLOADED,
           { type: 'work_report_template', id: tpl.id },
@@ -542,8 +546,8 @@ export class WorkReportService {
     return resolveExistingStoragePath(storedPath, localRoots);
   }
 
-  deleteTemplate(id: string): void {
-    const existing = this.repo.findTemplateById(id);
+  async deleteTemplate(id: string): Promise<void> {
+    const existing = await this.repo.findTemplateById(id);
     if (!existing) {
       throw new NotFoundError('Không tìm thấy file mẫu.', 'WORK_REPORT_TEMPLATE_NOT_FOUND');
     }
@@ -553,7 +557,7 @@ export class WorkReportService {
         'CANNOT_DELETE_ACTIVE_BASE_TEMPLATE',
       );
     }
-    this.repo.deleteTemplate(id);
+    await this.repo.deleteTemplate(id);
     if (this.templateStorage && isSupabaseStorageRef(existing.filePath)) {
       void this.templateStorage.delete(existing.filePath).catch(() => undefined);
     } else {
@@ -567,13 +571,13 @@ export class WorkReportService {
   }
 
   async syncDailyReportExcel(reportDate: string): Promise<string> {
-    const report = inImmediateTransaction(this.db, () => this.ensureReportRow(reportDate));
-    const entries = this.repo.listEntries(report.id);
+    const report = await inAsyncTransaction(this.db, async () => this.ensureReportRow(reportDate));
+    const entries = await this.repo.listEntries(report.id);
     const nextDate = addDaysIso(reportDate, 1);
     const planTeamMap = await this.getPlanTeamMap();
-    const headcounts = this.computeTeamHeadcounts(reportDate, planTeamMap);
-    const nextHeadcounts = this.computeTeamHeadcounts(nextDate, planTeamMap);
-    const activeTpl = this.repo.findActiveTemplate('DAILY_REPORT');
+    const headcounts = await this.computeTeamHeadcounts(reportDate, planTeamMap);
+    const nextHeadcounts = await this.computeTeamHeadcounts(nextDate, planTeamMap);
+    const activeTpl = await this.repo.findActiveTemplate('DAILY_REPORT');
 
     const buffer = await buildDailyReportExcelCopy({
       templateFilePath: await this.resolveTemplateFilePath(activeTpl?.filePath),
@@ -589,7 +593,7 @@ export class WorkReportService {
     const copyPath = path.join(outDir, `BC_BD_${reportDate}.xlsx`);
     fs.writeFileSync(copyPath, buffer);
 
-    this.repo.updateReportCopyPaths({
+    await this.repo.updateReportCopyPaths({
       id: report.id,
       reportTemplateId: activeTpl?.id ?? null,
       reportCopyPath: copyPath,
@@ -602,11 +606,11 @@ export class WorkReportService {
   }
 
   async syncDailyPlanExcel(planDate: string): Promise<string> {
-    const report = inImmediateTransaction(this.db, () => this.ensureReportRow(planDate));
-    const items = this.repo.listPlanItems(report.id);
-    const approvedLeaves = this.getApprovedLeavesForDate(planDate);
-    const activeTpl = this.repo.findActiveTemplate('DAILY_PLAN');
-    const employees = this.employees.search({ limit: 5000, offset: 0 }).items;
+    const report = await inAsyncTransaction(this.db, async () => this.ensureReportRow(planDate));
+    const items = await this.repo.listPlanItems(report.id);
+    const approvedLeaves = await this.getApprovedLeavesForDate(planDate);
+    const activeTpl = await this.repo.findActiveTemplate('DAILY_PLAN');
+    const employees = (await this.employees.search({ limit: 5000, offset: 0 })).items;
 
     const buffer = await buildDailyPlanExcelCopy({
       templateFilePath: await this.resolveTemplateFilePath(activeTpl?.filePath),
@@ -621,7 +625,7 @@ export class WorkReportService {
     const copyPath = path.join(outDir, `KH_BD_${planDate}.xlsx`);
     fs.writeFileSync(copyPath, buffer);
 
-    this.repo.updateReportCopyPaths({
+    await this.repo.updateReportCopyPaths({
       id: report.id,
       planTemplateId: activeTpl?.id ?? null,
       planCopyPath: copyPath,
@@ -647,7 +651,7 @@ export class WorkReportService {
 
     const p = (async () => {
       for (const dateIso of datesToCheck) {
-        const existing = this.repo.findReportByDate(dateIso);
+        const existing = await this.repo.findReportByDate(dateIso);
         if (!existing) continue;
         if (existing.reportCopyPath) {
           await this.syncDailyReportExcel(dateIso).catch(() => undefined);
@@ -656,9 +660,11 @@ export class WorkReportService {
           await this.syncDailyPlanExcel(dateIso).catch(() => undefined);
         }
       }
-    })().finally(() => {
-      this.pendingSyncs.delete(p);
-    });
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        this.pendingSyncs.delete(p);
+      });
     this.pendingSyncs.add(p);
   }
 
@@ -689,18 +695,22 @@ export class WorkReportService {
   }> {
     const nowDate = this.clock.now();
     const now = nowDate.toISOString();
-    const settings = this.getDeadlineSettings();
+    const settings = await this.getDeadlineSettings();
     let earliestDoneIso = now;
 
-    inImmediateTransaction(this.db, () => {
-      const report = this.ensureReportRow(params.reportDate);
+    await inAsyncTransaction(this.db, async () => {
+      const report = await this.ensureReportRow(params.reportDate);
       // Idempotency: replace only rows belonging to the exact same Zalo message_id.
       // Supplemental reports (`baocaongaybs`) always have a distinct message_id so they append cleanly.
-      this.repo.deleteEntriesByReportTeamAndSource(report.id, params.teamKey, params.sourceMessageId);
+      await this.repo.deleteEntriesByReportTeamAndSource(
+        report.id,
+        params.teamKey,
+        params.sourceMessageId,
+      );
 
-      const existing = this.repo
-        .listEntries(report.id)
-        .filter((e) => e.teamKey === params.teamKey);
+      const existing = (await this.repo.listEntries(report.id)).filter(
+        (e) => e.teamKey === params.teamKey,
+      );
       const existingDone = existing.filter((e) => e.entryType === 'DONE');
       if (existingDone.length > 0) {
         const sortedTimestamps = existingDone.map((e) => e.createdAt).sort();
@@ -718,7 +728,7 @@ export class WorkReportService {
             ? `Bổ sung • ${item.adjustmentNote}`
             : 'Bổ sung'
           : item.adjustmentNote;
-        this.repo.insertEntry({
+        await this.repo.insertEntry({
           id: newId(),
           reportId: report.id,
           teamKey: params.teamKey,
@@ -736,7 +746,7 @@ export class WorkReportService {
 
       for (const item of params.nextPlanItems) {
         nextPlanOrder += 1;
-        this.repo.insertEntry({
+        await this.repo.insertEntry({
           id: newId(),
           reportId: report.id,
           teamKey: params.teamKey,
@@ -752,7 +762,7 @@ export class WorkReportService {
         });
       }
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.WORK_REPORT_UPDATED,
         { type: 'daily_work_report', id: report.id },
@@ -815,11 +825,11 @@ export class WorkReportService {
   }> {
     const nowDate = this.clock.now();
     const baseMs = nowDate.getTime();
-    const settings = this.getDeadlineSettings();
+    const settings = await this.getDeadlineSettings();
     let earliestPlanIso = nowDate.toISOString();
     const recordedLines: string[] = [];
-    const activeEmployees = this.employees.listAll(true);
-    const submitter = this.employees.findById(params.submittedByEmployeeId);
+    const activeEmployees = await this.employees.listAll(true);
+    const submitter = await this.employees.findById(params.submittedByEmployeeId);
     const empById = new Map(activeEmployees.map((e) => [e.id, e]));
     const isSupplement = Boolean(params.isSupplement);
 
@@ -859,10 +869,10 @@ export class WorkReportService {
     let reportIdForSync = '';
     const earliestPlanByTeam = new Map<WorkReportTeamKey, string>();
 
-    inImmediateTransaction(this.db, () => {
-      const report = this.ensureReportRow(params.planDate);
+    await inAsyncTransaction(this.db, async () => {
+      const report = await this.ensureReportRow(params.planDate);
       reportIdForSync = report.id;
-      const existingPlanItems = this.repo.listPlanItems(report.id);
+      const existingPlanItems = await this.repo.listPlanItems(report.id);
       for (const p of existingPlanItems) {
         const cur = earliestPlanByTeam.get(p.teamKey);
         if (!cur || p.createdAt < cur) {
@@ -881,7 +891,7 @@ export class WorkReportService {
 
       const hasGeneralItems = params.rows.some((r) => !r.employeeRef.trim());
       if (hasGeneralItems && !isSupplement) {
-        this.repo.deleteGeneralPlanItemsByReportAndTeam(report.id, params.defaultTeamKey);
+        await this.repo.deleteGeneralPlanItemsByReportAndTeam(report.id, params.defaultTeamKey);
       }
 
       let generalIdx = isSupplement
@@ -905,14 +915,15 @@ export class WorkReportService {
         | { kind: 'EMPLOYEE'; key: string }
       > = [];
 
-      params.rows.forEach((row, idx) => {
+      for (let idx = 0; idx < params.rows.length; idx += 1) {
+        const row = params.rows[idx]!;
         const ref = row.employeeRef.trim();
         if (!ref) {
           orderedEntries.push({ kind: 'GENERAL', row, orderIdx: idx });
-          return;
+          continue;
         }
 
-        let emp = this.employees.findByCode(ref);
+        let emp = await this.employees.findByCode(ref);
         if (!emp) {
           const resolved = resolveEmployeeName(ref, activeEmployees, {
             senderTeamName: WORK_REPORT_TEAM_LABELS[params.defaultTeamKey] ?? submitter?.teamName ?? null,
@@ -953,7 +964,7 @@ export class WorkReportService {
           });
           orderedEntries.push({ kind: 'EMPLOYEE', key: dedupeKey });
         }
-      });
+      }
 
       for (const entry of orderedEntries) {
         if (entry.kind === 'GENERAL') {
@@ -961,7 +972,7 @@ export class WorkReportService {
           const ts = new Date(baseMs + entry.orderIdx).toISOString();
           generalIdx += 1;
           const displayName = `Đầu việc #${generalIdx}`;
-          this.repo.insertPlanItem({
+          await this.repo.insertPlanItem({
             id: newId(),
             reportId: report.id,
             planDate: params.planDate,
@@ -1015,7 +1026,7 @@ export class WorkReportService {
               },
               item,
             );
-            this.repo.updatePlanItem({
+            await this.repo.updatePlanItem({
               id: existingItem.id,
               teamKey: item.teamKey,
               employeeDisplayName: item.displayName,
@@ -1034,9 +1045,9 @@ export class WorkReportService {
             continue;
           }
         } else {
-          this.repo.deletePlanItemsByReportAndEmployeeName(report.id, item.displayName);
+          await this.repo.deletePlanItemsByReportAndEmployeeName(report.id, item.displayName);
           if (item.emp) {
-            this.repo.deletePlanItemsByReportAndEmployeeName(report.id, item.emp.fullName);
+            await this.repo.deletePlanItemsByReportAndEmployeeName(report.id, item.emp.fullName);
           }
         }
 
@@ -1045,7 +1056,7 @@ export class WorkReportService {
             ? earliestPlanByTeam.get(item.teamKey)!
             : ts;
 
-        this.repo.insertPlanItem({
+        await this.repo.insertPlanItem({
           id: newId(),
           reportId: report.id,
           planDate: params.planDate,
@@ -1070,7 +1081,7 @@ export class WorkReportService {
         recordedLines.push(`${recordedLines.length + 1}. ${item.displayName}: ${taskSummary}`);
       }
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.WORK_PLAN_UPDATED,
         { type: 'daily_work_report', id: report.id },
@@ -1089,21 +1100,21 @@ export class WorkReportService {
     // shows clean team-level tasks (without repeating employee names or duplicating 3 identical slots),
     // while the Daily Plan sheet keeps the full per-employee breakdown.
     const prevDate = addDaysIso(params.planDate, -1);
-    const savedPlanItems = this.repo.listPlanItems(reportIdForSync);
-    inImmediateTransaction(this.db, () => {
-      const prevReport = this.ensureReportRow(prevDate);
+    const savedPlanItems = await this.repo.listPlanItems(reportIdForSync);
+    await inAsyncTransaction(this.db, async () => {
+      const prevReport = await this.ensureReportRow(prevDate);
       for (const tKey of touchedTeamKeys) {
         const syncSourceId = `plan-sync:${tKey}`;
-        const prevTeamNextEntries = this.repo
-          .listEntries(prevReport.id)
-          .filter((e) => e.teamKey === tKey && e.entryType === 'NEXT_PLAN');
+        const prevTeamNextEntries = (await this.repo.listEntries(prevReport.id)).filter(
+          (e) => e.teamKey === tKey && e.entryType === 'NEXT_PLAN',
+        );
         const earliestPrevNextIso = prevTeamNextEntries
           .map((e) => e.createdAt)
           .sort()[0];
-        this.repo.deleteEntriesByReportTeamAndSource(prevReport.id, tKey, syncSourceId);
-        const existingNextCount = this.repo
-          .listEntries(prevReport.id)
-          .filter((e) => e.teamKey === tKey && e.entryType === 'NEXT_PLAN').length;
+        await this.repo.deleteEntriesByReportTeamAndSource(prevReport.id, tKey, syncSourceId);
+        const existingNextCount = (await this.repo.listEntries(prevReport.id)).filter(
+          (e) => e.teamKey === tKey && e.entryType === 'NEXT_PLAN',
+        ).length;
         const nowIso = this.clock.now().toISOString();
         const preservedSyncCreatedAt =
           [earliestPrevNextIso, earliestPlanByTeam.get(tKey), nowIso]
@@ -1124,8 +1135,9 @@ export class WorkReportService {
           }
         }
 
-        uniqueTasks.forEach((taskLine, idx) => {
-          this.repo.insertEntry({
+        for (let idx = 0; idx < uniqueTasks.length; idx += 1) {
+          const taskLine = uniqueTasks[idx]!;
+          await this.repo.insertEntry({
             id: newId(),
             reportId: prevReport.id,
             teamKey: tKey,
@@ -1139,13 +1151,13 @@ export class WorkReportService {
             createdAt: preservedSyncCreatedAt,
             updatedAt: nowIso,
           });
-        });
+        }
       }
     });
     await this.syncDailyReportExcel(prevDate);
 
     const planTeamMap = await this.getPlanTeamMap(activeEmployees);
-    const approvedLeaveSummary = this.getApprovedLeavesForDate(params.planDate)
+    const approvedLeaveSummary = (await this.getApprovedLeavesForDate(params.planDate))
       .filter((l) => {
         const emp = empById.get(l.request.employeeId);
         const lTeam = emp
@@ -1176,9 +1188,9 @@ export class WorkReportService {
     };
   }
 
-  getDeadlineSettings(): WorkReportDeadlineSettingsDto {
-    const enabledRaw = this.repo.getSetting('work_report_deadline_enabled');
-    const timeRaw = this.repo.getSetting('work_report_deadline_time');
+  async getDeadlineSettings(): Promise<WorkReportDeadlineSettingsDto> {
+    const enabledRaw = await this.repo.getSetting('work_report_deadline_enabled');
+    const timeRaw = await this.repo.getSetting('work_report_deadline_time');
     const enabled = enabledRaw === null ? true : enabledRaw !== 'false';
     const deadlineTime =
       timeRaw && DEADLINE_TIME_RE.test(timeRaw.trim())
@@ -1187,22 +1199,25 @@ export class WorkReportService {
     return { enabled, deadlineTime };
   }
 
-  updateDeadlineSettings(rawInput: unknown, ctx: ActorContext): WorkReportDeadlineSettingsDto {
+  async updateDeadlineSettings(
+    rawInput: unknown,
+    ctx: ActorContext,
+  ): Promise<WorkReportDeadlineSettingsDto> {
     const input = parseOrThrow(deadlineSettingsUpdateSchema, rawInput);
-    const current = this.getDeadlineSettings();
+    const current = await this.getDeadlineSettings();
     const nextEnabled = input.enabled ?? current.enabled;
     const nextTime = input.deadlineTime;
     const now = this.clock.now().toISOString();
 
-    inImmediateTransaction(this.db, () => {
-      this.repo.setSetting(
+    await inAsyncTransaction(this.db, async () => {
+      await this.repo.setSetting(
         'work_report_deadline_enabled',
         nextEnabled ? 'true' : 'false',
         ctx.adminId,
         now,
       );
-      this.repo.setSetting('work_report_deadline_time', nextTime, ctx.adminId, now);
-      this.audit.record(
+      await this.repo.setSetting('work_report_deadline_time', nextTime, ctx.adminId, now);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.WORK_REPORT_DEADLINE_SETTINGS_UPDATED,
         { type: 'app_setting', id: 'work_report_deadline' },
@@ -1213,14 +1228,14 @@ export class WorkReportService {
     return { enabled: nextEnabled, deadlineTime: nextTime };
   }
 
-  getTeamSubmissionStatuses(dateIso: string): TeamSubmissionStatusDto[] {
-    const settings = this.getDeadlineSettings();
-    const report = this.repo.findReportByDate(dateIso);
-    const entries = report ? this.repo.listEntries(report.id) : [];
+  async getTeamSubmissionStatuses(dateIso: string): Promise<TeamSubmissionStatusDto[]> {
+    const settings = await this.getDeadlineSettings();
+    const report = await this.repo.findReportByDate(dateIso);
+    const entries = report ? await this.repo.listEntries(report.id) : [];
 
     const nextDate = addDaysIso(dateIso, 1);
-    const nextReport = this.repo.findReportByDate(nextDate);
-    const nextPlanItems = nextReport ? this.repo.listPlanItems(nextReport.id) : [];
+    const nextReport = await this.repo.findReportByDate(nextDate);
+    const nextPlanItems = nextReport ? await this.repo.listPlanItems(nextReport.id) : [];
 
     return WORK_REPORT_TEAM_KEYS.map((teamKey) => {
       const doneTimestamps = entries
@@ -1287,33 +1302,33 @@ export class WorkReportService {
       : todayIn(this.options.businessTimezone, this.clock.now());
     const nextDate = addDaysIso(reportDate, 1);
 
-    const report = this.repo.findReportByDate(reportDate);
-    const entries = report ? this.repo.listEntries(report.id) : [];
-    const planItems = report ? this.repo.listPlanItems(report.id) : [];
+    const report = await this.repo.findReportByDate(reportDate);
+    const entries = report ? await this.repo.listEntries(report.id) : [];
+    const planItems = report ? await this.repo.listPlanItems(report.id) : [];
 
-    const allEmployees = this.employees.search({ limit: 5000, offset: 0 }).items;
-    const activePlanTpl = this.repo.findActiveTemplate('DAILY_PLAN');
+    const allEmployees = (await this.employees.search({ limit: 5000, offset: 0 })).items;
+    const activePlanTpl = await this.repo.findActiveTemplate('DAILY_PLAN');
     const planLayout = await this.getCachedDailyPlanLayout(
       await this.resolveTemplateFilePath(activePlanTpl?.filePath),
       allEmployees,
     );
     const planTeamMap = this.buildPlanTeamMapFromLayout(planLayout);
 
-    const headcounts = this.computeTeamHeadcounts(reportDate, planTeamMap);
-    const nextDateHeadcounts = this.computeTeamHeadcounts(nextDate, planTeamMap);
-    const approvedLeaves = this.getApprovedLeavesForDate(reportDate).map((l) =>
+    const headcounts = await this.computeTeamHeadcounts(reportDate, planTeamMap);
+    const nextDateHeadcounts = await this.computeTeamHeadcounts(nextDate, planTeamMap);
+    const approvedLeaves = (await this.getApprovedLeavesForDate(reportDate)).map((l) =>
       this.mapApprovedLeaveForView(l),
     );
 
-    const nextReport = this.repo.findReportByDate(nextDate);
-    const nextPlanItems = nextReport ? this.repo.listPlanItems(nextReport.id) : [];
-    const nextApprovedLeaves = this.getApprovedLeavesForDate(nextDate).map((l) =>
+    const nextReport = await this.repo.findReportByDate(nextDate);
+    const nextPlanItems = nextReport ? await this.repo.listPlanItems(nextReport.id) : [];
+    const nextApprovedLeaves = (await this.getApprovedLeavesForDate(nextDate)).map((l) =>
       this.mapApprovedLeaveForView(l),
     );
 
-    const deadlineSettings = this.getDeadlineSettings();
-    const teamStatuses = this.getTeamSubmissionStatuses(reportDate);
-    const latestAlert = this.repo.listDeadlineAlertsForDate(reportDate)[0] ?? null;
+    const deadlineSettings = await this.getDeadlineSettings();
+    const teamStatuses = await this.getTeamSubmissionStatuses(reportDate);
+    const latestAlert = (await this.repo.listDeadlineAlertsForDate(reportDate))[0] ?? null;
 
     return {
       date: reportDate,
@@ -1331,7 +1346,7 @@ export class WorkReportService {
         approvedLeaves: nextApprovedLeaves,
         layout: planLayout,
       },
-      templates: this.repo.listTemplates(),
+      templates: await this.repo.listTemplates(),
       deadlineSettings,
       teamStatuses,
       deadlineAlert: latestAlert
@@ -1349,11 +1364,11 @@ export class WorkReportService {
     const input = parseOrThrow(entryCreateSchema, rawInput);
     const now = this.clock.now().toISOString();
 
-    const created = inImmediateTransaction(this.db, () => {
-      const report = this.ensureReportRow(input.reportDate);
-      const existingCount = this.repo
-        .listEntries(report.id)
-        .filter((e) => e.teamKey === input.teamKey && e.entryType === input.entryType).length;
+    const created = await inAsyncTransaction(this.db, async () => {
+      const report = await this.ensureReportRow(input.reportDate);
+      const existingCount = (await this.repo.listEntries(report.id)).filter(
+        (e) => e.teamKey === input.teamKey && e.entryType === input.entryType,
+      ).length;
 
       const entry: DailyWorkReportEntry = {
         id: newId(),
@@ -1369,8 +1384,8 @@ export class WorkReportService {
         createdAt: now,
         updatedAt: now,
       };
-      this.repo.insertEntry(entry);
-      this.audit.record(
+      await this.repo.insertEntry(entry);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.WORK_REPORT_UPDATED,
         { type: 'daily_work_report_entry', id: entry.id },
@@ -1385,14 +1400,14 @@ export class WorkReportService {
 
   async updateEntry(id: string, rawInput: unknown, ctx: ActorContext): Promise<DailyWorkReportEntry> {
     const input = parseOrThrow(entryUpdateSchema, rawInput);
-    const { updated, reportDate } = inImmediateTransaction(this.db, () => {
-      const current = this.repo.findEntryById(id);
+    const { updated, reportDate } = await inAsyncTransaction(this.db, async () => {
+      const current = await this.repo.findEntryById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy dòng báo cáo.', 'WORK_REPORT_ENTRY_NOT_FOUND');
       }
-      const report = this.repo.findReportById(current.reportId)!;
+      const report = (await this.repo.findReportById(current.reportId))!;
       const now = this.clock.now().toISOString();
-      this.repo.updateEntry({
+      await this.repo.updateEntry({
         id,
         teamKey: input.teamKey ?? current.teamKey,
         entryType: input.entryType ?? current.entryType,
@@ -1403,13 +1418,13 @@ export class WorkReportService {
           input.completionPct === undefined ? current.completionPct : input.completionPct,
         updatedAt: now,
       });
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.WORK_REPORT_UPDATED,
         { type: 'daily_work_report_entry', id },
         { reportDate: report.reportDate, action: 'UPDATE' },
       );
-      return { updated: this.repo.findEntryById(id)!, reportDate: report.reportDate };
+      return { updated: (await this.repo.findEntryById(id))!, reportDate: report.reportDate };
     });
 
     this.scheduleDailyReportExcelSync(reportDate);
@@ -1417,14 +1432,14 @@ export class WorkReportService {
   }
 
   async deleteEntry(id: string, ctx: ActorContext): Promise<void> {
-    const reportDate = inImmediateTransaction(this.db, () => {
-      const current = this.repo.findEntryById(id);
+    const reportDate = await inAsyncTransaction(this.db, async () => {
+      const current = await this.repo.findEntryById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy dòng báo cáo.', 'WORK_REPORT_ENTRY_NOT_FOUND');
       }
-      const report = this.repo.findReportById(current.reportId)!;
-      this.repo.deleteEntry(id);
-      this.audit.record(
+      const report = (await this.repo.findReportById(current.reportId))!;
+      await this.repo.deleteEntry(id);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.WORK_REPORT_UPDATED,
         { type: 'daily_work_report_entry', id },
@@ -1440,9 +1455,9 @@ export class WorkReportService {
     const input = parseOrThrow(planItemCreateSchema, rawInput);
     const now = this.clock.now().toISOString();
 
-    const created = inImmediateTransaction(this.db, () => {
-      const report = this.ensureReportRow(input.planDate);
-      const emp = input.employeeCode ? this.employees.findByCode(input.employeeCode) : null;
+    const created = await inAsyncTransaction(this.db, async () => {
+      const report = await this.ensureReportRow(input.planDate);
+      const emp = input.employeeCode ? await this.employees.findByCode(input.employeeCode) : null;
       const item: DailyWorkPlanItem = {
         id: newId(),
         reportId: report.id,
@@ -1463,8 +1478,8 @@ export class WorkReportService {
         createdAt: now,
         updatedAt: now,
       };
-      this.repo.insertPlanItem(item);
-      this.audit.record(
+      await this.repo.insertPlanItem(item);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.WORK_PLAN_UPDATED,
         { type: 'daily_work_plan_item', id: item.id },
@@ -1479,13 +1494,13 @@ export class WorkReportService {
 
   async updatePlanItem(id: string, rawInput: unknown, ctx: ActorContext): Promise<DailyWorkPlanItem> {
     const input = parseOrThrow(planItemUpdateSchema, rawInput);
-    const updated = inImmediateTransaction(this.db, () => {
-      const current = this.repo.findPlanItemById(id);
+    const updated = await inAsyncTransaction(this.db, async () => {
+      const current = await this.repo.findPlanItemById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy dòng kế hoạch.', 'WORK_PLAN_ITEM_NOT_FOUND');
       }
       const now = this.clock.now().toISOString();
-      this.repo.updatePlanItem({
+      await this.repo.updatePlanItem({
         id,
         teamKey: input.teamKey ?? current.teamKey,
         employeeDisplayName: input.employeeDisplayName ?? current.employeeDisplayName,
@@ -1499,13 +1514,13 @@ export class WorkReportService {
         note: input.note === undefined ? current.note : input.note,
         updatedAt: now,
       });
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.WORK_PLAN_UPDATED,
         { type: 'daily_work_plan_item', id },
         { planDate: current.planDate, action: 'UPDATE' },
       );
-      return this.repo.findPlanItemById(id)!;
+      return (await this.repo.findPlanItemById(id))!;
     });
 
     this.scheduleDailyPlanExcelSync(updated.planDate);
@@ -1513,13 +1528,13 @@ export class WorkReportService {
   }
 
   async deletePlanItem(id: string, ctx: ActorContext): Promise<void> {
-    const planDate = inImmediateTransaction(this.db, () => {
-      const current = this.repo.findPlanItemById(id);
+    const planDate = await inAsyncTransaction(this.db, async () => {
+      const current = await this.repo.findPlanItemById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy dòng kế hoạch.', 'WORK_PLAN_ITEM_NOT_FOUND');
       }
-      this.repo.deletePlanItem(id);
-      this.audit.record(
+      await this.repo.deletePlanItem(id);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.WORK_PLAN_UPDATED,
         { type: 'daily_work_plan_item', id },

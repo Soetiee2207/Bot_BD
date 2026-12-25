@@ -1,4 +1,4 @@
-import { inImmediateTransaction, type Db } from '../database/connection.js';
+import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import type { AdminUser } from '../domain/entities.js';
 import type { AdminUserRepository, SessionRepository } from '../repositories/auth.repository.js';
 import type { EmployeeRepository } from '../repositories/employee.repository.js';
@@ -25,7 +25,7 @@ function stripPassword(admin: AdminUser): PublicAdminUser {
 
 export class AdminUserService {
   constructor(
-    private readonly db: Db,
+    private readonly db: AsyncDb,
     private readonly admins: AdminUserRepository,
     private readonly sessions: SessionRepository,
     private readonly employees: EmployeeRepository,
@@ -35,8 +35,8 @@ export class AdminUserService {
     private readonly workSchedules?: WorkScheduleRepository,
   ) {}
 
-  list(): PublicAdminUser[] {
-    return this.admins.list().map(stripPassword);
+  async list(): Promise<PublicAdminUser[]> {
+    return (await this.admins.list()).map(stripPassword);
   }
 
   async create(rawInput: unknown, ctx: ActorContext): Promise<PublicAdminUser> {
@@ -48,8 +48,8 @@ export class AdminUserService {
         ? input.department!.trim()
         : input.department?.trim() || null;
 
-    return inImmediateTransaction(this.db, () => {
-      const existing = this.admins.findByUsername(input.username);
+    return inAsyncTransaction(this.db, async () => {
+      const existing = await this.admins.findByUsername(input.username);
       if (existing) {
         throw new ConflictError(
           `Tên đăng nhập "${input.username}" đã tồn tại.`,
@@ -69,8 +69,8 @@ export class AdminUserService {
         createdAt: now,
         updatedAt: now,
       };
-      this.admins.insert(admin);
-      this.audit.record(
+      await this.admins.insert(admin);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ADMIN_USER_CREATED,
         { type: 'admin_user', id: admin.id },
@@ -86,11 +86,11 @@ export class AdminUserService {
     });
   }
 
-  update(id: string, rawInput: unknown, ctx: ActorContext): PublicAdminUser {
+  async update(id: string, rawInput: unknown, ctx: ActorContext): Promise<PublicAdminUser> {
     const input = parseOrThrow(adminUserUpdateSchema, rawInput);
 
-    return inImmediateTransaction(this.db, () => {
-      const current = this.admins.findById(id);
+    return inAsyncTransaction(this.db, async () => {
+      const current = await this.admins.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy tài khoản quản trị.', 'ADMIN_USER_NOT_FOUND');
       }
@@ -116,7 +116,7 @@ export class AdminUserService {
       const wasActiveSuperAdmin = current.role === 'SUPER_ADMIN' && current.isActive;
       const willBeActiveSuperAdmin = nextRole === 'SUPER_ADMIN' && nextIsActive;
       if (wasActiveSuperAdmin && !willBeActiveSuperAdmin) {
-        if (this.admins.countActiveSuperAdmins() <= 1) {
+        if ((await this.admins.countActiveSuperAdmins()) <= 1) {
           throw new ConflictError(
             'Không thể vô hiệu hóa hoặc hạ quyền tài khoản Admin chính duy nhất đang hoạt động.',
             'LAST_SUPER_ADMIN_REQUIRED',
@@ -132,10 +132,10 @@ export class AdminUserService {
         isActive: nextIsActive,
         updatedAt: this.clock.now().toISOString(),
       };
-      this.admins.update(updated);
+      await this.admins.update(updated);
 
       if (!updated.isActive) {
-        this.sessions.deleteForAdmin(updated.id);
+        await this.sessions.deleteForAdmin(updated.id);
       }
 
       const changes: Record<string, { from: unknown; to: unknown }> = {};
@@ -145,7 +145,7 @@ export class AdminUserService {
         }
       }
 
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ADMIN_USER_UPDATED,
         { type: 'admin_user', id: updated.id },
@@ -161,15 +161,15 @@ export class AdminUserService {
     const newHash = await hashPassword(input.newPassword);
     const now = this.clock.now().toISOString();
 
-    inImmediateTransaction(this.db, () => {
-      const current = this.admins.findById(id);
+    await inAsyncTransaction(this.db, async () => {
+      const current = await this.admins.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy tài khoản quản trị.', 'ADMIN_USER_NOT_FOUND');
       }
 
-      this.admins.updatePassword(current.id, newHash, now);
-      this.sessions.deleteForAdmin(current.id);
-      this.audit.record(
+      await this.admins.updatePassword(current.id, newHash, now);
+      await this.sessions.deleteForAdmin(current.id);
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ADMIN_PASSWORD_RESET,
         { type: 'admin_user', id: current.id },
@@ -178,24 +178,28 @@ export class AdminUserService {
     });
   }
 
-  delete(id: string, ctx: ActorContext): void {
-    inImmediateTransaction(this.db, () => {
+  async delete(id: string, ctx: ActorContext): Promise<void> {
+    await inAsyncTransaction(this.db, async () => {
       if (ctx.adminId === id) {
         throw new ConflictError('Không thể xóa tài khoản đang đăng nhập.', 'CANNOT_DELETE_SELF');
       }
-      const current = this.admins.findById(id);
+      const current = await this.admins.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy tài khoản quản trị.', 'ADMIN_USER_NOT_FOUND');
       }
-      if (current.role === 'SUPER_ADMIN' && current.isActive && this.admins.countActiveSuperAdmins() <= 1) {
+      if (
+        current.role === 'SUPER_ADMIN' &&
+        current.isActive &&
+        (await this.admins.countActiveSuperAdmins()) <= 1
+      ) {
         throw new ConflictError(
           'Không thể xóa tài khoản Admin chính duy nhất đang hoạt động.',
           'LAST_SUPER_ADMIN_REQUIRED',
         );
       }
-      this.sessions.deleteForAdmin(id);
+      await this.sessions.deleteForAdmin(id);
       try {
-        this.admins.deleteById(id);
+        await this.admins.deleteById(id);
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
         if (msg.includes('FOREIGN KEY')) {
@@ -206,7 +210,7 @@ export class AdminUserService {
         }
         throw err;
       }
-      this.audit.record(
+      await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ADMIN_USER_DELETED,
         { type: 'admin_user', id },
@@ -215,7 +219,7 @@ export class AdminUserService {
     });
   }
 
-  listDepartments(): string[] {
+  async listDepartments(): Promise<string[]> {
     const set = new Map<string, string>();
     const add = (val: string | null | undefined) => {
       const trimmed = val?.trim();
@@ -224,17 +228,17 @@ export class AdminUserService {
       if (!set.has(key)) set.set(key, trimmed);
     };
 
-    for (const d of this.employees.listDepartments()) add(d);
-    for (const bot of this.zaloBots.list()) add(bot.department);
-    for (const adm of this.admins.list()) add(adm.department);
+    for (const d of await this.employees.listDepartments()) add(d);
+    for (const bot of await this.zaloBots.list()) add(bot.department);
+    for (const adm of await this.admins.list()) add(adm.department);
     if (this.workSchedules) {
-      for (const tpl of this.workSchedules.listActiveTemplates()) add(tpl.department);
+      for (const tpl of await this.workSchedules.listActiveTemplates()) add(tpl.department);
     }
 
     return Array.from(set.values()).sort((a, b) => a.localeCompare(b, 'vi'));
   }
 
-  listPositions(department?: string): string[] {
+  async listPositions(department?: string): Promise<string[]> {
     const seen = new Set<string>();
     const result: string[] = [];
     const add = (val: string | null | undefined) => {
@@ -248,9 +252,9 @@ export class AdminUserService {
     };
 
     if (this.workSchedules) {
-      for (const p of this.workSchedules.listDepartmentPositions(department)) add(p);
+      for (const p of await this.workSchedules.listDepartmentPositions(department)) add(p);
     }
-    for (const p of this.employees.listPositions(department)) add(p);
+    for (const p of await this.employees.listPositions(department)) add(p);
 
     return result;
   }

@@ -1,4 +1,4 @@
-import type { Db } from '../database/connection.js';
+import type { AsyncDb } from '../database/async-db.js';
 import type { ZaloBot, ZaloBotMode, ZaloBotScope } from '../domain/entities.js';
 
 interface ZaloBotRow {
@@ -44,110 +44,109 @@ function map(row: ZaloBotRow): ZaloBot {
 }
 
 export class ZaloBotRepository {
-  constructor(private readonly db: Db) {}
+  constructor(private readonly db: AsyncDb) {}
 
-  count(): number {
-    return (this.db.prepare('SELECT COUNT(*) AS c FROM zalo_bots').get() as { c: number }).c;
+  async count(): Promise<number> {
+    const row = await this.db.queryOne<{ c: string }>('SELECT COUNT(*)::text AS c FROM zalo_bots');
+    return Number(row?.c ?? 0);
   }
 
-  insert(b: ZaloBot): void {
-    this.db
-      .prepare(
-        `INSERT INTO zalo_bots (
-           id, code, name, department, bot_name, mode, bot_scope, is_active, is_default,
-           bot_token_enc, webhook_secret_enc, auto_register_groups, restrict_to_department,
-           sender_title, footer_text, created_at, updated_at
-         ) VALUES (
-           @id, @code, @name, @department, @botName, @mode, @botScope, @isActive, @isDefault,
-           @botTokenEnc, @webhookSecretEnc, @autoRegisterGroups, @restrictToDepartment,
-           @senderTitle, @footerText, @createdAt, @updatedAt
-         )`,
-      )
-      .run({
+  async insert(b: ZaloBot): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO zalo_bots (
+         id, code, name, department, bot_name, mode, bot_scope, is_active, is_default,
+         bot_token_enc, webhook_secret_enc, auto_register_groups, restrict_to_department,
+         sender_title, footer_text, created_at, updated_at
+       ) VALUES (
+         @id, @code, @name, @department, @botName, @mode, @botScope, @isActive, @isDefault,
+         @botTokenEnc, @webhookSecretEnc, @autoRegisterGroups, @restrictToDepartment,
+         @senderTitle, @footerText, @createdAt, @updatedAt
+       )`,
+      {
         ...b,
         botScope: b.botScope ?? 'BOTH',
         isActive: b.isActive ? 1 : 0,
         isDefault: b.isDefault ? 1 : 0,
         autoRegisterGroups: b.autoRegisterGroups ? 1 : 0,
         restrictToDepartment: b.restrictToDepartment ? 1 : 0,
-      });
+      },
+    );
   }
 
-  update(b: ZaloBot): void {
-    this.db
-      .prepare(
-        `UPDATE zalo_bots
-         SET code = @code,
-             name = @name,
-             department = @department,
-             bot_name = @botName,
-             mode = @mode,
-             bot_scope = @botScope,
-             is_active = @isActive,
-             is_default = @isDefault,
-             bot_token_enc = @botTokenEnc,
-             webhook_secret_enc = @webhookSecretEnc,
-             auto_register_groups = @autoRegisterGroups,
-             restrict_to_department = @restrictToDepartment,
-             sender_title = @senderTitle,
-             footer_text = @footerText,
-             updated_at = @updatedAt
-         WHERE id = @id`,
-      )
-      .run({
+  async update(b: ZaloBot): Promise<void> {
+    await this.db.execute(
+      `UPDATE zalo_bots
+       SET code = @code,
+           name = @name,
+           department = @department,
+           bot_name = @botName,
+           mode = @mode,
+           bot_scope = @botScope,
+           is_active = @isActive,
+           is_default = @isDefault,
+           bot_token_enc = @botTokenEnc,
+           webhook_secret_enc = @webhookSecretEnc,
+           auto_register_groups = @autoRegisterGroups,
+           restrict_to_department = @restrictToDepartment,
+           sender_title = @senderTitle,
+           footer_text = @footerText,
+           updated_at = @updatedAt
+       WHERE id = @id`,
+      {
         ...b,
         botScope: b.botScope ?? 'BOTH',
         isActive: b.isActive ? 1 : 0,
         isDefault: b.isDefault ? 1 : 0,
         autoRegisterGroups: b.autoRegisterGroups ? 1 : 0,
         restrictToDepartment: b.restrictToDepartment ? 1 : 0,
-      });
+      },
+    );
   }
 
-  delete(id: string): void {
-    this.db.prepare('DELETE FROM zalo_bots WHERE id = ?').run(id);
+  async delete(id: string): Promise<void> {
+    await this.db.execute('DELETE FROM zalo_bots WHERE id = ?', [id]);
   }
 
-  findById(id: string): ZaloBot | null {
-    const row = this.db.prepare('SELECT * FROM zalo_bots WHERE id = ?').get(id) as
-      | ZaloBotRow
-      | undefined;
+  async findById(id: string): Promise<ZaloBot | null> {
+    const row = await this.db.queryOne<ZaloBotRow>('SELECT * FROM zalo_bots WHERE id = ?', [id]);
     return row ? map(row) : null;
   }
 
-  findByCode(code: string): ZaloBot | null {
-    const row = this.db
-      .prepare('SELECT * FROM zalo_bots WHERE code = ? COLLATE NOCASE')
-      .get(code) as ZaloBotRow | undefined;
+  async findByCode(code: string): Promise<ZaloBot | null> {
+    const row = await this.db.queryOne<ZaloBotRow>(
+      'SELECT * FROM zalo_bots WHERE lower(code::text) = lower(?)',
+      [code],
+    );
     return row ? map(row) : null;
   }
 
-  findDefault(): ZaloBot | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM zalo_bots
-         ORDER BY is_default DESC, is_active DESC, created_at ASC
-         LIMIT 1`,
-      )
-      .get() as ZaloBotRow | undefined;
+  async findDefault(): Promise<ZaloBot | null> {
+    const row = await this.db.queryOne<ZaloBotRow>(
+      `SELECT * FROM zalo_bots
+       ORDER BY is_default DESC, is_active DESC, created_at ASC
+       LIMIT 1`,
+    );
     return row ? map(row) : null;
   }
 
-  findActiveByDepartment(department: string): ZaloBot | null {
+  async findActiveByDepartment(department: string): Promise<ZaloBot | null> {
     const normalized = department.trim().replace(/\s+/g, ' ').toLowerCase();
-    const row = this.db
-      .prepare(
-        `SELECT * FROM zalo_bots
-         WHERE is_active = 1
-           AND lower(trim(department)) = ?
-         ORDER BY is_default DESC, created_at ASC
-         LIMIT 1`,
-      )
-      .get(normalized) as ZaloBotRow | undefined;
+    const row = await this.db.queryOne<ZaloBotRow>(
+      `SELECT * FROM zalo_bots
+       WHERE is_active = 1
+         AND lower(trim(department)) = ?
+       ORDER BY is_default DESC, created_at ASC
+       LIMIT 1`,
+      [normalized],
+    );
     return row ? map(row) : null;
   }
 
-  list(filter?: { isActive?: boolean; mode?: ZaloBotMode; department?: string }): ZaloBot[] {
+  async list(filter?: {
+    isActive?: boolean;
+    mode?: ZaloBotMode;
+    department?: string;
+  }): Promise<ZaloBot[]> {
     const where: string[] = [];
     const params: Record<string, unknown> = {};
     if (filter?.isActive !== undefined) {
@@ -163,17 +162,18 @@ export class ZaloBotRepository {
       params.department = filter.department.trim().replace(/\s+/g, ' ').toLowerCase();
     }
     const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const rows = this.db
-      .prepare(`SELECT * FROM zalo_bots ${whereSql} ORDER BY is_default DESC, created_at ASC`)
-      .all(params) as ZaloBotRow[];
+    const rows = await this.db.query<ZaloBotRow>(
+      `SELECT * FROM zalo_bots ${whereSql} ORDER BY is_default DESC, created_at ASC`,
+      params,
+    );
     return rows.map(map);
   }
 
-  countGroupsByBotId(botId: string): number {
-    return (
-      this.db
-        .prepare('SELECT COUNT(*) AS c FROM zalo_groups WHERE bot_id = ?')
-        .get(botId) as { c: number }
-    ).c;
+  async countGroupsByBotId(botId: string): Promise<number> {
+    const row = await this.db.queryOne<{ c: string }>(
+      'SELECT COUNT(*)::text AS c FROM zalo_groups WHERE bot_id = ?',
+      [botId],
+    );
+    return Number(row?.c ?? 0);
   }
 }

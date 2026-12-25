@@ -87,7 +87,7 @@ describe('Task 09.1 – Auto-Extracted Positions, Sync to Employees & Filter API
     );
 
     // Create BD employees without position yet, plus one HCNS employee with a distinct position
-    const empNgan = ctx.container.services.employees.create(
+    const empNgan = await ctx.container.services.employees.create(
       {
         employeeCode: '2003',
         fullName: 'Nguyễn Thị Kim Ngân',
@@ -95,7 +95,7 @@ describe('Task 09.1 – Auto-Extracted Positions, Sync to Employees & Filter API
       },
       ctx.adminActor,
     );
-    const empThuy = ctx.container.services.employees.create(
+    const empThuy = await ctx.container.services.employees.create(
       {
         employeeCode: '2002',
         fullName: 'Nguyễn Xuân Thuỷ',
@@ -103,7 +103,7 @@ describe('Task 09.1 – Auto-Extracted Positions, Sync to Employees & Filter API
       },
       ctx.adminActor,
     );
-    ctx.container.services.employees.create(
+    await ctx.container.services.employees.create(
       {
         employeeCode: '9001',
         fullName: 'Nhân viên HCNS',
@@ -130,8 +130,8 @@ describe('Task 09.1 – Auto-Extracted Positions, Sync to Employees & Filter API
     expect(uploadRes.statusCode).toBe(201);
 
     // Employees in BD should now have synced positions
-    expect(ctx.container.services.employees.getById(empNgan.id).position).toBe('AD');
-    expect(ctx.container.services.employees.getById(empThuy.id).position).toBe(
+    expect((await ctx.container.services.employees.getById(empNgan.id)).position).toBe('AD');
+    expect((await ctx.container.services.employees.getById(empThuy.id)).position).toBe(
       'TT. Phun tưới & BVTV',
     );
 
@@ -177,7 +177,7 @@ describe('Task 09.1 – Auto-Extracted Positions, Sync to Employees & Filter API
     ]);
 
     // Create leave requests for both BD employees and filter leave-requests by position
-    ctx.container.services.leaveRequests.create(
+    await ctx.container.services.leaveRequests.create(
       {
         employeeCode: '2003',
         leaveType: 'ANNUAL',
@@ -187,7 +187,7 @@ describe('Task 09.1 – Auto-Extracted Positions, Sync to Employees & Filter API
       },
       ctx.adminActor,
     );
-    ctx.container.services.leaveRequests.create(
+    await ctx.container.services.leaveRequests.create(
       {
         employeeCode: '2002',
         leaveType: 'ANNUAL',
@@ -248,7 +248,7 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
     );
 
     // 2002 Nguyễn Xuân Thuỷ: default T2-T6=G4.5, T7=NT, CN=G3
-    ctx.container.services.employees.create(
+    await ctx.container.services.employees.create(
       {
         employeeCode: '2002',
         fullName: 'Nguyễn Xuân Thuỷ',
@@ -258,7 +258,7 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
       ctx.adminActor,
     );
     // BD_NEW_01 Bùi Văn Tiền: default T2-T7=HC, CN=NT
-    ctx.container.services.employees.create(
+    await ctx.container.services.employees.create(
       {
         employeeCode: 'BD_NEW_01',
         fullName: 'Bùi Văn Tiền',
@@ -281,7 +281,7 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
     expect(tienInit.cells[6]!.effectiveValue).toBe('NT'); // Sun
 
     // 2. Thuỷ takes WEEKLY leave on Wed 2026-11-25 (auto-APPROVED) -> Sat swaps NT -> G3!
-    ctx.container.services.leaveRequests.create(
+    await ctx.container.services.leaveRequests.create(
       {
         employeeCode: '2002',
         leaveType: 'WEEKLY',
@@ -291,7 +291,7 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
       ctx.adminActor,
     );
     // Tiền takes WEEKLY leave on Tue 2026-11-24 (auto-APPROVED) -> Sun swaps NT -> HC!
-    ctx.container.services.leaveRequests.create(
+    await ctx.container.services.leaveRequests.create(
       {
         employeeCode: 'BD_NEW_01',
         leaveType: 'WEEKLY',
@@ -339,7 +339,7 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
     expect((ws.getCell('L10').fill as ExcelJS.FillPattern).fgColor?.argb).not.toBe('FFA8DFBA');
 
     // 3. Cancel Thuỷ's WEEKLY leave -> Wed back to G4.5, Sat back to NT
-    ctx.container.services.leaveRequests.cancelRequest(
+    await ctx.container.services.leaveRequests.cancelRequest(
       {
         employeeCode: '2002',
         leaveType: 'WEEKLY',
@@ -379,7 +379,7 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
       ctx.adminActor,
     );
 
-    const empThuy = ctx.container.services.employees.create(
+    const empThuy = await ctx.container.services.employees.create(
       {
         employeeCode: '2002',
         fullName: 'Nguyễn Xuân Thuỷ',
@@ -388,13 +388,13 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
       },
       ctx.adminActor,
     );
-    ctx.container.services.balances.postManualTransaction(
+    await ctx.container.services.balances.postManualTransaction(
       empThuy.id,
       2026,
       { type: 'ADJUSTMENT', amountDays: 10, notes: 'Seed balance' },
       ctx.adminActor,
     );
-    const empTue = ctx.container.services.employees.create(
+    const empTue = await ctx.container.services.employees.create(
       {
         employeeCode: '2005',
         fullName: 'Đỗ Trọng Tuệ',
@@ -403,7 +403,7 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
       },
       ctx.adminActor,
     );
-    ctx.container.services.balances.postManualTransaction(
+    await ctx.container.services.balances.postManualTransaction(
       empTue.id,
       2026,
       { type: 'ADJUSTMENT', amountDays: 10, notes: 'Seed balance' },
@@ -470,7 +470,7 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
 
     // Combine odd week rotation + approved WEEKLY leave on Wed (2026-12-30) for Thuỷ:
     // Rotated Sun NT MUST swap to G3 (Sat already G3!)
-    ctx.container.services.leaveRequests.create(
+    await ctx.container.services.leaveRequests.create(
       {
         employeeCode: '2002',
         leaveType: 'WEEKLY',
@@ -480,7 +480,7 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
       ctx.adminActor,
     );
     // Approve NP (pink #F5B7C0) on Mon (2026-12-28) & NB-5 (cream #FFF2CC) on Tue (2026-12-29) for Tuệ
-    const rNp = ctx.container.services.leaveRequests.create(
+    const rNp = await ctx.container.services.leaveRequests.create(
       {
         employeeCode: '2005',
         leaveType: 'ANNUAL',
@@ -490,9 +490,9 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
       },
       ctx.adminActor,
     );
-    ctx.container.services.approvals.approve(rNp.request.id, ctx.adminActor);
+    await ctx.container.services.approvals.approve(rNp.request.id, ctx.adminActor);
 
-    const rNb = ctx.container.services.leaveRequests.create(
+    const rNb = await ctx.container.services.leaveRequests.create(
       {
         employeeCode: '2005',
         leaveType: 'COMPENSATORY',
@@ -503,7 +503,7 @@ describe('Task 09.2 – Weekly NT Swap Logic (Preserve Default NT vs Swap Weeken
       },
       ctx.adminActor,
     );
-    ctx.container.services.approvals.approve(rNb.request.id, ctx.adminActor);
+    await ctx.container.services.approvals.approve(rNb.request.id, ctx.adminActor);
 
     const exported = await ctx.container.services.workSchedules.exportWeekExcel({
       department: 'BD',

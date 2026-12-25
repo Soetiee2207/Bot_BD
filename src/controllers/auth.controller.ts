@@ -34,7 +34,7 @@ export class AuthController {
 
   logout = async (request: FastifyRequest, reply: FastifyReply) => {
     const token = request.cookies[SESSION_COOKIE_NAME];
-    this.container.services.auth.logout(token, request.actor!);
+    await this.container.services.auth.logout(token, request.actor!);
     clearAuthCookies(reply, this.container.config);
     return reply.code(200).send({ data: { loggedOut: true } });
   };

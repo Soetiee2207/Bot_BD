@@ -9,7 +9,7 @@ export class ReportsController {
   constructor(private readonly container: AppContainer) {}
 
   googleSheetsStatus = async (_request: FastifyRequest, reply: FastifyReply) => {
-    const snapshot = this.container.integrations.googleSheetsSync.getStatus();
+    const snapshot = await this.container.integrations.googleSheetsSync.getStatus();
     return reply.code(200).send({ data: snapshot });
   };
 
@@ -19,19 +19,19 @@ export class ReportsController {
   };
 
   listWeeklyReports = async (_request: FastifyRequest, reply: FastifyReply) => {
-    const reports = this.container.integrations.weeklyReports.listReports();
+    const reports = await this.container.integrations.weeklyReports.listReports();
     return reply.code(200).send({ data: reports });
   };
 
   getWeeklyReportDetail = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const report = this.container.integrations.weeklyReports.getReportById(id);
+    const report = await this.container.integrations.weeklyReports.getReportById(id);
     return reply.code(200).send({ data: report });
   };
 
   downloadWeeklyReport = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = parseOrThrow(idParamSchema, request.params);
-    const file = this.container.integrations.weeklyReports.getDownloadableFile(id);
+    const file = await this.container.integrations.weeklyReports.getDownloadableFile(id);
     const buffer = fs.readFileSync(file.filePath);
 
     return reply
@@ -43,7 +43,7 @@ export class ReportsController {
   };
 
   driveLink = async (_request: FastifyRequest, reply: FastifyReply) => {
-    const status = this.container.integrations.backup.getStatus();
+    const status = await this.container.integrations.backup.getStatus();
     return reply.code(200).send({
       data: {
         googleDriveFolderId: status.googleDriveFolderId,
@@ -68,7 +68,7 @@ export class ReportsController {
   };
 
   backupStatus = async (_request: FastifyRequest, reply: FastifyReply) => {
-    const status = this.container.integrations.backup.getStatus();
+    const status = await this.container.integrations.backup.getStatus();
     return reply.code(200).send({ data: status });
   };
 
@@ -84,7 +84,9 @@ export class ReportsController {
 
   downloadBackup = async (request: FastifyRequest, reply: FastifyReply) => {
     const params = request.params as { fileName?: string };
-    const file = this.container.integrations.backup.getDownloadableBackup(params.fileName ?? '');
+    const file = await this.container.integrations.backup.getDownloadableBackup(
+      params.fileName ?? '',
+    );
     const buffer = fs.readFileSync(file.filePath);
     return reply
       .code(200)

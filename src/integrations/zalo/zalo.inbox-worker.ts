@@ -28,10 +28,10 @@ export class ZaloInboxWorker {
     this.logger = opts.logger;
   }
 
-  start(): number {
+  async start(): Promise<number> {
     if (this.running) return 0;
     this.running = true;
-    const recovered = this.inbox.recoverStaleOnStartup(this.clock.now().toISOString());
+    const recovered = await this.inbox.recoverStaleOnStartup(this.clock.now().toISOString());
     if (recovered > 0) {
       this.logger?.warn({ recovered }, 'Recovered stale Zalo inbox events after restart');
     }
@@ -69,12 +69,12 @@ export class ZaloInboxWorker {
     let processedCount = 0;
     while (true) {
       const now = this.clock.now();
-      const claimed = this.inbox.claimNextReady(now.toISOString());
+      const claimed = await this.inbox.claimNextReady(now.toISOString());
       if (!claimed) break;
 
       try {
         await this.router.handleInboxEvent(claimed);
-        this.inbox.markProcessed(claimed.id, this.clock.now().toISOString());
+        await this.inbox.markProcessed(claimed.id, this.clock.now().toISOString());
         processedCount++;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -84,7 +84,7 @@ export class ZaloInboxWorker {
           ? null
           : new Date(this.clock.now().getTime() + backoffMs).toISOString();
 
-        this.inbox.markFailed(
+        await this.inbox.markFailed(
           claimed.id,
           message,
           nextRetryAt,

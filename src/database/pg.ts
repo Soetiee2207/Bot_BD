@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
+import type { AsyncDb } from './async-db.js';
 import { compileSqlForPg } from './sql-compat.js';
 
 export interface PgQueryable {
@@ -28,7 +29,9 @@ const txStorage = new AsyncLocalStorage<TxContext>();
  * - Parameterized queries (`$1` or SQLite-style `?` / `@named` via `compileSqlForPg`)
  * - Transparent nested transactions using `AsyncLocalStorage` + PostgreSQL `SAVEPOINT`s
  */
-export class PgDatabase {
+export class PgDatabase implements AsyncDb {
+  readonly dialect = 'postgres' as const;
+
   constructor(private readonly pool: pg.Pool) {}
 
   get rawPool(): pg.Pool {
@@ -43,16 +46,16 @@ export class PgDatabase {
     return txStorage.getStore() !== undefined;
   }
 
-  async query<T extends pg.QueryResultRow = pg.QueryResultRow>(
+  async query<T = Record<string, unknown>>(
     sql: string,
     params?: unknown[] | Record<string, unknown>,
   ): Promise<T[]> {
     const compiled = compileSqlForPg(sql, params);
-    const res = await this.runner.query<T>(compiled.text, compiled.values);
-    return res.rows;
+    const res = await this.runner.query(compiled.text, compiled.values);
+    return res.rows as T[];
   }
 
-  async queryOne<T extends pg.QueryResultRow = pg.QueryResultRow>(
+  async queryOne<T = Record<string, unknown>>(
     sql: string,
     params?: unknown[] | Record<string, unknown>,
   ): Promise<T | null> {
