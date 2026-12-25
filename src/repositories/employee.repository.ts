@@ -358,10 +358,10 @@ export class EmployeeRepository {
 
   async listDepartments(): Promise<string[]> {
     const rows = await this.db.query<{ dept: string }>(
-      `SELECT DISTINCT trim(department) AS dept
+      `SELECT DISTINCT trim(department) AS dept, lower(trim(department)) AS sort_key
        FROM employees
        WHERE is_deleted = 0 AND department IS NOT NULL AND length(trim(department)) > 0
-       ORDER BY lower(trim(department)) ASC`,
+       ORDER BY sort_key ASC`,
     );
     return rows.map((r) => r.dept);
   }
@@ -370,18 +370,18 @@ export class EmployeeRepository {
     const rows =
       department && department.trim().length > 0
         ? await this.db.query<{ pos: string }>(
-            `SELECT DISTINCT trim(position) AS pos
+            `SELECT DISTINCT trim(position) AS pos, lower(trim(position)) AS sort_key
              FROM employees
              WHERE is_deleted = 0 AND position IS NOT NULL AND length(trim(position)) > 0
                AND lower(trim(COALESCE(department, ''))) = lower(trim(?))
-             ORDER BY lower(trim(position)) ASC`,
+             ORDER BY sort_key ASC`,
             [department],
           )
         : await this.db.query<{ pos: string }>(
-            `SELECT DISTINCT trim(position) AS pos
+            `SELECT DISTINCT trim(position) AS pos, lower(trim(position)) AS sort_key
              FROM employees
              WHERE is_deleted = 0 AND position IS NOT NULL AND length(trim(position)) > 0
-             ORDER BY lower(trim(position)) ASC`,
+             ORDER BY sort_key ASC`,
           );
     return rows.map((r) => r.pos);
   }
