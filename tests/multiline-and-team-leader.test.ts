@@ -48,7 +48,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
 
   it('parses multi-line leave/overtime batch under single @Bot mention while keeping bc/kh as single block', async () => {
     const batch = parseZaloMultiLineMessage(
-      `@Bot Bảo Dưỡng\nxnt 3012 29/11\nxnp 3004 29/11 0,5 sáng Lý do: Nhà có tang\n\ntc 3012, 3004 29/11 17:00-19:00 Cắt cỏ sân green`,
+      `@Bot Bảo Dưỡng\nxnt 3012 29/11/26\nxnp 3004 29/11/26 0,5 sáng Lý do: Nhà có tang\n\ntc 3012, 3004 29/11/26 17:00-19:00 Cắt cỏ sân green`,
       parserOpts,
     );
     expect(batch.kind).toBe('BATCH');
@@ -78,7 +78,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
     }
 
     const workReportSingle = parseZaloMultiLineMessage(
-      `@Bot Bảo Dưỡng bc Tổ Máy 18/11\n- Bảo dưỡng xe cắt cỏ (100%)\nkh:\n- Thay nhớt xe số 2`,
+      `@Bot Bảo Dưỡng bc Tổ Máy 18/11/26\n- Bảo dưỡng xe cắt cỏ (100%)\nkh:\n- Thay nhớt xe số 2`,
       parserOpts,
     );
     expect(workReportSingle.kind).toBe('SINGLE');
@@ -198,7 +198,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       sourceMessageId: 'msg-cmd-deny',
       zaloChatId: 'grp-bd-leave',
       zaloUserId: 'zalo-nonleader',
-      payload: makeGroupMsg({ messageId: 'msg-cmd-deny', userId: 'zalo-nonleader', groupId: 'grp-bd-leave', text: 'xnt 3002 20/11' }),
+      payload: makeGroupMsg({ messageId: 'msg-cmd-deny', userId: 'zalo-nonleader', groupId: 'grp-bd-leave', text: 'xnt 3002 20/11/26' }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
@@ -232,7 +232,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
         messageId: 'msg-batch-1',
         userId: 'zalo-leader-2003',
         groupId: 'grp-bd-leave',
-        text: `@Bot Bảo Dưỡng\nxnt 3012 20/11\nxnp 9999 21/11 Lý do: Lỗi mã\nxnp 3004 22/11 0,5 sáng Lý do: Việc gia đình`,
+        text: `@Bot Bảo Dưỡng\nxnt 3012 20/11/26\nxnp 9999 21/11/26 Lý do: Lỗi mã\nxnp 3004 22/11/26 0,5 sáng Lý do: Việc gia đình`,
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -385,7 +385,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       sourceMessageId: 'msg-ambig-single',
       zaloChatId: 'grp-bd-names',
       zaloUserId: 'z-luu-cong',
-      payload: makeGroupMsg({ messageId: 'msg-ambig-single', userId: 'z-luu-cong', groupId: 'grp-bd-names', text: 'xnt Nga 22/11' }),
+      payload: makeGroupMsg({ messageId: 'msg-ambig-single', userId: 'z-luu-cong', groupId: 'grp-bd-names', text: 'xnt Nga 22/11/26' }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
@@ -395,7 +395,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       sourceMessageId: 'msg-unknown-single',
       zaloChatId: 'grp-bd-names',
       zaloUserId: 'z-luu-cong',
-      payload: makeGroupMsg({ messageId: 'msg-unknown-single', userId: 'z-luu-cong', groupId: 'grp-bd-names', text: 'xnp Tran Van Khong Co 22/11 Lý do: Test' }),
+      payload: makeGroupMsg({ messageId: 'msg-unknown-single', userId: 'z-luu-cong', groupId: 'grp-bd-names', text: 'xnp Tran Van Khong Co 22/11/26 Lý do: Test' }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
@@ -409,7 +409,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
         messageId: 'msg-batch-strict',
         userId: 'z-luu-cong',
         groupId: 'grp-bd-names',
-        text: `@Bot Bảo Dưỡng\nxnt Bùi Thị Hương 23/11\nxnp Hoàng Văn Thiết 24/11 0,5 sang Ly do: viec nha\nxnt bui huong 25/11`,
+        text: `@Bot Bảo Dưỡng\nxnt Bùi Thị Hương 23/11/26\nxnp Hoàng Văn Thiết 24/11/26 0,5 sang Ly do: viec nha\nxnt bui huong 25/11/26`,
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -421,7 +421,7 @@ describe('Task 02 & 03 – Multi-Line Batch Commands, Team Leader Authorization 
       sourceMessageId: 'msg-team-huong',
       zaloChatId: 'grp-bd-names',
       zaloUserId: 'z-le-huong',
-      payload: makeGroupMsg({ messageId: 'msg-team-huong', userId: 'z-le-huong', groupId: 'grp-bd-names', text: 'xnt Lê Thị Hương 25/11' }),
+      payload: makeGroupMsg({ messageId: 'msg-team-huong', userId: 'z-le-huong', groupId: 'grp-bd-names', text: 'xnt Lê Thị Hương 25/11/26' }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });

@@ -167,7 +167,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
   };
 
   it('parses all 4 leave command templates with and without @Bot prefix', () => {
-    const weekly = parseZaloLeaveCommand('@Bot quản lý lịch nghỉ xnt NV001 20/11', parserOpts);
+    const weekly = parseZaloLeaveCommand('@Bot quản lý lịch nghỉ xnt NV001 20/11/26', parserOpts);
     expect(weekly).toEqual({
       kind: 'PARSED',
       command: 'xnt',
@@ -180,7 +180,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     const annualSingle = parseZaloLeaveCommand(
-      '@bot.MVfRUxHu xnp NV001 20/11 0,5 sáng Lý do: Việc gia đình',
+      '@bot.MVfRUxHu xnp NV001 20/11/26 0,5 sáng Lý do: Việc gia đình',
       parserOpts,
     );
     expect(annualSingle).toEqual({
@@ -195,7 +195,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     const annualAfternoonDot = parseZaloLeaveCommand(
-      'xnp NV001 20/11 0.5 chiều Lý do: Khám bệnh',
+      'xnp NV001 20/11/26 0.5 chiều Lý do: Khám bệnh',
       parserOpts,
     );
     expect(annualAfternoonDot).toEqual({
@@ -210,7 +210,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     const annualRange = parseZaloLeaveCommand(
-      'xnp NV001 25/11-28/11 Cả ngày Lý do: Họp mặt @Khách hàng',
+      'xnp NV001 25/11/26-28/11/26 Cả ngày Lý do: Họp mặt @Khách hàng',
       parserOpts,
     );
     expect(annualRange).toEqual({
@@ -224,7 +224,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       reason: 'Họp mặt @Khách hàng',
     });
 
-    const unpaid = parseZaloLeaveCommand('xnol NV001 20/11 Lý do: Việc cá nhân', parserOpts);
+    const unpaid = parseZaloLeaveCommand('xnol NV001 20/11/26 Lý do: Việc cá nhân', parserOpts);
     expect(unpaid).toEqual({
       kind: 'PARSED',
       command: 'xnol',
@@ -262,31 +262,31 @@ describe('Task 04.2B – Zalo Command Parser', () => {
   });
 
   it('rejects invalid dates, missing reason, half-day xnt, and invalid sessions with helpful syntax guidance', () => {
-    const badDate = parseZaloLeaveCommand('xnt NV001 31/02', parserOpts);
+    const badDate = parseZaloLeaveCommand('xnt NV001 31/02/26', parserOpts);
     expect(badDate.kind).toBe('INVALID_SYNTAX');
 
-    const halfDayWeekly = parseZaloLeaveCommand('xnt NV001 20/11 Sáng', parserOpts);
+    const halfDayWeekly = parseZaloLeaveCommand('xnt NV001 20/11/26 Sáng', parserOpts);
     expect(halfDayWeekly.kind).toBe('INVALID_SYNTAX');
 
-    const halfDayWeeklyNumeric = parseZaloLeaveCommand('xnt NV001 20/11 0,5 sáng', parserOpts);
+    const halfDayWeeklyNumeric = parseZaloLeaveCommand('xnt NV001 20/11/26 0,5 sáng', parserOpts);
     expect(halfDayWeeklyNumeric.kind).toBe('INVALID_SYNTAX');
 
-    const numericWithoutSession = parseZaloLeaveCommand('xnp NV001 20/11 0,5 Lý do: Test', parserOpts);
+    const numericWithoutSession = parseZaloLeaveCommand('xnp NV001 20/11/26 0,5 Lý do: Test', parserOpts);
     expect(numericWithoutSession.kind).toBe('INVALID_SYNTAX');
 
-    const badRange = parseZaloLeaveCommand('xnp NV001 28/11-25/11 Cả ngày Lý do: Test', parserOpts);
+    const badRange = parseZaloLeaveCommand('xnp NV001 28/11/26-25/11/26 Cả ngày Lý do: Test', parserOpts);
     expect(badRange.kind).toBe('INVALID_SYNTAX');
 
-    const missingReason = parseZaloLeaveCommand('xnp NV001 20/11 0,5 sáng', parserOpts);
+    const missingReason = parseZaloLeaveCommand('xnp NV001 20/11/26 0,5 sáng', parserOpts);
     expect(missingReason.kind).toBe('INVALID_SYNTAX');
 
-    const emptyReason = parseZaloLeaveCommand('xnol NV001 20/11 Lý do:   ', parserOpts);
+    const emptyReason = parseZaloLeaveCommand('xnol NV001 20/11/26 Lý do:   ', parserOpts);
     expect(emptyReason.kind).toBe('INVALID_SYNTAX');
 
-    const multiDayWeekly = parseZaloLeaveCommand('xnt NV001 20/11-21/11 Cả ngày', parserOpts);
+    const multiDayWeekly = parseZaloLeaveCommand('xnt NV001 20/11/26-21/11/26 Cả ngày', parserOpts);
     expect(multiDayWeekly.kind).toBe('INVALID_SYNTAX');
 
-    const badSession = parseZaloLeaveCommand('xnp NV001 20/11 Tối Lý do: Test', parserOpts);
+    const badSession = parseZaloLeaveCommand('xnp NV001 20/11/26 Tối Lý do: Test', parserOpts);
     expect(badSession.kind).toBe('INVALID_SYNTAX');
   });
 
@@ -316,7 +316,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
   });
 
   it('defaults xnp without session to FULL_DAY and parses dc amend commands', () => {
-    expect(parseZaloLeaveCommand('xnp 3001 25/11-26/11 Lý do: Việc nhà', parserOpts)).toEqual({
+    expect(parseZaloLeaveCommand('xnp 3001 25/11/26-26/11/26 Lý do: Việc nhà', parserOpts)).toEqual({
       kind: 'PARSED',
       command: 'xnp',
       leaveType: 'ANNUAL',
@@ -328,7 +328,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('@Bot quản lý lịch nghỉ dc 3001 xnp 20/11 0,5 sáng - 21/11 0.5 chiều', parserOpts),
+      parseZaloLeaveCommand('@Bot quản lý lịch nghỉ dc 3001 xnp 20/11/26 0,5 sáng - 21/11/26 0.5 chiều', parserOpts),
     ).toEqual({
       kind: 'AMEND',
       command: 'dc',
@@ -342,7 +342,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       newSession: 'AFTERNOON',
     });
 
-    expect(parseZaloLeaveCommand('dc 3001 xnp 20/11 - 22/11', parserOpts)).toEqual({
+    expect(parseZaloLeaveCommand('dc 3001 xnp 20/11/26 - 22/11/26', parserOpts)).toEqual({
       kind: 'AMEND',
       command: 'dc',
       employeeRef: '3001',
@@ -356,7 +356,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     // Weekly leave defaults to FULL_DAY
-    expect(parseZaloLeaveCommand('xnt 3001 20/11', parserOpts)).toEqual({
+    expect(parseZaloLeaveCommand('xnt 3001 20/11/26', parserOpts)).toEqual({
       kind: 'PARSED',
       command: 'xnt',
       leaveType: 'WEEKLY',
@@ -368,10 +368,10 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     // Multi-day or half-day weekly leave in dc is rejected
-    expect(parseZaloLeaveCommand('dc 3001 xnt 20/11-21/11 - 22/11', parserOpts).kind).toBe(
+    expect(parseZaloLeaveCommand('dc 3001 xnt 20/11/26-21/11/26 - 22/11/26', parserOpts).kind).toBe(
       'INVALID_SYNTAX',
     );
-    expect(parseZaloLeaveCommand('dc 3001 xnt 20/11 sáng - 21/11 chiều', parserOpts).kind).toBe(
+    expect(parseZaloLeaveCommand('dc 3001 xnt 20/11/26 sáng - 21/11/26 chiều', parserOpts).kind).toBe(
       'INVALID_SYNTAX',
     );
 
@@ -388,7 +388,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     // huy cancel command
-    expect(parseZaloLeaveCommand('huy 3012 xnp 20/11', parserOpts)).toEqual({
+    expect(parseZaloLeaveCommand('huy 3012 xnp 20/11/26', parserOpts)).toEqual({
       kind: 'CANCEL',
       command: 'huy',
       employeeRef: '3012',
@@ -397,7 +397,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       endDate: '2026-11-20',
       session: null,
     });
-    expect(parseZaloLeaveCommand('@Bot quản lý lịch nghỉ huy 3012 xnb 21/11 0,5 sáng', parserOpts)).toEqual({
+    expect(parseZaloLeaveCommand('@Bot quản lý lịch nghỉ huy 3012 xnb 21/11/26 0,5 sáng', parserOpts)).toEqual({
       kind: 'CANCEL',
       command: 'huy',
       employeeRef: '3012',
@@ -412,12 +412,12 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
   it('parses all 6 new leave command types (xbl, xbt, xbh, xts, xct, xl), dc/huy for new types, and formats Excel symbols', () => {
     const newCommands = [
-      { cmd: 'xbl', type: 'HOLIDAY_COMP', msg: 'xbl 2003 25/11 Lý do: Nghỉ bù lễ' },
-      { cmd: 'xbt', type: 'WEEKLY_COMP', msg: 'xbt 2003 25/11 0,5 sáng Lý do: Bù tuần trực' },
-      { cmd: 'xbh', type: 'INSURANCE', msg: 'xbh 2003 25/11 Lý do: Nghỉ ốm BHXH' },
-      { cmd: 'xts', type: 'MATERNITY', msg: 'xts 2003 25/11-27/11 Lý do: Nghỉ thai sản' },
-      { cmd: 'xct', type: 'BUSINESS_TRIP', msg: 'xct 2003 26/11 0.5 chiều Lý do: Công tác' },
-      { cmd: 'xl', type: 'HOLIDAY', msg: 'xl 2003 25/11 0,5 sáng Lý do: Nghỉ lễ' },
+      { cmd: 'xbl', type: 'HOLIDAY_COMP', msg: 'xbl 2003 25/11/26 Lý do: Nghỉ bù lễ' },
+      { cmd: 'xbt', type: 'WEEKLY_COMP', msg: 'xbt 2003 25/11/26 0,5 sáng Lý do: Bù tuần trực' },
+      { cmd: 'xbh', type: 'INSURANCE', msg: 'xbh 2003 25/11/26 Lý do: Nghỉ ốm BHXH' },
+      { cmd: 'xts', type: 'MATERNITY', msg: 'xts 2003 25/11/26-27/11/26 Lý do: Nghỉ thai sản' },
+      { cmd: 'xct', type: 'BUSINESS_TRIP', msg: 'xct 2003 26/11/26 0.5 chiều Lý do: Công tác' },
+      { cmd: 'xl', type: 'HOLIDAY', msg: 'xl 2003 25/11/26 0,5 sáng Lý do: Nghỉ lễ' },
     ] as const;
 
     for (const tc of newCommands) {
@@ -429,7 +429,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       }
     }
 
-    expect(parseZaloLeaveCommand('dc 2003 xbl 25/11 - 26/11', parserOpts)).toEqual({
+    expect(parseZaloLeaveCommand('dc 2003 xbl 25/11/26 - 26/11/26', parserOpts)).toEqual({
       kind: 'AMEND',
       command: 'dc',
       employeeRef: '2003',
@@ -442,7 +442,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       newSession: 'FULL_DAY',
     });
 
-    expect(parseZaloLeaveCommand('huy 2003 xct 27/11 0,5 sáng', parserOpts)).toEqual({
+    expect(parseZaloLeaveCommand('huy 2003 xct 27/11/26 0,5 sáng', parserOpts)).toEqual({
       kind: 'CANCEL',
       command: 'huy',
       employeeRef: '2003',
@@ -476,7 +476,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       fullName: 'Nguyễn Thị Chinh',
     });
 
-    expect(parseZaloLeaveCommand('xnt Bùi Thị Hương 30/11', parserOpts)).toEqual({
+    expect(parseZaloLeaveCommand('xnt Bùi Thị Hương 30/11/26', parserOpts)).toEqual({
       kind: 'PARSED',
       command: 'xnt',
       leaveType: 'WEEKLY',
@@ -487,7 +487,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       reason: null,
     });
 
-    expect(parseZaloLeaveCommand('xnp nguyen thi chinh 30/11 0,5 sang Ly do: viec nha', parserOpts)).toEqual({
+    expect(parseZaloLeaveCommand('xnp nguyen thi chinh 30/11/26 0,5 sang Ly do: viec nha', parserOpts)).toEqual({
       kind: 'PARSED',
       command: 'xnp',
       leaveType: 'ANNUAL',
@@ -498,7 +498,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       reason: 'viec nha',
     });
 
-    expect(parseZaloLeaveCommand('xnb Bùi Thị Luyến, Lỗ Bá Luật 4 30/11', parserOpts)).toEqual({
+    expect(parseZaloLeaveCommand('xnb Bùi Thị Luyến, Lỗ Bá Luật 4 30/11/26', parserOpts)).toEqual({
       kind: 'COMP_LEAVE',
       command: 'xnb',
       employeeRefs: ['Bùi Thị Luyến', 'Lỗ Bá Luật'],
@@ -510,7 +510,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('tc Lưu Văn Công, Hoàng Văn Thiết 29/11 17:00-20:00 Sửa máy cắt', parserOpts),
+      parseZaloLeaveCommand('tc Lưu Văn Công, Hoàng Văn Thiết 29/11/26 17:00-20:00 Sửa máy cắt', parserOpts),
     ).toEqual({
       kind: 'OVERTIME',
       command: 'tc',
@@ -523,7 +523,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('tc Lưu Văn Công 29/11 17h30 - 20h Sửa máy cắt', parserOpts),
+      parseZaloLeaveCommand('tc Lưu Văn Công 29/11/26 17h30 - 20h Sửa máy cắt', parserOpts),
     ).toEqual({
       kind: 'OVERTIME',
       command: 'tc',
@@ -536,7 +536,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('tc Lưu Văn Công 29/11 từ 22:00 đến 02:00 Trực máy bơm đêm', parserOpts),
+      parseZaloLeaveCommand('tc Lưu Văn Công 29/11/26 từ 22:00 đến 02:00 Trực máy bơm đêm', parserOpts),
     ).toEqual({
       kind: 'OVERTIME',
       command: 'tc',
@@ -550,13 +550,13 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
     // Plain numeric hours without time range should be rejected with syntax hint
     expect(
-      parseZaloLeaveCommand('tc Lưu Văn Công 29/11 4 Sửa máy cắt', parserOpts),
+      parseZaloLeaveCommand('tc Lưu Văn Công 29/11/26 4 Sửa máy cắt', parserOpts),
     ).toMatchObject({
       kind: 'INVALID_SYNTAX',
       command: 'tc',
     });
 
-    expect(parseZaloLeaveCommand('dc Nguyễn Thị Chinh xnp 30/11 - 01/12', parserOpts)).toEqual({
+    expect(parseZaloLeaveCommand('dc Nguyễn Thị Chinh xnp 30/11/26 - 01/12/26', parserOpts)).toEqual({
       kind: 'AMEND',
       command: 'dc',
       employeeRef: 'Nguyễn Thị Chinh',
@@ -569,7 +569,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       newSession: 'FULL_DAY',
     });
 
-    expect(parseZaloLeaveCommand('huy Bùi Hương xnp 30/11', parserOpts)).toEqual({
+    expect(parseZaloLeaveCommand('huy Bùi Hương xnp 30/11/26', parserOpts)).toEqual({
       kind: 'CANCEL',
       command: 'huy',
       employeeRef: 'Bùi Hương',
@@ -590,15 +590,15 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     const { formatZaloHelpReply } = await import('../src/integrations/zalo/zalo.formatter.js');
 
     const cases: Array<[string, string, string]> = [
-      ['xnl Trần Thị Thơm A 02/09 0,5 sáng Lý do: Nghỉ lễ', 'xnl', 'HOLIDAY'],
-      ['xnbl Lưu Văn Công 20/11 Lý do: Bù lễ', 'xnbl', 'HOLIDAY_COMP'],
-      ['xnbt Hoàng Văn Thiết 20/11 Lý do: Bù tuần trực', 'xnbt', 'WEEKLY_COMP'],
-      ['xnbh Đỗ Thị Thủy 20/11 Lý do: Nghỉ ốm BHXH', 'xnbh', 'INSURANCE'],
-      ['xnts Nguyễn Thị Lê 20/11-25/11 Lý do: Thai sản', 'xnts', 'MATERNITY'],
-      ['xnct Nguyễn Nhật Minh 20/11 Lý do: Công tác HN', 'xnct', 'BUSINESS_TRIP'],
-      ['xl Trần Thị Thơm A 02/09 Lý do: Nghỉ lễ', 'xl', 'HOLIDAY'],
-      ['xbl Lưu Văn Công 20/11 Lý do: Bù lễ', 'xbl', 'HOLIDAY_COMP'],
-      ['xts Nguyễn Thị Lê 20/11-25/11 Lý do: Thai sản', 'xts', 'MATERNITY'],
+      ['xnl Trần Thị Thơm A 02/09/26 0,5 sáng Lý do: Nghỉ lễ', 'xnl', 'HOLIDAY'],
+      ['xnbl Lưu Văn Công 20/11/26 Lý do: Bù lễ', 'xnbl', 'HOLIDAY_COMP'],
+      ['xnbt Hoàng Văn Thiết 20/11/26 Lý do: Bù tuần trực', 'xnbt', 'WEEKLY_COMP'],
+      ['xnbh Đỗ Thị Thủy 20/11/26 Lý do: Nghỉ ốm BHXH', 'xnbh', 'INSURANCE'],
+      ['xnts Nguyễn Thị Lê 20/11/26-25/11/26 Lý do: Thai sản', 'xnts', 'MATERNITY'],
+      ['xnct Nguyễn Nhật Minh 20/11/26 Lý do: Công tác HN', 'xnct', 'BUSINESS_TRIP'],
+      ['xl Trần Thị Thơm A 02/09/26 Lý do: Nghỉ lễ', 'xl', 'HOLIDAY'],
+      ['xbl Lưu Văn Công 20/11/26 Lý do: Bù lễ', 'xbl', 'HOLIDAY_COMP'],
+      ['xts Nguyễn Thị Lê 20/11/26-25/11/26 Lý do: Thai sản', 'xts', 'MATERNITY'],
     ];
     for (const [cmdText, expectedCmd, expectedType] of cases) {
       const parsed = parseZaloLeaveCommand(cmdText, parserOpts);
@@ -609,11 +609,11 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       }
     }
 
-    expect(parseZaloLeaveCommand('dc Lưu Văn Công xnbl 20/11 - 21/11', parserOpts)).toMatchObject({
+    expect(parseZaloLeaveCommand('dc Lưu Văn Công xnbl 20/11/26 - 21/11/26', parserOpts)).toMatchObject({
       kind: 'AMEND',
       leaveType: 'HOLIDAY_COMP',
     });
-    expect(parseZaloLeaveCommand('huy Trần Thị Thơm A xnl 02/09', parserOpts)).toMatchObject({
+    expect(parseZaloLeaveCommand('huy Trần Thị Thơm A xnl 02/09/26', parserOpts)).toMatchObject({
       kind: 'CANCEL',
       leaveType: 'HOLIDAY',
     });
@@ -653,7 +653,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
   it('parses long multi-line daily plans with section headers, comma/plus employee lists, wrapped lines, zero-width chars, and kehoachngaybs, and splits long replies cleanly', () => {
     const rawPlan = [
       '\u200B@Bot quản lý lịch nghỉ\u00A0',
-      'kehoachngay 02/12:',
+      'kehoachngay 02/12/26:',
       '- Tổ Lái Máy',
       '- C. Chinh : Kiểm tra máy,',
       'hỗ trợ CV',
@@ -687,7 +687,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     const sup = parseZaloLeaveCommand(
-      `@Bot quản lý lịch nghỉ kehoachngaybs Tổ Cảnh quan 02/12:\n---- Giang + Anh Thước: Bón phân 50kg cho cây ngâu`,
+      `@Bot quản lý lịch nghỉ kehoachngaybs Tổ Cảnh quan 02/12/26:\n---- Giang + Anh Thước: Bón phân 50kg cho cây ngâu`,
       parserOpts,
     );
     expect(sup).toEqual({
@@ -725,7 +725,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     // Real-world baocaongay with headcount labels and chemical dosage colons must not treat them as employee names
     const realBc = parseZaloLeaveCommand(
       [
-        'baocaongay Tổ Phun tưới 01/12:',
+        'baocaongay Tổ Phun tưới 01/12/26:',
         '1. Phun phân, thuốc phòng bệnh trên tee 18 hố',
         '- Ridomil gold: 3kg.',
         '- Phân canxi nitrat can03 : 5kg pha 380 lít nước.',
@@ -748,7 +748,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     // Repeated @Bot mention + indented bullets + trailing spaces
     const doubleMentionBc = parseZaloLeaveCommand(
       [
-        '@Bot Nghỉ phép @Bot Nghỉ phép baocaongay Tổ Lái Máy 01/12:                                             ',
+        '@Bot Nghỉ phép @Bot Nghỉ phép baocaongay Tổ Lái Máy 01/12/26:                                             ',
         '    - Vệ sinh trên green                                                          ',
         '    - Cắt green 18 hố, 4 green tập                                                ',
         '    - Thổi vệ sinh trên sân',
@@ -770,7 +770,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     // Wrapped line containing pipe (`|`) inside a colon-prefixed multi-employee plan row
     const wrappedPipePlan = parseZaloLeaveCommand(
       [
-        '@Bot Nghỉ phép kehoachngay Tổ Cảnh quan 02/12:',
+        '@Bot Nghỉ phép kehoachngay Tổ Cảnh quan 02/12/26:',
         '    - Giang, Anh Thước : Bón phân (15-15-15+TE 50kg) cho toàn',
         '    bộ cây ngâu ở hố 4/7/18, tưới nước sau khi bón | Tưới phân (10-05-30 3kg) cho',
         '    cây hạnh phúc, trầu cau ở kios hố 3/7/12/16 và cây ngâu hố 4',
@@ -811,7 +811,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     // Standardized baocaongay: "[Công việc], [phần trăm]" (default 100%, no per-person splitting)
     const structuredBc = parseZaloLeaveCommand(
       [
-        'baocaongay Tổ Lái Máy 02/12:',
+        'baocaongay Tổ Lái Máy 02/12/26:',
         'Vệ sinh trên green',
         'Cắt green 18 hố, 90',
         'Cắt green hố 1, 8, 11',
@@ -860,7 +860,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
     const structuredKh = parseZaloLeaveCommand(
       [
-        'kehoachngay Tổ Lái Máy 03/12:',
+        'kehoachngay Tổ Lái Máy 03/12/26:',
         'Việc chung: Tưới green 4h30',
         'Theo người: C. Hằng, C. Lâm: Cắt green 1-9 | Cắt collar 18 hố',
       ].join('\n'),
@@ -892,45 +892,45 @@ describe('Task 04.2B – Zalo Command Parser', () => {
   });
 
   it('parses single-digit dates (1/12, 2/12), spaces around slash, trailing dot, and date-first work report headers', () => {
-    expect(parseZaloLeaveCommand('xnt Nguyễn Thị Chinh 1/12', parserOpts)).toMatchObject({
+    expect(parseZaloLeaveCommand('xnt Nguyễn Thị Chinh 1/12/26', parserOpts)).toMatchObject({
       kind: 'PARSED',
       startDate: '2026-12-01',
       endDate: '2026-12-01',
     });
 
-    expect(parseZaloLeaveCommand('xnp Nguyễn Thị Chinh 1/12-3/12 Lý do: Việc nhà', parserOpts)).toMatchObject({
+    expect(parseZaloLeaveCommand('xnp Nguyễn Thị Chinh 1/12/26-3/12/26 Lý do: Việc nhà', parserOpts)).toMatchObject({
       kind: 'PARSED',
       startDate: '2026-12-01',
       endDate: '2026-12-03',
     });
 
-    expect(parseZaloLeaveCommand('xnb Lê thị Hương 0,5h 2 /12 chiều Lý do ngủ quên', parserOpts)).toMatchObject({
+    expect(parseZaloLeaveCommand('xnb Lê thị Hương 0,5h 2 /12 /26 chiều Lý do ngủ quên', parserOpts)).toMatchObject({
       kind: 'COMP_LEAVE',
       employeeRefs: ['Lê thị Hương'],
       compHours: 0.5,
       startDate: '2026-12-02',
     });
 
-    expect(parseZaloLeaveCommand('xnb Đỗ Văn Lợi 4h 13 /12 Lý do cưới cháu', parserOpts)).toMatchObject({
+    expect(parseZaloLeaveCommand('xnb Đỗ Văn Lợi 4h 13 /12/26 Lý do cưới cháu', parserOpts)).toMatchObject({
       kind: 'COMP_LEAVE',
       employeeRefs: ['Đỗ Văn Lợi'],
       compHours: 4,
       startDate: '2026-12-13',
     });
 
-    expect(parseZaloLeaveCommand('dc Nguyễn Thị Chinh xnp 1/12 - 2/12', parserOpts)).toMatchObject({
+    expect(parseZaloLeaveCommand('dc Nguyễn Thị Chinh xnp 1/12/26 - 2/12/26', parserOpts)).toMatchObject({
       kind: 'AMEND',
       oldStartDate: '2026-12-01',
       newStartDate: '2026-12-02',
     });
 
-    expect(parseZaloLeaveCommand('huy Nguyễn Thị Chinh xnp 2/12', parserOpts)).toMatchObject({
+    expect(parseZaloLeaveCommand('huy Nguyễn Thị Chinh xnp 2/12/26', parserOpts)).toMatchObject({
       kind: 'CANCEL',
       startDate: '2026-12-02',
     });
 
     expect(
-      parseZaloLeaveCommand('baocaongay tổ cảnh quan 2/12.\n- Bón phân', parserOpts),
+      parseZaloLeaveCommand('baocaongay tổ cảnh quan 2/12/26.\n- Bón phân', parserOpts),
     ).toMatchObject({
       kind: 'WORK_REPORT',
       teamHint: 'tổ cảnh quan',
@@ -938,7 +938,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('baocaongay Tổ Lái Máy Ngày 2/12\n- Cắt green', parserOpts),
+      parseZaloLeaveCommand('baocaongay Tổ Lái Máy Ngày 2/12/26\n- Cắt green', parserOpts),
     ).toMatchObject({
       kind: 'WORK_REPORT',
       teamHint: 'Tổ Lái Máy',
@@ -946,7 +946,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('baocaongay 2/12 Tổ Tưới:\n- Tưới tee', parserOpts),
+      parseZaloLeaveCommand('baocaongay 2/12/26 Tổ Tưới:\n- Tưới tee', parserOpts),
     ).toMatchObject({
       kind: 'WORK_REPORT',
       teamHint: 'Tổ Tưới',
@@ -954,7 +954,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('kehoachngay Tổ Tưới 3 /12\n- Hương: Tưới đồi 1-4', parserOpts),
+      parseZaloLeaveCommand('kehoachngay Tổ Tưới 3 /12/26\n- Hương: Tưới đồi 1-4', parserOpts),
     ).toMatchObject({
       kind: 'DAILY_PLAN',
       teamHint: 'Tổ Tưới',
@@ -964,7 +964,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
   it('parses multi-date compensatory leave xnb [name] [hours] [date], [hours] [date], ... with optional reason', () => {
     const fromScreenshot = parseZaloLeaveCommand(
-      '@Bot Nghỉ phép xnb Nguyễn thị Lê 2.5 , 6/10 , 2,5 12/10 , 3h 3/11 ( NB 8 )',
+      '@Bot Nghỉ phép xnb Nguyễn thị Lê 2.5 , 6/10/26 , 2,5 12/10/26 , 3h 3/11/26 ( NB 8 )',
       parserOpts,
     );
     expect(fromScreenshot).toEqual({
@@ -984,7 +984,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     const withoutReason = parseZaloLeaveCommand(
-      'xnb Nguyễn Thị Lê 2.5 6/10, 2,5 12/10, 3h 3/11',
+      'xnb Nguyễn Thị Lê 2.5 6/10/26, 2,5 12/10/26, 3h 3/11/26',
       parserOpts,
     );
     expect(withoutReason).toMatchObject({
@@ -999,7 +999,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     const withExplicitReasonAndSessions = parseZaloLeaveCommand(
-      'xnb Nguyễn Thị Lê 4 6/10 sáng, 4 7/10 chiều Lý do: Việc nhà',
+      'xnb Nguyễn Thị Lê 4 6/10/26 sáng, 4 7/10/26 chiều Lý do: Việc nhà',
       parserOpts,
     );
     expect(withExplicitReasonAndSessions).toMatchObject({
@@ -1015,7 +1015,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
   it('expands 1, 2, and 3 semicolon-separated daily plan tasks to all 3 slots while preserving commas inside tasks', () => {
     const plan = parseZaloLeaveCommand(
       [
-        'kehoachngay Tổ Lái Máy 3/12:',
+        'kehoachngay Tổ Lái Máy 3/12/26:',
         'Hương: Phun phân trên green 18 hố, 4 green tập, vườn ươm 13',
         'Công, Thiết: Cắt green 18 hố, 4 green tập; Cào mép bunker hố 1-18',
         'Minh, An: Cắt green; Cắt bc35 sườn hồ; Cào mép bunker',
@@ -1068,7 +1068,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
     const planBs = parseZaloLeaveCommand(
       [
-        'kehoachngaybs Tổ BVTV 3/12:',
+        'kehoachngaybs Tổ BVTV 3/12/26:',
         'Luật, Luyến: Phun thuốc phòng bệnh, giun đất trên fw; Bắt dế trên green, vườn ươm 4',
       ].join('\n'),
       parserOpts,
@@ -1096,7 +1096,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
   it('supports "Cả ngày" / "1 ngày" and "Lý do" without colon on leave commands', () => {
     expect(
-      parseZaloLeaveCommand('xnp Nguyễn Thị Chinh 3/12 cả ngày lý do Việc gia đình', parserOpts),
+      parseZaloLeaveCommand('xnp Nguyễn Thị Chinh 3/12/26 cả ngày lý do Việc gia đình', parserOpts),
     ).toEqual({
       kind: 'PARSED',
       command: 'xnp',
@@ -1109,7 +1109,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('xnp Nguyễn Thị Chinh 3/12 1 ngày Lý do - Cưới cháu', parserOpts),
+      parseZaloLeaveCommand('xnp Nguyễn Thị Chinh 3/12/26 1 ngày Lý do - Cưới cháu', parserOpts),
     ).toEqual({
       kind: 'PARSED',
       command: 'xnp',
@@ -1122,7 +1122,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('xnol Bùi Thị Hương 4/12 lý do việc cá nhân', parserOpts),
+      parseZaloLeaveCommand('xnol Bùi Thị Hương 4/12/26 lý do việc cá nhân', parserOpts),
     ).toEqual({
       kind: 'PARSED',
       command: 'xnol',
@@ -1135,7 +1135,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('xnb Đỗ Văn Lợi 4h 13/12 Lý do cưới cháu', parserOpts),
+      parseZaloLeaveCommand('xnb Đỗ Văn Lợi 4h 13/12/26 Lý do cưới cháu', parserOpts),
     ).toMatchObject({
       kind: 'COMP_LEAVE',
       employeeRefs: ['Đỗ Văn Lợi'],
@@ -1147,7 +1147,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
   it('supports multiple non-consecutive dates separated by commas on leave commands (e.g. xnp Nguyễn Minh 11/12,13/12 lý do: bận việc nhà)', () => {
     expect(
-      parseZaloLeaveCommand('xnp Nguyễn Minh 11/12,13/12 lý do: bận việc nhà', parserOpts),
+      parseZaloLeaveCommand('xnp Nguyễn Minh 11/12/26,13/12/26 lý do: bận việc nhà', parserOpts),
     ).toEqual({
       kind: 'PARSED',
       command: 'xnp',
@@ -1164,7 +1164,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('xnp Nguyễn Minh 11/12, 13/12, 15/12 0,5 sáng lý do việc nhà', parserOpts),
+      parseZaloLeaveCommand('xnp Nguyễn Minh 11/12/26, 13/12/26, 15/12/26 0,5 sáng lý do việc nhà', parserOpts),
     ).toMatchObject({
       kind: 'PARSED',
       session: 'MORNING',
@@ -1177,7 +1177,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('xnp Nguyễn Minh 11/12-12/12, 15/12 cả ngày lý do bận việc', parserOpts),
+      parseZaloLeaveCommand('xnp Nguyễn Minh 11/12/26-12/12/26, 15/12/26 cả ngày lý do bận việc', parserOpts),
     ).toMatchObject({
       kind: 'PARSED',
       session: 'FULL_DAY',
@@ -1188,13 +1188,13 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     // Weekly leave (xnt) still rejects multiple comma-separated dates
-    expect(parseZaloLeaveCommand('xnt Nguyễn Minh 11/12,13/12', parserOpts).kind).toBe('INVALID_SYNTAX');
+    expect(parseZaloLeaveCommand('xnt Nguyễn Minh 11/12/26,13/12/26', parserOpts).kind).toBe('INVALID_SYNTAX');
   });
 
   it('supports per-date sessions in one leave command (e.g. xnp Nguyễn Thị Chinh 11/12 0,5 Chiều, 12/12 0,5 Sáng Lý do : bận việc gia đình)', () => {
     expect(
       parseZaloLeaveCommand(
-        '@Bot Nghỉ phép xnp Nguyễn Thị Chinh 11/12 0,5 Chiều, 12/12 0,5 Sáng Lý do : bận việc gia đình',
+        '@Bot Nghỉ phép xnp Nguyễn Thị Chinh 11/12/26 0,5 Chiều, 12/12/26 0,5 Sáng Lý do : bận việc gia đình',
         { ...parserOpts, botNames: ['Bot Nghỉ phép'] },
       ),
     ).toEqual({
@@ -1215,7 +1215,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     // Mixed: first date has explicit session, second date omits session (defaults to FULL_DAY)
     expect(
       parseZaloLeaveCommand(
-        'xnol Nguyễn Thị Chinh 11/12 0,5 Chiều, 12/12 Lý do: việc gia đình',
+        'xnol Nguyễn Thị Chinh 11/12/26 0,5 Chiều, 12/12/26 Lý do: việc gia đình',
         parserOpts,
       ),
     ).toMatchObject({
@@ -1232,7 +1232,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     // Same date with morning and afternoon sessions
     expect(
       parseZaloLeaveCommand(
-        'xnp Nguyễn Thị Chinh 11/12 0,5 Sáng, 11/12 0,5 Chiều Lý do: bận việc',
+        'xnp Nguyễn Thị Chinh 11/12/26 0,5 Sáng, 11/12/26 0,5 Chiều Lý do: bận việc',
         parserOpts,
       ),
     ).toMatchObject({
@@ -1245,7 +1245,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
     // Invalid session in one of the segments still produces INVALID_SYNTAX
     const badSeg = parseZaloLeaveCommand(
-      'xnp Nguyễn Thị Chinh 11/12 0,5 Trưa, 12/12 0,5 Sáng Lý do: bận việc',
+      'xnp Nguyễn Thị Chinh 11/12/26 0,5 Trưa, 12/12/26 0,5 Sáng Lý do: bận việc',
       parserOpts,
     );
     expect(badSeg.kind).toBe('INVALID_SYNTAX');
@@ -1254,7 +1254,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
   it('rejects kehoachngay / kehoachngaybs lines missing ":" between employee names and tasks', () => {
     const missingColon = parseZaloLeaveCommand(
       [
-        'kehoachngay tổ cảnh quan 04/12',
+        'kehoachngay tổ cảnh quan 04/12/26',
         '-- giang + anh chiến + chị Lệ + chị tươi đánh bầu cây trúc mây sườn hồ 10.',
         '-- chị Thủy + chị thoa + chị Yến thu dọn cây trồng trước sảnh.',
       ].join('\n'),
@@ -1268,7 +1268,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     }
 
     const missingColonBs = parseZaloLeaveCommand(
-      ['kehoachngaybs Tổ BVTV 04/12', '- A Thủy phun thuốc giun'].join('\n'),
+      ['kehoachngaybs Tổ BVTV 04/12/26', '- A Thủy phun thuốc giun'].join('\n'),
       parserOpts,
     );
     expect(missingColonBs.kind).toBe('INVALID_SYNTAX');
@@ -1276,7 +1276,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
   it('accepts comma/semicolon/period after "Lý do" and spelling "Lí do"', () => {
     const r1 = parseZaloLeaveCommand(
-      '@Bot Nghỉ phép xnp Lưu Văn Công 8/12 cả ngày Lý do, đi khám bệnh',
+      '@Bot Nghỉ phép xnp Lưu Văn Công 8/12/26 cả ngày Lý do, đi khám bệnh',
       { ...parserOpts, botNames: ['Bot Nghỉ phép'] },
     );
     expect(r1).toMatchObject({
@@ -1291,7 +1291,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     const r2 = parseZaloLeaveCommand(
-      '@Bot Nghỉ phép xnp Trần Duy Huân 13/12 cả ngày Lý do, cưới cháu',
+      '@Bot Nghỉ phép xnp Trần Duy Huân 13/12/26 cả ngày Lý do, cưới cháu',
       { ...parserOpts, botNames: ['Bot Nghỉ phép'] },
     );
     expect(r2).toMatchObject({
@@ -1303,7 +1303,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     const r3 = parseZaloLeaveCommand(
-      '@Bot Nghỉ phép xnb Hoàng Văn Thiết 4 13/12 sáng Lý do , bận việc nhà',
+      '@Bot Nghỉ phép xnb Hoàng Văn Thiết 4 13/12/26 sáng Lý do , bận việc nhà',
       { ...parserOpts, botNames: ['Bot Nghỉ phép'] },
     );
     expect(r3).toMatchObject({
@@ -1317,7 +1317,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     const r4 = parseZaloLeaveCommand(
-      'xnol Nguyễn Văn A 14/12 0,5 sáng Lí do; việc riêng',
+      'xnol Nguyễn Văn A 14/12/26 0,5 sáng Lí do; việc riêng',
       parserOpts,
     );
     expect(r4).toMatchObject({
@@ -1329,7 +1329,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
     // Empty reason after comma still fails
     const emptyReason = parseZaloLeaveCommand(
-      'xnp Lưu Văn Công 8/12 cả ngày Lý do,',
+      'xnp Lưu Văn Công 8/12/26 cả ngày Lý do,',
       parserOpts,
     );
     expect(emptyReason.kind).toBe('INVALID_SYNTAX');
@@ -1337,7 +1337,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
   it('strips trailing punctuation from session tokens in huy and dc commands (e.g. "cả ngày.")', () => {
     expect(
-      parseZaloLeaveCommand('huy Nguyễn Thị Thung xnp 29/12 cả ngày.', parserOpts),
+      parseZaloLeaveCommand('huy Nguyễn Thị Thung xnp 29/12/26 cả ngày.', parserOpts),
     ).toEqual({
       kind: 'CANCEL',
       command: 'huy',
@@ -1349,14 +1349,14 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('huy Nguyễn Thị Thung xnp 29/12 0,5 sáng!', parserOpts),
+      parseZaloLeaveCommand('huy Nguyễn Thị Thung xnp 29/12/26 0,5 sáng!', parserOpts),
     ).toMatchObject({
       kind: 'CANCEL',
       session: 'MORNING',
     });
 
     expect(
-      parseZaloLeaveCommand('dc Nguyễn Thị Thung xnp 29/12 cả ngày. - 30/12 0,5 chiều.', parserOpts),
+      parseZaloLeaveCommand('dc Nguyễn Thị Thung xnp 29/12/26 cả ngày. - 30/12/26 0,5 chiều.', parserOpts),
     ).toMatchObject({
       kind: 'AMEND',
       oldStartDate: '2026-12-29',
@@ -1386,7 +1386,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
     // 2. Comma/colon after employee name, en-dash in date range, no space after dot before Lý do, missing space in 0,5sáng / 1/2 chiều
     expect(
-      parseZaloLeaveCommand('xnp Nguyễn Thị Thung, 29/12–30/12 0,5sáng.Lý do – bận việc nhà.', parserOpts),
+      parseZaloLeaveCommand('xnp Nguyễn Thị Thung, 29/12/26–30/12/26 0,5sáng.Lý do – bận việc nhà.', parserOpts),
     ).toEqual({
       kind: 'PARSED',
       command: 'xnp',
@@ -1398,7 +1398,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       reason: 'bận việc nhà.',
     });
     expect(
-      parseZaloLeaveCommand('xnol Nguyễn Thị Thung: (29/12) 1/2 chiều;Lý do: việc riêng', parserOpts),
+      parseZaloLeaveCommand('xnol Nguyễn Thị Thung: (29/12/26) 1/2 chiều;Lý do: việc riêng', parserOpts),
     ).toMatchObject({
       kind: 'PARSED',
       employeeRef: 'Nguyễn Thị Thung',
@@ -1409,7 +1409,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
     // 3. huy with comma after name, colon after type, trailing reason, exclamation mark
     expect(
-      parseZaloLeaveCommand('huy Nguyễn Thị Thung, xnp: 29/12 cả ngày Lý do: đổi lịch', parserOpts),
+      parseZaloLeaveCommand('huy Nguyễn Thị Thung, xnp: 29/12/26 cả ngày Lý do: đổi lịch', parserOpts),
     ).toEqual({
       kind: 'CANCEL',
       command: 'huy',
@@ -1420,7 +1420,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       session: 'FULL_DAY',
     });
     expect(
-      parseZaloLeaveCommand('huy Nguyễn Thị Thung xnp 29/12!', parserOpts),
+      parseZaloLeaveCommand('huy Nguyễn Thị Thung xnp 29/12/26!', parserOpts),
     ).toMatchObject({
       kind: 'CANCEL',
       employeeRef: 'Nguyễn Thị Thung',
@@ -1430,7 +1430,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
     // 4. dc with Unicode en-dash / arrow and colon after type
     expect(
-      parseZaloLeaveCommand('dc Nguyễn Thị Thung, xnp: 29/12 0,5sáng → 30/12 1/2 chiều!', parserOpts),
+      parseZaloLeaveCommand('dc Nguyễn Thị Thung, xnp: 29/12/26 0,5sáng → 30/12/26 1/2 chiều!', parserOpts),
     ).toMatchObject({
       kind: 'AMEND',
       employeeRef: 'Nguyễn Thị Thung',
@@ -1440,7 +1440,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
       newSession: 'AFTERNOON',
     });
     expect(
-      parseZaloLeaveCommand('dc Nguyễn Thị Thung xnp 29/12 – 30/12', parserOpts),
+      parseZaloLeaveCommand('dc Nguyễn Thị Thung xnp 29/12/26 – 30/12/26', parserOpts),
     ).toMatchObject({
       kind: 'AMEND',
       oldStartDate: '2026-12-29',
@@ -1449,7 +1449,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
     // 5. xnb with comma right after hours, comma after session before note
     expect(
-      parseZaloLeaveCommand('xnb Nguyễn Thị Lê 4h, 29/12 sáng, việc gia đình', parserOpts),
+      parseZaloLeaveCommand('xnb Nguyễn Thị Lê 4h, 29/12/26 sáng, việc gia đình', parserOpts),
     ).toMatchObject({
       kind: 'COMP_LEAVE',
       employeeRefs: ['Nguyễn Thị Lê'],
@@ -1461,7 +1461,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
     // 6. tc with colon after name, trailing exclamation on date, hyphen before work description
     expect(
-      parseZaloLeaveCommand('tc Lưu Văn Công: 29/12! 17:00-20:00 - Sửa máy cắt', parserOpts),
+      parseZaloLeaveCommand('tc Lưu Văn Công: 29/12/26! 17:00-20:00 - Sửa máy cắt', parserOpts),
     ).toMatchObject({
       kind: 'OVERTIME',
       employeeRefs: ['Lưu Văn Công'],
@@ -1475,7 +1475,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     // 7. baocaongay trailing period after percentage and exclamation in header
     expect(
       parseZaloLeaveCommand(
-        'baocaongay Tổ Lái Máy 2/12!\n- Cắt green 18 hố, 90%.\n- Cào mép bunker, 80.\n- Vệ sinh | 95%.',
+        'baocaongay Tổ Lái Máy 2/12/26!\n- Cắt green 18 hố, 90%.\n- Cào mép bunker, 80.\n- Vệ sinh | 95%.',
         parserOpts,
       ),
     ).toMatchObject({
@@ -1492,13 +1492,13 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
   it('allows xnt, xnl/xl, xnbl/xbl, xnbt/xbt without reason while still requiring reason for xnp/xnol/xnbh/xnts/xnct', () => {
     for (const cmd of [
-      'xnt Nguyễn Thị Chinh 29/12',
-      'xnl Trần Thị Thơm 02/09',
-      'xl Trần Thị Thơm 02/09 0,5 sáng',
-      'xnbl Lưu Văn Công 20/11',
-      'xbl Lưu Văn Công 20/11',
-      'xnbt Hoàng Văn Thiết 20/11',
-      'xbt Hoàng Văn Thiết 20/11',
+      'xnt Nguyễn Thị Chinh 29/12/26',
+      'xnl Trần Thị Thơm 02/09/26',
+      'xl Trần Thị Thơm 02/09/26 0,5 sáng',
+      'xnbl Lưu Văn Công 20/11/26',
+      'xbl Lưu Văn Công 20/11/26',
+      'xnbt Hoàng Văn Thiết 20/11/26',
+      'xbt Hoàng Văn Thiết 20/11/26',
     ]) {
       const parsed = parseZaloLeaveCommand(cmd, parserOpts);
       expect(parsed.kind).toBe('PARSED');
@@ -1508,7 +1508,7 @@ describe('Task 04.2B – Zalo Command Parser', () => {
     }
 
     // Optional reason still preserved if supplied
-    const withReason = parseZaloLeaveCommand('xnl Trần Thị Thơm 02/09 Lý do: Nghỉ lễ 2/9', parserOpts);
+    const withReason = parseZaloLeaveCommand('xnl Trần Thị Thơm 02/09/26 Lý do: Nghỉ lễ 2/9', parserOpts);
     expect(withReason).toMatchObject({
       kind: 'PARSED',
       leaveType: 'HOLIDAY',
@@ -1517,14 +1517,78 @@ describe('Task 04.2B – Zalo Command Parser', () => {
 
     // These types MUST still require a reason
     for (const cmd of [
-      'xnp Nguyễn Thị Chinh 29/12',
-      'xnol Bùi Thị Hương 29/12',
-      'xnbh Đỗ Thị Thủy 29/12',
-      'xnts Nguyễn Thị Lê 29/12',
-      'xnct Nguyễn Nhật Minh 29/12',
+      'xnp Nguyễn Thị Chinh 29/12/26',
+      'xnol Bùi Thị Hương 29/12/26',
+      'xnbh Đỗ Thị Thủy 29/12/26',
+      'xnts Nguyễn Thị Lê 29/12/26',
+      'xnct Nguyễn Nhật Minh 29/12/26',
     ]) {
       const parsed = parseZaloLeaveCommand(cmd, parserOpts);
       expect(parsed.kind).toBe('INVALID_SYNTAX');
     }
+  });
+
+  it('requires full date (DD/MM/YY or DD/MM/YYYY) on all commands and rejects missing year clearly', () => {
+    // Valid 2-digit and 4-digit year formats (including cross-year range)
+    expect(parseZaloLeaveCommand('xnl Nguyễn Thị Chinh 1/1/27', parserOpts)).toMatchObject({
+      kind: 'PARSED',
+      leaveType: 'HOLIDAY',
+      startDate: '2027-01-01',
+      endDate: '2027-01-01',
+    });
+    expect(parseZaloLeaveCommand('xnt Nguyễn Thị Chinh 01/01/2027', parserOpts)).toMatchObject({
+      kind: 'PARSED',
+      leaveType: 'WEEKLY',
+      startDate: '2027-01-01',
+      endDate: '2027-01-01',
+    });
+    expect(
+      parseZaloLeaveCommand('xnp Nguyễn Thị Chinh 30/12/26-2/1/27 Lý do: Nghỉ Tết Dương', parserOpts),
+    ).toMatchObject({
+      kind: 'PARSED',
+      leaveType: 'ANNUAL',
+      startDate: '2026-12-30',
+      endDate: '2027-01-02',
+    });
+
+    // Reject missing year across every command type with clear "thiếu năm" error
+    const missingYearCases = [
+      'xnt Nguyễn Thị Chinh 1/1',
+      'xnp Nguyễn Thị Chinh 20/11 Lý do: Việc nhà',
+      'xnp Nguyễn Thị Chinh 30/12/26-2/1 Lý do: Tết',
+      'xnl Nguyễn Thị Chinh 1/1',
+      'xnb Nguyễn Thị Lê 4 1/1',
+      'tc Lưu Văn Công 1/1 17h-21h Trực Tết',
+      'huy Nguyễn Thị Chinh xnp 1/1',
+      'dc Nguyễn Thị Chinh xnp 25/12/26 - 1/1',
+      'bc 1/1\n- Cắt green',
+      'baocaongay Tổ Máy 1/1:\n- Cắt green',
+      'kh 1/1\nMinh: Cắt green',
+    ];
+    for (const cmd of missingYearCases) {
+      const res = parseZaloLeaveCommand(cmd, parserOpts);
+      expect(res.kind, `Expected INVALID_SYNTAX for "${cmd}"`).toBe('INVALID_SYNTAX');
+      if (res.kind === 'INVALID_SYNTAX') {
+        expect(res.message, `Expected "thiếu năm" in message for "${cmd}"`).toContain('thiếu năm');
+      }
+    }
+
+    // Reject out-of-range year
+    const badYear = parseZaloLeaveCommand('xnl Nguyễn Thị Chinh 1/1/1999', parserOpts);
+    expect(badYear.kind).toBe('INVALID_SYNTAX');
+
+    // bc and kh without any date still default cleanly to today / tomorrow
+    const bcNoDate = parseZaloLeaveCommand('bc Tổ Máy\n- Cắt green', parserOpts);
+    expect(bcNoDate).toMatchObject({
+      kind: 'WORK_REPORT',
+      teamHint: 'Tổ Máy',
+      reportDate: '2026-11-18',
+    });
+    const khNoDate = parseZaloLeaveCommand('kh Tổ Máy\nMinh: Cắt green', parserOpts);
+    expect(khNoDate).toMatchObject({
+      kind: 'DAILY_PLAN',
+      teamHint: 'Tổ Máy',
+      planDate: '2026-11-19',
+    });
   });
 });

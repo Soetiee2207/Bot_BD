@@ -236,12 +236,12 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
     await enqueueAndDrain(
       'msg-may-bc-1',
       empMay.zaloUserId!,
-      'baocaongay Tổ Máy 10/12:\n- Cắt green 18 hố, 100%',
+      'baocaongay Tổ Máy 10/12/26:\n- Cắt green 18 hố, 100%',
     );
     await enqueueAndDrain(
       'msg-may-kh-1',
       empMay.zaloUserId!,
-      'kehoachngay Tổ Máy 11/12:\nLưu Văn Công: Kiểm tra máy cắt',
+      'kehoachngay Tổ Máy 11/12/26:\nLưu Văn Công: Kiểm tra máy cắt',
     );
 
     // Replies for Tổ Máy on-time submissions must succeed and NOT mention late
@@ -280,7 +280,7 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
     await enqueueAndDrain(
       'msg-cq-bc-1',
       empCq.zaloUserId!,
-      'baocaongay Tổ Cảnh quan 10/12:\n- Nhặt rác fairway, 100%',
+      'baocaongay Tổ Cảnh quan 10/12/26:\n- Nhặt rác fairway, 100%',
     );
     expect(sentMessages[3]!.text).toContain('Nộp muộn 5 phút 17 giây');
 
@@ -289,7 +289,7 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
     await enqueueAndDrain(
       'msg-cq-kh-1',
       empCq.zaloUserId!,
-      'kehoachngay Tổ Cảnh quan 11/12:\nNguyễn Văn Cảnh: Cào bunker',
+      'kehoachngay Tổ Cảnh quan 11/12/26:\nNguyễn Văn Cảnh: Cào bunker',
     );
     expect(sentMessages[4]!.text).toContain('Nộp muộn 12 phút 43 giây');
 
@@ -298,7 +298,7 @@ describe('Work Report Deadline Alert & Late Submission Tracking', () => {
     await enqueueAndDrain(
       'msg-may-bs-1',
       empMay.zaloUserId!,
-      'baocaongaybs Tổ Máy 10/12:\n- Bổ sung kiểm tra xe chở cát, 100%',
+      'baocaongaybs Tổ Máy 10/12/26:\n- Bổ sung kiểm tra xe chở cát, 100%',
     );
     expect(sentMessages[5]!.text).not.toContain('Nộp muộn');
 

@@ -95,7 +95,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
 
   it('parses bc, baocaongay, baocaongaybs, kh, and kehoachngay commands accurately', () => {
     const bc = parseZaloLeaveCommand(
-      `@Bot Bảo Dưỡng bc Tổ Máy 18/11\n- Bảo dưỡng xe cắt cỏ | 80% | thiếu lọc dầu\n- Sửa máy bơm | 100%\nkh:\n- Thay nhớt xe số 2`,
+      `@Bot Bảo Dưỡng bc Tổ Máy 18/11/26\n- Bảo dưỡng xe cắt cỏ | 80% | thiếu lọc dầu\n- Sửa máy bơm | 100%\nkh:\n- Thay nhớt xe số 2`,
       parserOpts,
     );
     expect(bc).toEqual({
@@ -112,7 +112,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     });
 
     const kh = parseZaloLeaveCommand(
-      `kh 19/11\n2003 | Kiểm tra kho | Bảo dưỡng quạt | Chỉnh van\nNguyễn Nhật Minh | Cắt cỏ khu A | Dọn cỏ`,
+      `kh 19/11/26\n2003 | Kiểm tra kho | Bảo dưỡng quạt | Chỉnh van\nNguyễn Nhật Minh | Cắt cỏ khu A | Dọn cỏ`,
       parserOpts,
     );
     expect(kh).toEqual({
@@ -127,7 +127,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     });
 
     const baocaongay = parseZaloLeaveCommand(
-      `@Bot bao duong  baocaongay  18/11:\n1. Cắt green 1-9, 80%\n2. Bảo dưỡng xe cắt cỏ`,
+      `@Bot bao duong  baocaongay  18/11/26:\n1. Cắt green 1-9, 80%\n2. Bảo dưỡng xe cắt cỏ`,
       parserOpts,
     );
     expect(baocaongay).toEqual({
@@ -144,7 +144,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     });
 
     const baocaongayByName = parseZaloLeaveCommand(
-      `baocaongay 18/11:\n1. Cắt green 1-9 4h30 - 9h30, 100%\n2. Bảo dưỡng 14:30 - 17:30`,
+      `baocaongay 18/11/26:\n1. Cắt green 1-9 4h30 - 9h30, 100%\n2. Bảo dưỡng 14:30 - 17:30`,
       parserOpts,
     );
     expect(baocaongayByName).toEqual({
@@ -161,7 +161,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     });
 
     const baocaongaybs = parseZaloLeaveCommand(
-      `@Bot bao duong baocaongaybs 18/11\n1. Sửa máy phát điện 17h30 - 19h00, 90%`,
+      `@Bot bao duong baocaongaybs 18/11/26\n1. Sửa máy phát điện 17h30 - 19h00, 90%`,
       parserOpts,
     );
     expect(baocaongaybs).toEqual({
@@ -177,7 +177,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     });
 
     const kehoachngay = parseZaloLeaveCommand(
-      `@Bot bao duong kehoachngay 19/11:\nViệc chung: Tưới green\nViệc chung: Thay cát bunker\nĐỗ Thị Thủy: Cào mép băng cờ | Trồng hoa`,
+      `@Bot bao duong kehoachngay 19/11/26:\nViệc chung: Tưới green\nViệc chung: Thay cát bunker\nĐỗ Thị Thủy: Cào mép băng cờ | Trồng hoa`,
       parserOpts,
     );
     expect(kehoachngay).toEqual({
@@ -317,7 +317,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       sourceMessageId: 'msg-wrong-grp-bc',
       zaloChatId: 'grp-leave-only',
       zaloUserId: 'z-leader-may',
-      payload: makeGroupMsg('msg-wrong-grp-bc', 'z-leader-may', 'grp-leave-only', 'bc Tổ Máy 18/11\n- Test'),
+      payload: makeGroupMsg('msg-wrong-grp-bc', 'z-leader-may', 'grp-leave-only', 'bc Tổ Máy 18/11/26\n- Test'),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
@@ -327,7 +327,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       sourceMessageId: 'msg-wrong-grp-xnt',
       zaloChatId: 'grp-work-only',
       zaloUserId: 'z-leader-may',
-      payload: makeGroupMsg('msg-wrong-grp-xnt', 'z-leader-may', 'grp-work-only', 'xnt 3001 20/11'),
+      payload: makeGroupMsg('msg-wrong-grp-xnt', 'z-leader-may', 'grp-work-only', 'xnt 3001 20/11/26'),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
@@ -343,7 +343,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-bc-ok',
         'z-leader-may',
         'grp-work-only',
-        `bc Tổ Máy 18/11\n- Bảo dưỡng xe cắt cỏ | 90% | chờ lọc dầu\nkh:\n- Rà soát máy phát điện`,
+        `bc Tổ Máy 18/11/26\n- Bảo dưỡng xe cắt cỏ | 90% | chờ lọc dầu\nkh:\n- Rà soát máy phát điện`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -358,7 +358,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-kh-ok',
         'z-leader-may',
         'grp-work-only',
-        `kh 18/11\n2003 | Kiểm tra hệ thống | Bảo dưỡng bơm | Chốt báo cáo\n3012 | Cắt cỏ | Tỉa cây | Dọn vệ sinh`,
+        `kh 18/11/26\n2003 | Kiểm tra hệ thống | Bảo dưỡng bơm | Chốt báo cáo\n3012 | Cắt cỏ | Tỉa cây | Dọn vệ sinh`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -384,7 +384,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-baocaongay-ok',
         'z-leader-may',
         'grp-work-only',
-        `@Bot bao duong  baocaongay  18/11:\n1. Cắt green 18 hố 4h30 - 9h30`,
+        `@Bot bao duong  baocaongay  18/11/26:\n1. Cắt green 18 hố 4h30 - 9h30`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -399,7 +399,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-baocaongaybs-ok',
         'z-leader-may',
         'grp-work-only',
-        `@Bot bao duong baocaongaybs 18/11\n1. Sửa máy phát điện 17h30 - 19h00`,
+        `@Bot bao duong baocaongaybs 18/11/26\n1. Sửa máy phát điện 17h30 - 19h00`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -414,7 +414,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-kehoachngay-ok',
         'z-leader-may',
         'grp-work-only',
-        `@Bot bao duong kehoachngay 19/11:\nViệc chung: Tưới green 4h30\nViệc chung: Thay cát fairway`,
+        `@Bot bao duong kehoachngay 19/11/26:\nViệc chung: Tưới green 4h30\nViệc chung: Thay cát fairway`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -546,7 +546,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-kh-by-name-bad',
         'z-leader-may',
         'grp-work-only',
-        `kehoachngay 20/11:\n1. Người Không Tồn Tại: Cắt cỏ`,
+        `kehoachngay 20/11/26:\n1. Người Không Tồn Tại: Cắt cỏ`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -561,7 +561,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-kh-by-name-ok',
         'z-leader-may',
         'grp-work-only',
-        `kehoachngay 20/11:\n1. Trần Máy 2: Cào mép hố 5 | Bơm nước`,
+        `kehoachngay 20/11/26:\n1. Trần Máy 2: Cào mép hố 5 | Bơm nước`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -583,7 +583,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-bc-team-line',
         'z-leader-may',
         'grp-work-only',
-        `baocaongay 20/11:\n1. Cắt cỏ khu vực sân tập 4h30 - 9h30`,
+        `baocaongay 20/11/26:\n1. Cắt cỏ khu vực sân tập 4h30 - 9h30`,
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -700,7 +700,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'z-chinh',
         'grp-work-long',
         [
-          'kehoachngay 02/12:',
+          'kehoachngay 02/12/26:',
           '- Tổ Lái Máy',
           '- Nguyễn Thị Hằng : Cắt green : 3,4,5',
           '- Bùi Thị Hương : Cắt green : 10,15,17',
@@ -739,7 +739,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-long-khbs',
         'z-chinh',
         'grp-work-long',
-        'kehoachngaybs 02/12:\nCắt green xong :\nBùi Thị Hương, Mai Thị Hương : Cắt bc35 gốc cây',
+        'kehoachngaybs 02/12/26:\nCắt green xong :\nBùi Thị Hương, Mai Thị Hương : Cắt bc35 gốc cây',
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -792,7 +792,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
         'msg-kh-team-hint-disambig',
         'z-manager-noteam',
         'grp-work-long',
-        'kehoachngay Tổ Lái Máy 03/12:\n- Lương Thị Lý : Vệ sinh green, cỏ cắt rough',
+        'kehoachngay Tổ Lái Máy 03/12/26:\n- Lương Thị Lý : Vệ sinh green, cỏ cắt rough',
       ),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -913,7 +913,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       sourceMessageId: 'scope-l-2',
       zaloChatId: 'grp-shared-1',
       zaloUserId: 'z-chinh-scope',
-      payload: makeGroupMsg('scope-l-2', 'z-chinh-scope', 'grp-shared-1', 'baocaongay Tổ Máy 01/12:\n- Vệ sinh green'),
+      payload: makeGroupMsg('scope-l-2', 'z-chinh-scope', 'grp-shared-1', 'baocaongay Tổ Máy 01/12/26:\n- Vệ sinh green'),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
@@ -937,7 +937,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       sourceMessageId: 'scope-w-2',
       zaloChatId: 'grp-shared-2',
       zaloUserId: 'z-chinh-scope',
-      payload: makeGroupMsg('scope-w-2', 'z-chinh-scope', 'grp-shared-2', 'xnt Nguyễn Thị Chinh 20/11'),
+      payload: makeGroupMsg('scope-w-2', 'z-chinh-scope', 'grp-shared-2', 'xnt Nguyễn Thị Chinh 20/11/26'),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });

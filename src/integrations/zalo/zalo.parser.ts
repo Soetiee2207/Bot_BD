@@ -1,4 +1,4 @@
-import { compareIsoDates, isValidIsoDate, todayIn, yearOf } from '../../domain/calendar.js';
+import { compareIsoDates, isValidIsoDate } from '../../domain/calendar.js';
 import {
   TYPES_REQUIRING_REASON,
   type LeaveSession,
@@ -238,26 +238,47 @@ const COMMAND_TO_TYPE: Record<LeaveCommandCode, LeaveType> = {
   xl: 'HOLIDAY',
 };
 
+export type ParsedSingleDateResult =
+  | { ok: true; iso: string }
+  | { ok: false; code: 'MISSING_YEAR' | 'INVALID_DATE'; raw: string };
+
+export type ParsedDateRangeResult =
+  | { ok: true; startDate: string; endDate: string }
+  | { ok: false; code: 'MISSING_YEAR' | 'INVALID_DATE' | 'INVALID_RANGE'; raw: string };
+
+export function formatDateParseError(
+  res: Exclude<ParsedSingleDateResult | ParsedDateRangeResult, { ok: true }>,
+  label = 'Ngày',
+): string {
+  if (res.code === 'MISSING_YEAR') {
+    return `${label} "${res.raw}" thiếu năm. Vui lòng nhập đủ Ngày/Tháng/Năm (ví dụ: 1/1/27 hoặc 01/01/2027).`;
+  }
+  if (res.code === 'INVALID_RANGE') {
+    return `Khoảng ngày "${res.raw}" không hợp lệ (ngày kết thúc phải >= ngày bắt đầu, định dạng DD/MM/YY-DD/MM/YY).`;
+  }
+  return `${label} "${res.raw}" không hợp lệ (vui lòng nhập đủ Ngày/Tháng/Năm, ví dụ: 1/1/27 hoặc 01/01/2027).`;
+}
+
 const HINT_XNL =
-  'Mẫu đúng: xnl [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] [Lý do (tùy chọn)]\nVí dụ: xnl Trần Thị Thơm 02/09 (không bắt buộc lý do; ghi "Cả ngày" hoặc bỏ trống buổi đều tính Cả ngày)';
+  'Mẫu đúng: xnl [Họ và Tên] [Ngày/Tháng/Năm hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] [Lý do (tùy chọn)]\nVí dụ: xnl Trần Thị Thơm 1/1/27 (bắt buộc nhập đủ năm; không bắt buộc lý do; ghi "Cả ngày" hoặc bỏ trống buổi đều tính Cả ngày)';
 const HINT_XNBL =
-  'Mẫu đúng: xnbl [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] [Lý do (tùy chọn)]\nVí dụ: xnbl Lưu Văn Công 20/11 (không bắt buộc lý do; ghi "Cả ngày" hoặc bỏ trống buổi đều được)';
+  'Mẫu đúng: xnbl [Họ và Tên] [Ngày/Tháng/Năm hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] [Lý do (tùy chọn)]\nVí dụ: xnbl Lưu Văn Công 20/11/26 (bắt buộc nhập đủ năm; không bắt buộc lý do; ghi "Cả ngày" hoặc bỏ trống buổi đều được)';
 const HINT_XNBT =
-  'Mẫu đúng: xnbt [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] [Lý do (tùy chọn)]\nVí dụ: xnbt Hoàng Văn Thiết 20/11 (không bắt buộc lý do; ghi "Cả ngày" hoặc bỏ trống buổi đều được)';
+  'Mẫu đúng: xnbt [Họ và Tên] [Ngày/Tháng/Năm hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] [Lý do (tùy chọn)]\nVí dụ: xnbt Hoàng Văn Thiết 20/11/26 (bắt buộc nhập đủ năm; không bắt buộc lý do; ghi "Cả ngày" hoặc bỏ trống buổi đều được)';
 const HINT_XNBH =
-  'Mẫu đúng: xnbh [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnbh Đỗ Thị Thủy 20/11 Lý do Nghỉ ốm hưởng BHXH';
+  'Mẫu đúng: xnbh [Họ và Tên] [Ngày/Tháng/Năm hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnbh Đỗ Thị Thủy 20/11/26 Lý do Nghỉ ốm hưởng BHXH';
 const HINT_XNTS =
-  'Mẫu đúng: xnts [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnts Nguyễn Thị Lê 20/11-25/11 Lý do Nghỉ thai sản';
+  'Mẫu đúng: xnts [Họ và Tên] [Ngày/Tháng/Năm hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnts Nguyễn Thị Lê 20/11/26-25/11/26 Lý do Nghỉ thai sản';
 const HINT_XNCT =
-  'Mẫu đúng: xnct [Họ và Tên] [Ngày hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnct Nguyễn Nhật Minh 20/11 Lý do Công tác Hà Nội';
+  'Mẫu đúng: xnct [Họ và Tên] [Ngày/Tháng/Năm hoặc Khoảng ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnct Nguyễn Nhật Minh 20/11/26 Lý do Công tác Hà Nội';
 
 const USAGE_HINTS: Record<ZaloCommandCode, string> = {
-  xnt: 'Mẫu đúng: xnt [Họ và Tên] [Ngày/Tháng]\nVí dụ: xnt Nguyễn Thị Chinh 20/11 (nghỉ cả ngày; tối đa 1 ngày/tuần)',
+  xnt: 'Mẫu đúng: xnt [Họ và Tên] [Ngày/Tháng/Năm]\nVí dụ: xnt Nguyễn Thị Chinh 1/1/27 (bắt buộc nhập đủ năm; nghỉ cả ngày; tối đa 1 ngày/tuần)',
   xnp:
-    'Mẫu đúng: xnp [Họ và Tên] [Ngày / Nhiều ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnp Nguyễn Thị Chinh 11/12 0,5 chiều, 12/12 0,5 sáng Lý do Việc gia đình (ngày rời dùng dấu phẩy 11/12,13/12 hoặc kèm buổi từng ngày; ngày liền dùng 25/11-28/11; bỏ trống buổi = Cả ngày; "Lý do" không bắt buộc dấu ":")',
+    'Mẫu đúng: xnp [Họ và Tên] [Ngày/Tháng/Năm / Nhiều ngày] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnp Nguyễn Thị Chinh 11/12/26 0,5 chiều, 12/12/26 0,5 sáng Lý do Việc gia đình (bắt buộc đủ năm; ngày liền dùng 30/12/26-02/01/27; bỏ trống buổi = Cả ngày; "Lý do" không bắt buộc dấu ":")',
   xnol:
-    'Mẫu đúng: xnol [Họ và Tên] [Ngày/Tháng] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnol Bùi Thị Hương 20/11 cả ngày Lý do Việc cá nhân (ghi "Cả ngày" hoặc bỏ trống buổi đều tính Cả ngày; "Lý do" không bắt buộc dấu ":")',
-  xnb: 'Mẫu đúng: xnb [Tên] [Số giờ] [Ngày] hoặc xnb [Tên] [Ngày] [Số giờ] (0.5 <= giờ < 24) [Lý do: ... (tùy chọn)]\nVí dụ: xnb Nguyễn Thị Lê 2.5 6/10, 2,5 12/10 (hoặc xnb Nguyễn Thị Yến 07/12 0.5 Lý do: ...)',
+    'Mẫu đúng: xnol [Họ và Tên] [Ngày/Tháng/Năm] [0,5 Sáng/Chiều hoặc Cả ngày] Lý do [Nội dung]\nVí dụ: xnol Bùi Thị Hương 1/1/27 cả ngày Lý do Việc cá nhân (bắt buộc đủ năm; ghi "Cả ngày" hoặc bỏ trống buổi đều tính Cả ngày; "Lý do" không bắt buộc dấu ":")',
+  xnb: 'Mẫu đúng: xnb [Tên] [Số giờ] [Ngày/Tháng/Năm] hoặc xnb [Tên] [Ngày/Tháng/Năm] [Số giờ] (0.5 <= giờ < 24) [Lý do: ... (tùy chọn)]\nVí dụ: xnb Nguyễn Thị Lê 2.5 6/10/26, 2,5 12/10/26 (hoặc xnb Nguyễn Thị Yến 07/12/26 0.5 Lý do: ...)',
   xnl: HINT_XNL,
   xnbl: HINT_XNBL,
   xnbt: HINT_XNBT,
@@ -274,10 +295,10 @@ const USAGE_HINTS: Record<ZaloCommandCode, string> = {
   hd: 'Mẫu đúng: hd',
   intro: 'Mẫu đúng: intro',
   dc:
-    'Mẫu đúng: dc [Họ và Tên] [Loại nghỉ: xnt/xnp/xnol/xnb/xnl/xnbl/xnbt/xnbh/xnts/xnct] [Ngày cũ (Buổi)] - [Ngày mới (Buổi)]\nVí dụ: dc Nguyễn Thị Chinh xnp 20/11 0,5 sáng - 21/11 0,5 chiều (không nhập buổi = Cả ngày)',
-  huy: 'Mẫu đúng: huy [Họ và Tên] [Loại nghỉ: xnt/xnp/xnol/xnb/xnl/xnbl/xnbt/xnbh/xnts/xnct] [Ngày/Tháng]\nVí dụ: huy Nguyễn Thị Chinh xnp 20/11 (hoặc huy Nguyễn Thị Chinh xnp 20/11 0,5 sáng)',
+    'Mẫu đúng: dc [Họ và Tên] [Loại nghỉ: xnt/xnp/xnol/xnb/xnl/xnbl/xnbt/xnbh/xnts/xnct] [Ngày/Tháng/Năm cũ (Buổi)] - [Ngày/Tháng/Năm mới (Buổi)]\nVí dụ: dc Nguyễn Thị Chinh xnp 20/11/26 0,5 sáng - 1/1/27 0,5 chiều (bắt buộc đủ năm; không nhập buổi = Cả ngày)',
+  huy: 'Mẫu đúng: huy [Họ và Tên] [Loại nghỉ: xnt/xnp/xnol/xnb/xnl/xnbl/xnbt/xnbh/xnts/xnct] [Ngày/Tháng/Năm]\nVí dụ: huy Nguyễn Thị Chinh xnp 1/1/27 (hoặc huy Nguyễn Thị Chinh xnp 20/11/26 0,5 sáng)',
   tracuu: 'Mẫu đúng: tracuu [Họ và Tên] (hoặc bỏ trống để tự tra cứu)\nVí dụ: tracuu Nguyễn Nhật Minh',
-  tc: 'Mẫu đúng: tc [Tên 1, Tên 2] [Ngày/Tháng] [Từ giờ-Đến giờ] [Công việc]\nVí dụ: tc Lưu Văn Công, Hoàng Văn Thiết 28/11 17:00-21:00 Sửa máy cắt green (hỗ trợ 17h-21h, 17h30-21h30, từ 17:00 đến 21:00)',
+  tc: 'Mẫu đúng: tc [Tên 1, Tên 2] [Ngày/Tháng/Năm] [Từ giờ-Đến giờ] [Công việc]\nVí dụ: tc Lưu Văn Công, Hoàng Văn Thiết 28/11/26 17:00-21:00 Sửa máy cắt green (bắt buộc đủ năm; hỗ trợ 17h-21h, 17h30-21h30, từ 17:00 đến 21:00)',
   ...WORK_REPORT_USAGE_HINTS,
 };
 
@@ -347,7 +368,7 @@ function normalizeDateSlashes(text: string): string {
   );
 }
 
-function parseSingleDate(raw: string, defaultYear: number): { iso: string; explicitYear: boolean } | null {
+function parseSingleDate(raw: string): ParsedSingleDateResult {
   const s = normalizeDateSlashes(raw.trim())
     .replace(/^[([{<]+/, '')
     .replace(/[.,:;!?)\]}>]+$/, '');
@@ -355,53 +376,45 @@ function parseSingleDate(raw: string, defaultYear: number): { iso: string; expli
   if (dmyFull) {
     const dd = dmyFull[1]!.padStart(2, '0');
     const mm = dmyFull[2]!.padStart(2, '0');
-    const yyyy = dmyFull[3]!.length === 2 ? `20${dmyFull[3]!}` : dmyFull[3]!;
-    const iso = `${yyyy}-${mm}-${dd}`;
-    return isValidIsoDate(iso) ? { iso, explicitYear: true } : null;
+    const yyyyNum = dmyFull[3]!.length === 2 ? 2000 + Number(dmyFull[3]!) : Number(dmyFull[3]!);
+    if (yyyyNum < 2020 || yyyyNum > 2099) {
+      return { ok: false, code: 'INVALID_DATE', raw: s || raw.trim() };
+    }
+    const iso = `${String(yyyyNum).padStart(4, '0')}-${mm}-${dd}`;
+    return isValidIsoDate(iso)
+      ? { ok: true, iso }
+      : { ok: false, code: 'INVALID_DATE', raw: s || raw.trim() };
   }
 
   const dmyShort = /^(\d{1,2})\/(\d{1,2})$/.exec(s);
   if (dmyShort) {
-    const dd = dmyShort[1]!.padStart(2, '0');
-    const mm = dmyShort[2]!.padStart(2, '0');
-    const iso = `${defaultYear}-${mm}-${dd}`;
-    return isValidIsoDate(iso) ? { iso, explicitYear: false } : null;
+    return { ok: false, code: 'MISSING_YEAR', raw: s };
   }
 
-  return null;
+  return { ok: false, code: 'INVALID_DATE', raw: s || raw.trim() };
 }
 
-function parseDateOrRange(
-  raw: string,
-  defaultYear: number,
-): { startDate: string; endDate: string } | null {
-  const s = raw.trim().replace(/[–—]/g, '-');
+function parseDateOrRange(raw: string): ParsedDateRangeResult {
+  const s = normalizeDateSlashes(raw.trim()).replace(/[–—]/g, '-');
   if (s.includes('-')) {
     const parts = s.split('-').map((p) => p.trim());
-    if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
-    const start = parseSingleDate(parts[0], defaultYear);
-    if (!start) return null;
-    const startYear = yearOf(start.iso);
-    let end = parseSingleDate(parts[1], startYear);
-    if (!end) return null;
-
-    // Support cross-year shorthand like 30/12-02/01 when year was not explicitly specified on endDate
-    if (!end.explicitYear && compareIsoDates(end.iso, start.iso) < 0) {
-      const startMonth = Number(start.iso.slice(5, 7));
-      const endMonth = Number(end.iso.slice(5, 7));
-      if (startMonth === 12 && endMonth === 1) {
-        const nextYearEnd = parseSingleDate(parts[1], startYear + 1);
-        if (nextYearEnd) end = nextYearEnd;
-      }
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      return { ok: false, code: 'INVALID_DATE', raw: raw.trim() };
     }
+    const start = parseSingleDate(parts[0]);
+    if (!start.ok) return start;
+    const end = parseSingleDate(parts[1]);
+    if (!end.ok) return end;
 
-    if (compareIsoDates(end.iso, start.iso) < 0) return null;
-    return { startDate: start.iso, endDate: end.iso };
+    if (compareIsoDates(end.iso, start.iso) < 0) {
+      return { ok: false, code: 'INVALID_RANGE', raw: raw.trim() };
+    }
+    return { ok: true, startDate: start.iso, endDate: end.iso };
   }
 
-  const single = parseSingleDate(s, defaultYear);
-  if (!single) return null;
-  return { startDate: single.iso, endDate: single.iso };
+  const single = parseSingleDate(s);
+  if (!single.ok) return single;
+  return { ok: true, startDate: single.iso, endDate: single.iso };
 }
 
 function parseSessionToken(raw: string): LeaveSession | null {
@@ -459,7 +472,6 @@ function extractLeaveTypePrefix(input: string): { leaveType: LeaveType; rest: st
 
 function parseDateAndOptionalSession(
   rawSide: string,
-  defaultYear: number,
 ): { startDate: string; endDate: string; session: LeaveSession } | { error: string } {
   const normalized = normalizeDateSlashes(rawSide.trim()).replace(
     /(\d{1,2}\/\d{1,2}(?:\/(?:\d{4}|\d{2}))?)\s*[-–—]\s*(\d{1,2}\/\d{1,2}(?:\/(?:\d{4}|\d{2}))?)/,
@@ -469,19 +481,19 @@ function parseDateAndOptionalSession(
   if (tokens.length === 0) {
     return { error: 'Thiếu ngày nghỉ.' };
   }
-  const range = parseDateOrRange(tokens[0]!, defaultYear);
-  if (!range) {
-    return { error: `Ngày "${tokens[0]}" không hợp lệ (định dạng DD/MM hoặc DD/MM/YYYY).` };
+  const range = parseDateOrRange(tokens[0]!);
+  if (!range.ok) {
+    return { error: formatDateParseError(range, 'Ngày') };
   }
   const sessionRaw = tokens.slice(1).join(' ').trim();
   if (!sessionRaw) {
-    return { ...range, session: 'FULL_DAY' };
+    return { startDate: range.startDate, endDate: range.endDate, session: 'FULL_DAY' };
   }
   const session = parseSessionToken(sessionRaw);
   if (!session) {
     return { error: `Buổi nghỉ "${sessionRaw}" không hợp lệ (chọn 0,5 Sáng, 0,5 Chiều hoặc Cả ngày).` };
   }
-  return { ...range, session };
+  return { startDate: range.startDate, endDate: range.endDate, session };
 }
 
 const EXPLICIT_CODE_TOKEN_RE =
@@ -499,10 +511,7 @@ function splitBeforeLeaveTypeAnchor(rest: string): { employeeRef: string; afterE
   return { employeeRef, afterEmp };
 }
 
-function parseZaloAmendCommand(
-  rest: string,
-  opts: ZaloCommandParserOptions,
-): ZaloParseResult {
+function parseZaloAmendCommand(rest: string): ZaloParseResult {
   if (!rest) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -564,10 +573,7 @@ function parseZaloAmendCommand(
     };
   }
 
-  const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
-  const defaultYear = yearOf(today);
-
-  const oldSide = parseDateAndOptionalSession(sides[0]!, defaultYear);
+  const oldSide = parseDateAndOptionalSession(sides[0]!);
   if ('error' in oldSide) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -576,7 +582,7 @@ function parseZaloAmendCommand(
     };
   }
 
-  const newSide = parseDateAndOptionalSession(sides[1]!, defaultYear);
+  const newSide = parseDateAndOptionalSession(sides[1]!);
   if ('error' in newSide) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -616,10 +622,7 @@ function parseZaloAmendCommand(
   };
 }
 
-function parseZaloCancelCommand(
-  rest: string,
-  opts: ZaloCommandParserOptions,
-): ZaloParseResult {
+function parseZaloCancelCommand(rest: string): ZaloParseResult {
   if (!rest) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -671,14 +674,12 @@ function parseZaloCancelCommand(
     '$1-$2',
   );
   const tokens = normalized.split(/\s+/).filter(Boolean);
-  const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
-  const defaultYear = yearOf(today);
-  const range = parseDateOrRange(tokens[0]!, defaultYear);
-  if (!range) {
+  const range = parseDateOrRange(tokens[0]!);
+  if (!range.ok) {
     return {
       kind: 'INVALID_SYNTAX',
       command: 'huy',
-      message: `Ngày "${tokens[0]}" không hợp lệ (định dạng DD/MM hoặc DD/MM/YYYY).\n${USAGE_HINTS['huy']}`,
+      message: `${formatDateParseError(range, 'Ngày')}\n${USAGE_HINTS['huy']}`,
     };
   }
 
@@ -764,10 +765,7 @@ function parseCompHoursToken(raw: string): number | null {
   return rounded;
 }
 
-function parseZaloOvertimeCommand(
-  rest: string,
-  opts: ZaloCommandParserOptions,
-): ZaloParseResult {
+function parseZaloOvertimeCommand(rest: string): ZaloParseResult {
   if (!rest) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -783,7 +781,7 @@ function parseZaloOvertimeCommand(
     return {
       kind: 'INVALID_SYNTAX',
       command: 'tc',
-      message: `Thiếu hoặc sai định dạng ngày tăng ca (DD/MM).\n${USAGE_HINTS['tc']}`,
+      message: `Thiếu hoặc sai định dạng ngày tăng ca (bắt buộc nhập đủ Ngày/Tháng/Năm, vd: 28/11/26).\n${USAGE_HINTS['tc']}`,
     };
   }
 
@@ -801,13 +799,12 @@ function parseZaloOvertimeCommand(
     };
   }
 
-  const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
-  const parsedDate = parseSingleDate(dateStr, yearOf(today));
-  if (!parsedDate) {
+  const parsedDate = parseSingleDate(dateStr);
+  if (!parsedDate.ok) {
     return {
       kind: 'INVALID_SYNTAX',
       command: 'tc',
-      message: `Ngày tăng ca "${dateStr}" không hợp lệ.\n${USAGE_HINTS['tc']}`,
+      message: `${formatDateParseError(parsedDate, 'Ngày tăng ca')}\n${USAGE_HINTS['tc']}`,
     };
   }
 
@@ -862,10 +859,7 @@ function splitLeadingSessionAndNote(raw: string): {
   return { session: null, note: trimmed };
 }
 
-function parseZaloCompLeaveCommand(
-  rest: string,
-  opts: ZaloCommandParserOptions,
-): ZaloParseResult {
+function parseZaloCompLeaveCommand(rest: string): ZaloParseResult {
   if (!rest) {
     return {
       kind: 'INVALID_SYNTAX',
@@ -893,7 +887,7 @@ function parseZaloCompLeaveCommand(
     return {
       kind: 'INVALID_SYNTAX',
       command: 'xnb',
-      message: `Thiếu hoặc sai định dạng ngày nghỉ bù (D/M hoặc DD/MM).\n${USAGE_HINTS['xnb']}`,
+      message: `Thiếu hoặc sai định dạng ngày nghỉ bù (bắt buộc nhập đủ Ngày/Tháng/Năm, vd: 1/1/27).\n${USAGE_HINTS['xnb']}`,
     };
   }
 
@@ -950,8 +944,6 @@ function parseZaloCompLeaveCommand(
     };
   }
 
-  const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
-  const defaultYear = yearOf(today);
   const parsedEntries: ParsedZaloCompLeaveEntry[] = [];
   let inlineNote = '';
 
@@ -994,12 +986,12 @@ function parseZaloCompLeaveCommand(
         compHours = parsedHours;
       }
 
-      const parsedDate = parseSingleDate(cur.rawDate, defaultYear);
-      if (!parsedDate) {
+      const parsedDate = parseSingleDate(cur.rawDate);
+      if (!parsedDate.ok) {
         return {
           kind: 'INVALID_SYNTAX',
           command: 'xnb',
-          message: `Ngày nghỉ bù "${cur.rawDate}" không hợp lệ.\n${USAGE_HINTS['xnb']}`,
+          message: `${formatDateParseError(parsedDate, 'Ngày nghỉ bù')}\n${USAGE_HINTS['xnb']}`,
         };
       }
 
@@ -1027,12 +1019,12 @@ function parseZaloCompLeaveCommand(
   } else {
     for (let i = 0; i < dateMatches.length; i += 1) {
       const cur = dateMatches[i]!;
-      const parsedDate = parseSingleDate(cur.rawDate, defaultYear);
-      if (!parsedDate) {
+      const parsedDate = parseSingleDate(cur.rawDate);
+      if (!parsedDate.ok) {
         return {
           kind: 'INVALID_SYNTAX',
           command: 'xnb',
-          message: `Ngày nghỉ bù "${cur.rawDate}" không hợp lệ.\n${USAGE_HINTS['xnb']}`,
+          message: `${formatDateParseError(parsedDate, 'Ngày nghỉ bù')}\n${USAGE_HINTS['xnb']}`,
         };
       }
 
@@ -1127,10 +1119,18 @@ export function parseZaloLeaveCommand(
 ): ZaloParseResult {
   const stripped = stripBotMentionPrefix(rawText, opts.botNames ?? []);
   if (/^\/?(?:baocaongaybs|baocaongay|bc)(?:\s|:|$)/i.test(stripped)) {
-    return parseZaloWorkReportBlock(stripped, opts, { parseSingleDate, parseEmployeeRefList });
+    return parseZaloWorkReportBlock(stripped, opts, {
+      parseSingleDate,
+      formatDateParseError,
+      parseEmployeeRefList,
+    });
   }
   if (/^\/?(?:kehoachngaybs|kehoachngay|khbs|kh)(?:\s|:|$)/i.test(stripped)) {
-    return parseZaloDailyPlanBlock(stripped, opts, { parseSingleDate, parseEmployeeRefList });
+    return parseZaloDailyPlanBlock(stripped, opts, {
+      parseSingleDate,
+      formatDateParseError,
+      parseEmployeeRefList,
+    });
   }
   const cmdMatch =
     /^\/?(xnt|xnp|xnol|xnb|xnl|xnbl|xnbt|xnbh|xnts|xnct|xbl|xbt|xbh|xts|xct|xl|dk|hd|intro|dc|huy|tracuu|tc)(?:[:.,;!?]+\s*([\s\S]*)|\s+([\s\S]*)|$)$/i.exec(
@@ -1173,19 +1173,19 @@ export function parseZaloLeaveCommand(
   }
 
   if (command === 'dc') {
-    return parseZaloAmendCommand(rest, opts);
+    return parseZaloAmendCommand(rest);
   }
 
   if (command === 'huy') {
-    return parseZaloCancelCommand(rest, opts);
+    return parseZaloCancelCommand(rest);
   }
 
   if (command === 'tc') {
-    return parseZaloOvertimeCommand(rest, opts);
+    return parseZaloOvertimeCommand(rest);
   }
 
   if (command === 'xnb') {
-    return parseZaloCompLeaveCommand(rest, opts);
+    return parseZaloCompLeaveCommand(rest);
   }
 
   if (command === 'dk') {
@@ -1260,14 +1260,23 @@ export function parseZaloLeaveCommand(
     const leadingLen = dm[0].length - dm[1]!.length;
     const startIdx = dm.index + leadingLen;
     const endIdx = startIdx + dm[1]!.length;
-    dateMatches.push({ rawDate: dm[1]!, startIdx, endIdx });
+    const rawDate = dm[1]!;
+    // Do not misread half-day session shorthand ("1/2 sáng", "1/2 chiều") after a date as a date token
+    if (
+      dateMatches.length > 0 &&
+      /^1\s*\/\s*2$/.test(rawDate) &&
+      /^\s*(?:s[áa]ng|chi[ềe]u)(?=[\s.,:;!?+()[\]]|$)/i.test(beforeReason.slice(endIdx))
+    ) {
+      continue;
+    }
+    dateMatches.push({ rawDate, startIdx, endIdx });
   }
 
   if (dateMatches.length === 0) {
     return {
       kind: 'INVALID_SYNTAX',
       command,
-      message: `Thiếu hoặc sai định dạng ngày nghỉ (dùng DD/MM, DD/MM-DD/MM hoặc DD/MM,DD/MM).\n${USAGE_HINTS[command]}`,
+      message: `Thiếu hoặc sai định dạng ngày nghỉ (bắt buộc nhập đủ Ngày/Tháng/Năm, vd: 1/1/27, 30/12/26-02/01/27 hoặc 1/1/27,2/1/27).\n${USAGE_HINTS[command]}`,
     };
   }
 
@@ -1283,19 +1292,16 @@ export function parseZaloLeaveCommand(
     };
   }
 
-  const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
-  const defaultYear = yearOf(today);
-
   const rawEntries: Array<{ startDate: string; endDate: string; explicitSession: LeaveSession | null }> = [];
   for (let i = 0; i < dateMatches.length; i += 1) {
     const cur = dateMatches[i]!;
     const normalizedDate = cur.rawDate.replace(/\s*[-–—]\s*/, '-').trim();
-    const parsedRange = parseDateOrRange(normalizedDate, defaultYear);
-    if (!parsedRange) {
+    const parsedRange = parseDateOrRange(normalizedDate);
+    if (!parsedRange.ok) {
       return {
         kind: 'INVALID_SYNTAX',
         command,
-        message: `Ngày nghỉ "${cur.rawDate}" không hợp lệ (dùng định dạng DD/MM, DD/MM-DD/MM hoặc DD/MM,DD/MM).\n${USAGE_HINTS[command]}`,
+        message: `${formatDateParseError(parsedRange, 'Ngày nghỉ')}\n${USAGE_HINTS[command]}`,
       };
     }
 

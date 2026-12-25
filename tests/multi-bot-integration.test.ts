@@ -83,7 +83,7 @@ describe('Task 07.3 – Multi-Bot Polling, Department Routing & Role-Based Templ
         messageId: 'msg-it-1',
         groupId: 'zgr-it-01',
         userId: 'zuser-it-1',
-        text: 'xnp IT001 25/11 Lý do: Khám sức khỏe',
+        text: 'xnp IT001 25/11/26 Lý do: Khám sức khỏe',
       }),
     ];
     const hcnsQueue: Array<ZaloWebhookEvent | null> = [
@@ -91,7 +91,7 @@ describe('Task 07.3 – Multi-Bot Polling, Department Routing & Role-Based Templ
         messageId: 'msg-hcns-1',
         groupId: 'zgr-hcns-01',
         userId: 'zuser-hcns-1',
-        text: 'xnp HR001 26/11 Lý do: Việc gia đình',
+        text: 'xnp HR001 26/11/26 Lý do: Việc gia đình',
       }),
     ];
 
@@ -255,7 +255,7 @@ describe('Task 07.3 – Multi-Bot Polling, Department Routing & Role-Based Templ
         messageId: 'msg-it-wrong-dept',
         groupId: 'zgr-it-01',
         userId: 'zuser-hcns-1',
-        text: 'xnp HR001 27/11 Lý do: Nhầm nhóm',
+        text: 'xnp HR001 27/11/26 Lý do: Nhầm nhóm',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -366,7 +366,7 @@ describe('Task 07.3 – Multi-Bot Polling, Department Routing & Role-Based Templ
         messageId: 'msg-wh-leave-cross-bot',
         groupId: 'zgr-it-01',
         userId: 'zuser-hr001-on-bot-it',
-        text: 'xnp Trần Thị HCNS 28/11 Lý do: Test multi-bot link',
+        text: 'xnp Trần Thị HCNS 28/11/26 Lý do: Test multi-bot link',
       }),
     });
     expect(crossBotLeaveRes.statusCode).toBe(200);

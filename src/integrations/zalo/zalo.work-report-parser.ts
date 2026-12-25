@@ -1,5 +1,6 @@
-import { addDaysIso, todayIn, yearOf } from '../../domain/calendar.js';
+import { addDaysIso, todayIn } from '../../domain/calendar.js';
 import type {
+  ParsedSingleDateResult,
   ParsedZaloDailyPlanCommand,
   ParsedZaloWorkReportCommand,
   ZaloCommandParserOptions,
@@ -7,18 +8,19 @@ import type {
 } from './zalo.parser.js';
 
 export interface WorkReportParserHelpers {
-  parseSingleDate: (raw: string, defaultYear: number) => { iso: string; explicitYear: boolean } | null;
+  parseSingleDate: (raw: string) => ParsedSingleDateResult;
+  formatDateParseError: (res: Exclude<ParsedSingleDateResult, { ok: true }>, label?: string) => string;
   parseEmployeeRefList: (rawRefs: string) => string[] | { error: string };
 }
 
 const HINT_BC =
-  'Mẫu đúng:\nbaocaongay [Tên Tổ] [Ngày]:\n[Công việc 1], [Phần trăm hoàn thành]\n[Công việc 2]\n(Không ghi % mặc định là 100%; không cần ghi tên người)';
+  'Mẫu đúng:\nbaocaongay [Tên Tổ] [Ngày/Tháng/Năm (bỏ trống = hôm nay)]:\n[Công việc 1], [Phần trăm hoàn thành]\n[Công việc 2]\nVí dụ: baocaongay Tổ Máy 28/12/26:\n(Nếu ghi ngày thì bắt buộc đủ năm; không ghi % mặc định là 100%; không cần ghi tên người)';
 const HINT_BAOCAONGAYBS =
-  'Mẫu đúng:\nbaocaongaybs [Tên Tổ] [Ngày]:\n[Công việc bổ sung], [Phần trăm hoàn thành]\n(Không ghi % mặc định là 100%; không cần ghi tên người)';
+  'Mẫu đúng:\nbaocaongaybs [Tên Tổ] [Ngày/Tháng/Năm (bỏ trống = hôm nay)]:\n[Công việc bổ sung], [Phần trăm hoàn thành]\nVí dụ: baocaongaybs Tổ Máy 28/12/26:\n(Nếu ghi ngày thì bắt buộc đủ năm; không ghi % mặc định là 100%; không cần ghi tên người)';
 const HINT_KH =
-  'Mẫu đúng:\nkehoachngay [Tên Tổ] [Ngày]:\n[Người 1], [Người 2]: [Công việc 1]; [Công việc 2]; [Công việc 3]\nVí dụ: Minh, An: Cắt green 18 hố, 4 green tập; Cắt bc35 sườn hồ; Cào mép bunker\n(Tách các ca bằng dấu ";". 1 CV → cả ngày; 2 CV → sáng CV1, ca 2 & chiều CV2; 3 CV → điền đủ 3 ca. Bắt buộc có dấu ":")';
+  'Mẫu đúng:\nkehoachngay [Tên Tổ] [Ngày/Tháng/Năm (bỏ trống = ngày mai)]:\n[Người 1], [Người 2]: [Công việc 1]; [Công việc 2]; [Công việc 3]\nVí dụ: kehoachngay Tổ Máy 29/12/26:\nMinh, An: Cắt green 18 hố, 4 green tập; Cắt bc35 sườn hồ; Cào mép bunker\n(Nếu ghi ngày thì bắt buộc đủ năm. Tách các ca bằng dấu ";". 1 CV → cả ngày; 2 CV → sáng CV1, ca 2 & chiều CV2; 3 CV → điền đủ 3 ca. Bắt buộc có dấu ":")';
 const HINT_KHBS =
-  'Mẫu đúng:\nkehoachngaybs [Tên Tổ] [Ngày]:\n[Người 1], [Người 2]: [Công việc 1]; [Công việc 2]; [Công việc 3]\n(Tách các ca bằng dấu ";". 1 CV → cả ngày; 2 CV → sáng CV1, ca 2 & chiều CV2; 3 CV → điền đủ 3 ca. Bắt buộc có dấu ":")';
+  'Mẫu đúng:\nkehoachngaybs [Tên Tổ] [Ngày/Tháng/Năm (bỏ trống = ngày mai)]:\n[Người 1], [Người 2]: [Công việc 1]; [Công việc 2]; [Công việc 3]\nVí dụ: kehoachngaybs Tổ Máy 29/12/26:\n(Nếu ghi ngày thì bắt buộc đủ năm. Tách các ca bằng dấu ";". 1 CV → cả ngày; 2 CV → sáng CV1, ca 2 & chiều CV2; 3 CV → điền đủ 3 ca. Bắt buộc có dấu ":")';
 
 export const WORK_REPORT_USAGE_HINTS = {
   bc: HINT_BC,
@@ -262,9 +264,12 @@ function parseDoneWorkReportLine(
 
 function extractHeaderTeamAndDate(
   rawHeaderRest: string,
-  defaultYear: number,
   parseSingleDate: WorkReportParserHelpers['parseSingleDate'],
-): { teamHint: string | null; isoDate: string | null; invalidRaw?: string } {
+): {
+  teamHint: string | null;
+  isoDate: string | null;
+  dateError?: Exclude<ParsedSingleDateResult, { ok: true }>;
+} {
   const headerRest = rawHeaderRest
     .replace(/^\s*[:.,;!?]+\s*/, '')
     .replace(/\s*[:.,;!?]+\s*$/, '')
@@ -277,9 +282,9 @@ function extractHeaderTeamAndDate(
     );
   if (dateAtEnd) {
     const rawDate = dateAtEnd[1]!.replace(/\s*\/\s*/g, '/');
-    const parsed = parseSingleDate(rawDate, defaultYear);
-    if (!parsed) {
-      return { teamHint: null, isoDate: null, invalidRaw: rawDate };
+    const parsed = parseSingleDate(rawDate);
+    if (!parsed.ok) {
+      return { teamHint: null, isoDate: null, dateError: parsed };
     }
     const hint = headerRest.slice(0, dateAtEnd.index).replace(/\s*[:.,-]+\s*$/, '').trim();
     return { teamHint: hint || null, isoDate: parsed.iso };
@@ -291,16 +296,20 @@ function extractHeaderTeamAndDate(
     );
   if (dateAtStart) {
     const rawDate = dateAtStart[1]!.replace(/\s*\/\s*/g, '/');
-    const parsed = parseSingleDate(rawDate, defaultYear);
-    if (!parsed) {
-      return { teamHint: null, isoDate: null, invalidRaw: rawDate };
+    const parsed = parseSingleDate(rawDate);
+    if (!parsed.ok) {
+      return { teamHint: null, isoDate: null, dateError: parsed };
     }
     const hint = (dateAtStart[2] ?? '').replace(/^\s*[:.,-]+\s*/, '').trim();
     return { teamHint: hint || null, isoDate: parsed.iso };
   }
 
   if (/^(?:ng[àa]y\s+)?\d+\s*\/\s*\d+/i.test(headerRest)) {
-    return { teamHint: null, isoDate: null, invalidRaw: headerRest };
+    return {
+      teamHint: null,
+      isoDate: null,
+      dateError: { ok: false, code: 'INVALID_DATE', raw: headerRest },
+    };
   }
 
   return { teamHint: headerRest, isoDate: null };
@@ -328,17 +337,15 @@ export function parseZaloWorkReportBlock(
   const isSupplement = command === 'baocaongaybs';
 
   const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
-  const defaultYear = yearOf(today);
   const headerParsed = extractHeaderTeamAndDate(
     cmdMatch?.[2] ?? '',
-    defaultYear,
     helpers.parseSingleDate,
   );
-  if (headerParsed.invalidRaw) {
+  if (headerParsed.dateError) {
     return {
       kind: 'INVALID_SYNTAX',
       command,
-      message: `Ngày báo cáo "${headerParsed.invalidRaw}" không hợp lệ.\n${WORK_REPORT_USAGE_HINTS[command]}`,
+      message: `${helpers.formatDateParseError(headerParsed.dateError, 'Ngày báo cáo')}\n${WORK_REPORT_USAGE_HINTS[command]}`,
     };
   }
   const reportDate = headerParsed.isoDate ?? today;
@@ -429,7 +436,7 @@ function splitSemicolonTasks(raw: string): string[] {
 export function parseZaloDailyPlanBlock(
   fullStrippedText: string,
   opts: ZaloCommandParserOptions,
-  helpers: Pick<WorkReportParserHelpers, 'parseSingleDate'> &
+  helpers: Pick<WorkReportParserHelpers, 'parseSingleDate' | 'formatDateParseError'> &
     Partial<Pick<WorkReportParserHelpers, 'parseEmployeeRefList'>>,
 ): ZaloParseResult {
   const nonEmptyLines = fullStrippedText
@@ -450,17 +457,15 @@ export function parseZaloDailyPlanBlock(
   const isSupplement = command === 'kehoachngaybs' || command === 'khbs';
 
   const today = todayIn(opts.businessTimezone, opts.now ?? new Date());
-  const defaultYear = yearOf(today);
   const headerParsed = extractHeaderTeamAndDate(
     cmdMatch?.[2] ?? '',
-    defaultYear,
     helpers.parseSingleDate,
   );
-  if (headerParsed.invalidRaw) {
+  if (headerParsed.dateError) {
     return {
       kind: 'INVALID_SYNTAX',
       command,
-      message: `Ngày kế hoạch "${headerParsed.invalidRaw}" không hợp lệ.\n${WORK_REPORT_USAGE_HINTS[command]}`,
+      message: `${helpers.formatDateParseError(headerParsed.dateError, 'Ngày kế hoạch')}\n${WORK_REPORT_USAGE_HINTS[command]}`,
     };
   }
   const planDate = headerParsed.isoDate ?? addDaysIso(today, 1);

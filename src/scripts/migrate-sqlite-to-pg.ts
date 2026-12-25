@@ -1,8 +1,11 @@
 import 'dotenv/config';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import pg from 'pg';
+import { openDatabase } from '../database/connection.js';
+import { MIGRATIONS, runMigrations } from '../database/migrations/index.js';
 import {
   SupabaseStorageAdapter,
   XLSX_CONTENT_TYPE,
@@ -45,6 +48,8 @@ const MIGRATION_TABLES = [
   'weekly_maintenance_reports',
 ] as const;
 
+const TARGET_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
+
 const TEMPLATE_TABLE_CONFIG: Array<{
   table: string;
   keyPrefix: string;
@@ -74,71 +79,170 @@ const TEMPLATE_TABLE_CONFIG: Array<{
 
 function getArgValue(name: string): string | undefined {
   const prefix = `--${name}=`;
-  const found = process.argv.find((a) => a.startsWith(prefix));
-  return found ? found.slice(prefix.length) : undefined;
+  const eqMatch = process.argv.find((a) => a.startsWith(prefix));
+  if (eqMatch) return eqMatch.slice(prefix.length);
+
+  const flag = `--${name}`;
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length && !process.argv[idx + 1]!.startsWith('--')) {
+    return process.argv[idx + 1];
+  }
+  return undefined;
 }
 
 function quoteIdent(ident: string): string {
   return `"${ident.replace(/"/g, '""')}"`;
 }
 
-async function migrateTemplatesToSupabase(params: {
-  sqlite: Database.Database;
-  pgClient: pg.PoolClient;
-  dataDir: string;
-  storage: SupabaseStorageAdapter;
-  dryRun: boolean;
-}): Promise<void> {
-  console.log('\n=== Uploading master Excel templates to Supabase Storage ===');
+function readSchemaVersion(sqlite: Database.Database): number {
+  const exists = sqlite
+    .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name = 'schema_migrations'")
+    .get();
+  if (!exists) return 0;
+  const row = sqlite.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as {
+    v: number | null;
+  };
+  return row.v ?? 0;
+}
+
+function copySqliteTrioToTemp(sourceDbPath: string): { tempDir: string; tempDbPath: string } {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-baoduong-migrate-'));
+  const baseName = path.basename(sourceDbPath);
+  const tempDbPath = path.join(tempDir, baseName);
+  fs.copyFileSync(sourceDbPath, tempDbPath);
+  for (const suffix of ['-wal', '-shm']) {
+    const sidecar = `${sourceDbPath}${suffix}`;
+    if (fs.existsSync(sidecar)) {
+      fs.copyFileSync(sidecar, `${tempDbPath}${suffix}`);
+    }
+  }
+  return { tempDir, tempDbPath };
+}
+
+/**
+ * Resolves a template file path against `sourceDir` even if the DB stores an absolute
+ * path from another machine (Windows `D:\...\data\...` or WSL `/mnt/d/.../data/...`).
+ */
+function resolveTemplateFromSourceDir(
+  storedPath: string | null | undefined,
+  sourceDir: string,
+  localRootSubdir: string,
+): string | null {
+  if (!storedPath || !storedPath.trim()) return null;
+  const trimmed = storedPath.trim();
+  if (trimmed.startsWith('supabase://')) return null;
+
+  // 1. Try extracting the relative subpath after the last `/data/` or `\data\` segment.
+  const dataSegmentMatches = [...trimmed.matchAll(/[/\\]data[/\\](.+)$/gi)];
+  if (dataSegmentMatches.length > 0) {
+    const lastMatch = dataSegmentMatches[dataSegmentMatches.length - 1]!;
+    const rel = lastMatch[1]!.replace(/[/\\]+/g, path.sep);
+    const candidate = path.resolve(sourceDir, rel);
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  // 2. Fallback to existing verbatim / cross-platform / basename search under sourceDir.
+  const allowedRoot = path.resolve(sourceDir, localRootSubdir);
+  const searchDirs = [allowedRoot];
+  if (fs.existsSync(allowedRoot)) {
+    for (const entry of fs.readdirSync(allowedRoot, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        searchDirs.push(path.join(allowedRoot, entry.name));
+      }
+    }
+  }
+  return resolveExistingStoragePath(trimmed, searchDirs);
+}
+
+interface ResolvedTemplateItem {
+  table: string;
+  id: string;
+  originalFileName: string;
+  storedPath: string;
+  localPath: string | null;
+  storageKey: string | null;
+}
+
+function collectTemplates(sqlite: Database.Database, sourceDir: string): ResolvedTemplateItem[] {
+  const items: ResolvedTemplateItem[] = [];
   for (const cfg of TEMPLATE_TABLE_CONFIG) {
-    const exists = params.sqlite
+    const exists = sqlite
       .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?")
       .get(cfg.table);
     if (!exists) continue;
 
-    const rows = params.sqlite
+    const rows = sqlite
       .prepare(`SELECT id, file_path, original_file_name FROM ${cfg.table}`)
       .all() as Array<{ id: string; file_path: string; original_file_name: string }>;
 
-    const allowedRoot = path.resolve(params.dataDir, cfg.localRootSubdir);
-    const searchDirs = [allowedRoot];
-    if (fs.existsSync(allowedRoot)) {
-      for (const entry of fs.readdirSync(allowedRoot, { withFileTypes: true })) {
-        if (entry.isDirectory()) {
-          searchDirs.push(path.join(allowedRoot, entry.name));
-        }
-      }
-    }
     for (const row of rows) {
-      const localPath = resolveExistingStoragePath(row.file_path, searchDirs);
-      if (!localPath || !fs.existsSync(localPath)) {
-        console.warn(`  [SKIP] ${cfg.table} (${row.id}): local file not found (${row.file_path})`);
-        continue;
-      }
-      const ext = path.extname(localPath) || '.xlsx';
-      const key = `${cfg.keyPrefix}/${row.id}${ext}`;
-      if (params.dryRun) {
-        console.log(`  [DRY-RUN] Would upload ${localPath} -> ${key}`);
-        continue;
-      }
-      const buf = fs.readFileSync(localPath);
-      const ref = await params.storage.put(key, buf, XLSX_CONTENT_TYPE);
-      await params.pgClient.query(
-        `UPDATE ${quoteIdent(cfg.table)} SET file_path = $1 WHERE id = $2`,
-        [ref, row.id],
-      );
-      console.log(`  [OK] ${cfg.table} (${row.original_file_name}) -> ${ref}`);
+      const localPath = resolveTemplateFromSourceDir(row.file_path, sourceDir, cfg.localRootSubdir);
+      const ext = localPath ? path.extname(localPath) || '.xlsx' : '.xlsx';
+      items.push({
+        table: cfg.table,
+        id: row.id,
+        originalFileName: row.original_file_name,
+        storedPath: row.file_path,
+        localPath,
+        storageKey: localPath ? `${cfg.keyPrefix}/${row.id}${ext}` : null,
+      });
     }
   }
+  return items;
+}
+
+async function uploadTemplatesToSupabase(params: {
+  items: ResolvedTemplateItem[];
+  pgClient: pg.PoolClient;
+  storage: SupabaseStorageAdapter;
+}): Promise<{ uploaded: number; missing: number }> {
+  console.log('\n=== Uploading master Excel templates to Supabase Storage ===');
+  let uploaded = 0;
+  let missing = 0;
+
+  for (const item of params.items) {
+    if (!item.localPath || !item.storageKey || !fs.existsSync(item.localPath)) {
+      missing += 1;
+      console.warn(`  [MISSING] ${item.table} (${item.id}): ${item.storedPath}`);
+      continue;
+    }
+    const buf = fs.readFileSync(item.localPath);
+    const ref = await params.storage.put(item.storageKey, buf, XLSX_CONTENT_TYPE);
+    await params.pgClient.query(
+      `UPDATE ${quoteIdent(item.table)} SET file_path = $1 WHERE id = $2`,
+      [ref, item.id],
+    );
+    uploaded += 1;
+    console.log(`  [OK] ${item.table} (${item.originalFileName}) -> ${ref}`);
+  }
+
+  return { uploaded, missing };
 }
 
 async function main(): Promise<void> {
   const dryRun = process.argv.includes('--dry-run');
   const skipTemplates = process.argv.includes('--skip-templates');
-  const sqlitePath = path.resolve(
-    getArgValue('sqlite') ?? process.env.DATABASE_PATH ?? './data/hrmb.db',
+  const replaceMode = process.argv.includes('--replace');
+  const confirmReplace = process.argv.includes('--confirm-replace');
+
+  if (replaceMode && !confirmReplace && !dryRun) {
+    console.error(
+      'Refusing to run --replace without --confirm-replace.\n' +
+        'This will TRUNCATE all tables in PostgreSQL and replace them with data from the source SQLite DB.\n' +
+        'Run with --dry-run first, then: --replace --confirm-replace',
+    );
+    process.exit(1);
+  }
+
+  const explicitSourceDir = getArgValue('source-dir');
+  const explicitSqlite = getArgValue('sqlite');
+  const sourceDir = path.resolve(
+    explicitSourceDir ??
+      (explicitSqlite ? path.dirname(explicitSqlite) : path.dirname(process.env.DATABASE_PATH ?? './data/hrmb.db')),
   );
-  const dataDir = path.dirname(sqlitePath);
+  const sqlitePath = path.resolve(explicitSqlite ?? path.join(sourceDir, 'hrmb.db'));
   const databaseUrl = getArgValue('pg') ?? process.env.DATABASE_URL;
 
   if (!fs.existsSync(sqlitePath)) {
@@ -148,121 +252,207 @@ async function main(): Promise<void> {
   if (!dryRun && !databaseUrl) {
     console.error(
       'Missing DATABASE_URL (PostgreSQL connection string).\n' +
-        'Usage: npx tsx src/scripts/migrate-sqlite-to-pg.ts [--dry-run] [--sqlite=./data/hrmb.db] [--pg=postgres://...]',
+        'Usage: npx tsx src/scripts/migrate-sqlite-to-pg.ts [--dry-run] [--source-dir=./data] [--sqlite=./data/hrmb.db] [--replace --confirm-replace]',
     );
     process.exit(1);
   }
 
-  console.log(`Source SQLite : ${sqlitePath}`);
-  console.log(`Mode          : ${dryRun ? 'DRY-RUN (no writes)' : 'LIVE MIGRATION'}`);
+  const walExists = fs.existsSync(`${sqlitePath}-wal`);
+  const shmExists = fs.existsSync(`${sqlitePath}-shm`);
+  console.log(`Source Dir    : ${sourceDir}`);
+  console.log(`Source SQLite : ${sqlitePath}${walExists || shmExists ? ` (WAL=${walExists}, SHM=${shmExists})` : ''}`);
+  console.log(
+    `Mode          : ${dryRun ? 'DRY-RUN (no writes)' : replaceMode ? 'LIVE REPLACE (TRUNCATE + full re-import)' : 'LIVE MERGE (ON CONFLICT DO NOTHING)'}`,
+  );
 
-  const sqlite = new Database(sqlitePath, { readonly: true });
-
-  if (dryRun) {
-    console.log('\n=== Row count preview ===');
-    for (const table of MIGRATION_TABLES) {
-      const exists = sqlite
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?")
-        .get(table);
-      if (!exists) continue;
-      const { c } = sqlite.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number };
-      console.log(`  ${table.padEnd(32)} ${String(c).padStart(7)} rows`);
-    }
-    sqlite.close();
-    return;
-  }
-
-  const pool = new pg.Pool({
-    connectionString: databaseUrl,
-    ssl: { rejectUnauthorized: false },
-  });
-  const pgClient = await pool.connect();
+  // Always inspect via temp copy if schema upgrade is needed (never touch source files!).
+  let tempDirToClean: string | null = null;
+  let sqlite: Database.Database | null = null;
 
   try {
-    console.log('\n=== Migrating tables into Supabase PostgreSQL ===');
-    await pgClient.query('BEGIN');
+    const inspectDb = new Database(sqlitePath, { readonly: true });
+    const sourceVersion = readSchemaVersion(inspectDb);
+    inspectDb.close();
 
-    const summary: Array<{ table: string; sqliteCount: number; pgCount: number }> = [];
+    console.log(`Schema version: source=${sourceVersion}, target=${TARGET_SCHEMA_VERSION}`);
+    let effectiveSqlitePath = sqlitePath;
 
-    for (const table of MIGRATION_TABLES) {
-      const exists = sqlite
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?")
-        .get(table);
-      if (!exists) continue;
+    if (sourceVersion < TARGET_SCHEMA_VERSION) {
+      if (dryRun) {
+        console.warn(
+          `[WARN] Source DB schema version is ${sourceVersion} (< ${TARGET_SCHEMA_VERSION}). ` +
+            'During live migration, a temporary copy in os.tmpdir() will be upgraded automatically without modifying the source file.',
+        );
+      } else {
+        const temp = copySqliteTrioToTemp(sqlitePath);
+        tempDirToClean = temp.tempDir;
+        effectiveSqlitePath = temp.tempDbPath;
+        console.log(`Upgrading temp copy (${effectiveSqlitePath}) from v${sourceVersion} -> v${TARGET_SCHEMA_VERSION}...`);
+        const upgradeConn = openDatabase(effectiveSqlitePath);
+        try {
+          const migResult = runMigrations(upgradeConn);
+          console.log(
+            `  [OK] Applied migrations: [${migResult.applied.join(', ')}], currentVersion=${migResult.currentVersion}`,
+          );
+        } finally {
+          upgradeConn.close();
+        }
+      }
+    }
 
-      const sqliteRows = sqlite.prepare(`SELECT * FROM ${table}`).all() as Array<
-        Record<string, unknown>
-      >;
-      if (sqliteRows.length === 0) {
-        summary.push({ table, sqliteCount: 0, pgCount: 0 });
-        continue;
+    sqlite = new Database(effectiveSqlitePath, { readonly: true });
+
+    if (dryRun) {
+      console.log('\n=== Row count preview ===');
+      for (const table of MIGRATION_TABLES) {
+        const exists = sqlite
+          .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?")
+          .get(table);
+        if (!exists) {
+          console.log(`  ${table.padEnd(32)} (table not in source DB — will be created by temp upgrade)`);
+          continue;
+        }
+        const { c } = sqlite.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number };
+        console.log(`  ${table.padEnd(32)} ${String(c).padStart(7)} rows`);
       }
 
-      const columns = Object.keys(sqliteRows[0]!);
-      const colListSql = columns.map(quoteIdent).join(', ');
-      const batchSize = 100;
+      const templates = collectTemplates(sqlite, sourceDir);
+      console.log('\n=== Master Excel templates check ===');
+      let foundCount = 0;
+      let missingCount = 0;
+      for (const item of templates) {
+        if (item.localPath && item.storageKey) {
+          foundCount += 1;
+          console.log(`  [FOUND]   ${item.table} (${item.originalFileName}) -> ${item.localPath}  =>  ${item.storageKey}`);
+        } else {
+          missingCount += 1;
+          console.warn(`  [MISSING] ${item.table} (${item.id}): ${item.storedPath}`);
+        }
+      }
+      console.log(`\nTemplates summary: found=${foundCount}, missing=${missingCount}, total=${templates.length}`);
+      return;
+    }
 
-      for (let i = 0; i < sqliteRows.length; i += batchSize) {
-        const chunk = sqliteRows.slice(i, i + batchSize);
-        const values: unknown[] = [];
-        const tuples = chunk.map((row, rIdx) => {
-          const placeholders = columns.map((col, cIdx) => {
-            values.push(row[col] ?? null);
-            return `$${rIdx * columns.length + cIdx + 1}`;
+    const templateItems = collectTemplates(sqlite, sourceDir);
+
+    const pool = new pg.Pool({
+      connectionString: databaseUrl,
+      ssl: { rejectUnauthorized: false },
+    });
+    const pgClient = await pool.connect();
+
+    try {
+      await pgClient.query('BEGIN');
+
+      if (replaceMode) {
+        console.log('\n=== Truncating existing PostgreSQL tables (RESTART IDENTITY CASCADE) ===');
+        const { rows: existingPgTables } = await pgClient.query<{ tablename: string }>(
+          "SELECT tablename FROM pg_tables WHERE schemaname = 'public'",
+        );
+        const pgTableSet = new Set(existingPgTables.map((r) => r.tablename));
+        const tablesToTruncate = MIGRATION_TABLES.filter((t) => pgTableSet.has(t));
+        if (tablesToTruncate.length > 0) {
+          await pgClient.query(
+            `TRUNCATE TABLE ${tablesToTruncate.map(quoteIdent).join(', ')} RESTART IDENTITY CASCADE`,
+          );
+          console.log(`  [OK] Truncated ${tablesToTruncate.length} tables.`);
+        }
+      }
+
+      console.log('\n=== Migrating tables into Supabase PostgreSQL ===');
+      const summary: Array<{ table: string; sqliteCount: number; pgCount: number }> = [];
+
+      for (const table of MIGRATION_TABLES) {
+        const exists = sqlite
+          .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?")
+          .get(table);
+        if (!exists) continue;
+
+        const sqliteRows = sqlite.prepare(`SELECT * FROM ${table}`).all() as Array<
+          Record<string, unknown>
+        >;
+        if (sqliteRows.length === 0) {
+          summary.push({ table, sqliteCount: 0, pgCount: 0 });
+          continue;
+        }
+
+        const columns = Object.keys(sqliteRows[0]!);
+        const colListSql = columns.map(quoteIdent).join(', ');
+        const batchSize = 100;
+        const onConflictSql = replaceMode ? '' : ' ON CONFLICT DO NOTHING';
+
+        for (let i = 0; i < sqliteRows.length; i += batchSize) {
+          const chunk = sqliteRows.slice(i, i + batchSize);
+          const values: unknown[] = [];
+          const tuples = chunk.map((row, rIdx) => {
+            const placeholders = columns.map((col, cIdx) => {
+              values.push(row[col] ?? null);
+              return `$${rIdx * columns.length + cIdx + 1}`;
+            });
+            return `(${placeholders.join(', ')})`;
           });
-          return `(${placeholders.join(', ')})`;
-        });
 
-        await pgClient.query(
-          `INSERT INTO ${quoteIdent(table)} (${colListSql}) VALUES ${tuples.join(', ')} ON CONFLICT DO NOTHING`,
-          values,
+          await pgClient.query(
+            `INSERT INTO ${quoteIdent(table)} (${colListSql}) VALUES ${tuples.join(', ')}${onConflictSql}`,
+            values,
+          );
+        }
+
+        const { rows: countRows } = await pgClient.query<{ c: string }>(
+          `SELECT COUNT(*)::text AS c FROM ${quoteIdent(table)}`,
+        );
+        const pgCount = Number(countRows[0]?.c ?? 0);
+        summary.push({ table, sqliteCount: sqliteRows.length, pgCount });
+        console.log(
+          `  [OK] ${table.padEnd(32)} sqlite=${String(sqliteRows.length).padStart(6)}  pg=${String(pgCount).padStart(6)}`,
         );
       }
 
-      const { rows: countRows } = await pgClient.query<{ c: string }>(
-        `SELECT COUNT(*)::text AS c FROM ${quoteIdent(table)}`,
-      );
-      const pgCount = Number(countRows[0]?.c ?? 0);
-      summary.push({ table, sqliteCount: sqliteRows.length, pgCount });
-      console.log(
-        `  [OK] ${table.padEnd(32)} sqlite=${String(sqliteRows.length).padStart(6)}  pg=${String(pgCount).padStart(6)}`,
-      );
-    }
+      if (
+        !skipTemplates &&
+        process.env.SUPABASE_URL?.trim() &&
+        process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
+      ) {
+        const storage = new SupabaseStorageAdapter({
+          supabaseUrl: process.env.SUPABASE_URL,
+          serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+          bucket: process.env.SUPABASE_STORAGE_BUCKET?.trim() || 'bot-baoduong-templates',
+        });
+        const tplStats = await uploadTemplatesToSupabase({
+          items: templateItems,
+          pgClient,
+          storage,
+        });
+        console.log(
+          `Templates uploaded: ${tplStats.uploaded}/${templateItems.length} (missing: ${tplStats.missing})`,
+        );
+      } else if (!skipTemplates) {
+        console.log(
+          '\n[NOTE] SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not set — skipped uploading template .xlsx files.',
+        );
+      }
 
-    if (
-      !skipTemplates &&
-      process.env.SUPABASE_URL?.trim() &&
-      process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
-    ) {
-      const storage = new SupabaseStorageAdapter({
-        supabaseUrl: process.env.SUPABASE_URL,
-        serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
-        bucket: process.env.SUPABASE_STORAGE_BUCKET?.trim() || 'bot-baoduong-templates',
-      });
-      await migrateTemplatesToSupabase({
-        sqlite,
-        pgClient,
-        dataDir,
-        storage,
-        dryRun: false,
-      });
-    } else if (!skipTemplates) {
-      console.log(
-        '\n[NOTE] SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not set — skipped uploading template .xlsx files.',
+      const { rows: pgVersionRows } = await pgClient.query<{ v: number | null }>(
+        'SELECT MAX(version) AS v FROM schema_migrations',
       );
+      await pgClient.query('COMMIT');
+      console.log('\nMigration committed successfully!');
+      console.log(
+        `Migrated ${summary.length} tables. PostgreSQL schema_migrations version = ${pgVersionRows[0]?.v ?? 0}.`,
+      );
+    } catch (err) {
+      await pgClient.query('ROLLBACK').catch(() => undefined);
+      console.error('\nMigration FAILED — rolled back transaction cleanly.');
+      throw err;
+    } finally {
+      pgClient.release();
+      await pool.end();
     }
-
-    await pgClient.query('COMMIT');
-    console.log('\nMigration committed successfully!');
-    console.log(`Migrated ${summary.length} tables.`);
-  } catch (err) {
-    await pgClient.query('ROLLBACK');
-    console.error('\nMigration FAILED — rolled back transaction cleanly.');
-    throw err;
   } finally {
-    pgClient.release();
-    await pool.end();
-    sqlite.close();
+    sqlite?.close();
+    if (tempDirToClean) {
+      fs.rmSync(tempDirToClean, { recursive: true, force: true });
+    }
   }
 }
 

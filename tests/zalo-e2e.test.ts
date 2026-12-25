@@ -263,7 +263,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     const res1 = await sendWebhook(
       makeWebhookEvent({
         messageId: 'e2e-w-1',
-        text: `@${TEST_BOT_NAME} xnt NV001 20/11`,
+        text: `@${TEST_BOT_NAME} xnt NV001 20/11/26`,
       }),
     );
     expect(res1.statusCode).toBe(200);
@@ -279,7 +279,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     const res2 = await sendWebhook(
       makeWebhookEvent({
         messageId: 'e2e-w-2',
-        text: 'xnt NV001 21/11',
+        text: 'xnt NV001 21/11/26',
       }),
     );
     expect(res2.statusCode).toBe(200);
@@ -288,7 +288,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     const res3 = await sendWebhook(
       makeWebhookEvent({
         messageId: 'e2e-w-3',
-        text: 'xnt NV001 20/11',
+        text: 'xnt NV001 20/11/26',
       }),
     );
     expect(res3.statusCode).toBe(200);
@@ -316,7 +316,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       makeWebhookEvent({
         messageId: 'e2e-a-1',
         userId: 'zalo-u-001',
-        text: '/xnp NV001 20/11 Sáng Lý do: Khám răng',
+        text: '/xnp NV001 20/11/26 Sáng Lý do: Khám răng',
       }),
     );
     // ANNUAL Afternoon on same day (0.5 day = 1 unit -> allowed, does NOT overlap Morning!)
@@ -324,7 +324,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       makeWebhookEvent({
         messageId: 'e2e-a-2',
         userId: 'zalo-u-001',
-        text: '/xnp NV001 20/11 Chiều Lý do: Việc nhà',
+        text: '/xnp NV001 20/11/26 Chiều Lý do: Việc nhà',
       }),
     );
     // ANNUAL Full-day single (1 day = 2 units)
@@ -332,7 +332,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       makeWebhookEvent({
         messageId: 'e2e-a-3',
         userId: 'zalo-u-001',
-        text: '/xnp NV001 22/11 Cả ngày Lý do: Về quê',
+        text: '/xnp NV001 22/11/26 Cả ngày Lý do: Về quê',
       }),
     );
     // ANNUAL Multi-day range (25/11-28/11 Cả ngày = 4 days = 8 units)
@@ -340,7 +340,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       makeWebhookEvent({
         messageId: 'e2e-a-4',
         userId: 'zalo-u-001',
-        text: '/xnp NV001 25/11-28/11 Cả ngày Lý do: Du lịch gia đình',
+        text: '/xnp NV001 25/11/26-28/11/26 Cả ngày Lý do: Du lịch gia đình',
       }),
     );
     // UNPAID & COMPENSATORY for NV002
@@ -348,14 +348,14 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       makeWebhookEvent({
         messageId: 'e2e-u-1',
         userId: 'zalo-u-002',
-        text: '/xnol NV002 20/11 Lý do: Việc cá nhân',
+        text: '/xnol NV002 20/11/26 Lý do: Việc cá nhân',
       }),
     );
     await sendWebhook(
       makeWebhookEvent({
         messageId: 'e2e-c-1',
         userId: 'zalo-u-002',
-        text: '/xnb NV002 4 21/11 Lý do: Làm thêm cuối tuần',
+        text: '/xnb NV002 4 21/11/26 Lý do: Làm thêm cuối tuần',
       }),
     );
 
@@ -406,8 +406,8 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     );
 
     // 1. Bad syntax / missing reason / invalid date
-    await sendWebhook(makeWebhookEvent({ messageId: 'e2e-bad-1', text: 'xnp NV001 20/11 0,5 sáng' }));
-    await sendWebhook(makeWebhookEvent({ messageId: 'e2e-bad-2', text: 'xnt NV001 31/02' }));
+    await sendWebhook(makeWebhookEvent({ messageId: 'e2e-bad-1', text: 'xnp NV001 20/11/26 0,5 sáng' }));
+    await sendWebhook(makeWebhookEvent({ messageId: 'e2e-bad-2', text: 'xnt NV001 31/02/26' }));
     expect(sentMessages).toHaveLength(2);
     expect(sentMessages[0]!.text).toContain('Thiếu lý do');
     expect(sentMessages[1]!.text).toContain('không hợp lệ');
@@ -417,7 +417,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       makeWebhookEvent({
         messageId: 'e2e-unknown-user',
         userId: 'zalo-unknown-999',
-        text: 'xnt NV001 20/11',
+        text: 'xnt NV001 20/11/26',
       }),
     );
     expect(sentMessages).toHaveLength(3);
@@ -428,7 +428,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       makeWebhookEvent({
         messageId: 'e2e-non-leader',
         userId: 'zalo-u-003',
-        text: 'xnt NV003 20/11',
+        text: 'xnt NV003 20/11/26',
       }),
     );
     expect(sentMessages).toHaveLength(4);
@@ -439,21 +439,21 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
       makeWebhookEvent({
         messageId: 'e2e-unreg-grp',
         groupId: 'zgr-never-registered',
-        text: 'xnt NV001 20/11',
+        text: 'xnt NV001 20/11/26',
       }),
     );
     await sendWebhook(
       makeWebhookEvent({
         messageId: 'e2e-disabled-grp',
         groupId: 'zgr-hcns-disabled',
-        text: 'xnt NV001 20/11',
+        text: 'xnt NV001 20/11/26',
       }),
     );
     expect(sentMessages).toHaveLength(4);
     expect((await container.services.leaveRequests.list({ page: 1, limit: 20 })).total).toBe(0);
 
     // 5. Duplicate Webhook event with identical message_id -> only 1 leave request & 1 reply
-    const validEv = makeWebhookEvent({ messageId: 'e2e-dup-1', text: 'xnt NV001 20/11' });
+    const validEv = makeWebhookEvent({ messageId: 'e2e-dup-1', text: 'xnt NV001 20/11/26' });
     await sendWebhook(validEv);
     await sendWebhook(validEv);
     expect((await container.services.leaveRequests.list({ page: 1, limit: 20 })).total).toBe(1);
@@ -479,7 +479,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     await e2eA.sendWebhook(
       makeWebhookEvent({
         messageId: 'e2e-retry-send',
-        text: '/xnp NV001 24/11 Cả ngày Lý do: Xin nghỉ phép',
+        text: '/xnp NV001 24/11/26 Cả ngày Lý do: Xin nghỉ phép',
       }),
     );
 
@@ -510,7 +510,7 @@ describe('Task 04.2C – End-to-End Zalo Bot Integration Tests', () => {
     // Part B: Polling -> Durable Inbox -> simulate process crash mid-PROCESSING -> real DB reopen & Worker restart recovery
     const pollEvent = makeWebhookEvent({
       messageId: 'e2e-poll-restart-1',
-      text: 'xnt NV001 23/11',
+      text: 'xnt NV001 23/11/26',
     });
     const e2eB = await setupE2E({
       mode: 'polling',

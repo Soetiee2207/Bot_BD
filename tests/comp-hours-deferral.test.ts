@@ -98,7 +98,7 @@ describe('Tạm hoãn quỹ giờ nghỉ bù (xnb) trước 2027-01-01', () => {
       sourceMessageId: 'msg-xnb-defer',
       zaloChatId: 'grp-bd-1',
       zaloUserId: 'z-2003',
-      payload: makeGroupMsg('msg-xnb-defer', 'xnb 3012 4 20/11 Lý do: Nghỉ bù'),
+      payload: makeGroupMsg('msg-xnb-defer', 'xnb 3012 4 20/11/26 Lý do: Nghỉ bù'),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
@@ -144,7 +144,7 @@ describe('Tạm hoãn quỹ giờ nghỉ bù (xnb) trước 2027-01-01', () => {
     };
 
     expect(
-      parseZaloLeaveCommand('@Bot Nghỉ phép xnb Nguyễn Thị Yến 07/12 0.5 Lý Do: Ăn cưới cháu', parserOpts),
+      parseZaloLeaveCommand('@Bot Nghỉ phép xnb Nguyễn Thị Yến 07/12/26 0.5 Lý Do: Ăn cưới cháu', parserOpts),
     ).toEqual({
       kind: 'COMP_LEAVE',
       command: 'xnb',
@@ -157,7 +157,7 @@ describe('Tạm hoãn quỹ giờ nghỉ bù (xnb) trước 2027-01-01', () => {
     });
 
     expect(
-      parseZaloLeaveCommand('xnb Nguyễn Thị Lê 6/10 2.5, 12/10 2,5, 3/11 3h', parserOpts),
+      parseZaloLeaveCommand('xnb Nguyễn Thị Lê 6/10/26 2.5, 12/10/26 2,5, 3/11/26 3h', parserOpts),
     ).toMatchObject({
       kind: 'COMP_LEAVE',
       employeeRefs: ['Nguyễn Thị Lê'],
@@ -170,23 +170,23 @@ describe('Tạm hoãn quỹ giờ nghỉ bù (xnb) trước 2027-01-01', () => {
       ],
     });
 
-    expect(parseZaloLeaveCommand('xnb Nguyễn Thị Yến 07/12 23.5 Lý do: Bù', parserOpts)).toMatchObject({
+    expect(parseZaloLeaveCommand('xnb Nguyễn Thị Yến 07/12/26 23.5 Lý do: Bù', parserOpts)).toMatchObject({
       kind: 'COMP_LEAVE',
       compHours: 23.5,
       session: 'FULL_DAY',
     });
-    expect(parseZaloLeaveCommand('xnb Nguyễn Thị Yến 23.5 07/12 Lý do: Bù', parserOpts)).toMatchObject({
+    expect(parseZaloLeaveCommand('xnb Nguyễn Thị Yến 23.5 07/12/26 Lý do: Bù', parserOpts)).toMatchObject({
       kind: 'COMP_LEAVE',
       compHours: 23.5,
       session: 'FULL_DAY',
     });
 
     for (const bad of [
-      'xnb Nguyễn Thị Yến 07/12 0.4 Lý do: Test',
-      'xnb Nguyễn Thị Yến 0.4 07/12 Lý do: Test',
-      'xnb Nguyễn Thị Yến 07/12 24 Lý do: Test',
-      'xnb Nguyễn Thị Yến 24 07/12 Lý do: Test',
-      'xnb Nguyễn Thị Yến 07/12 0 Lý do: Test',
+      'xnb Nguyễn Thị Yến 07/12/26 0.4 Lý do: Test',
+      'xnb Nguyễn Thị Yến 0.4 07/12/26 Lý do: Test',
+      'xnb Nguyễn Thị Yến 07/12/26 24 Lý do: Test',
+      'xnb Nguyễn Thị Yến 24 07/12/26 Lý do: Test',
+      'xnb Nguyễn Thị Yến 07/12/26 0 Lý do: Test',
     ]) {
       const parsed = parseZaloLeaveCommand(bad, parserOpts);
       expect(parsed.kind).toBe('INVALID_SYNTAX');

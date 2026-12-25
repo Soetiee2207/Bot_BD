@@ -228,7 +228,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
         messageId: 'msg-priv-1',
         chatType: 'PRIVATE',
         groupId: 'zalo-user-01',
-        text: '/xnt NV001 20/11 Sáng',
+        text: '/xnt NV001 20/11/26 Sáng',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -245,7 +245,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       payload: makeGroupTextEvent({
         messageId: 'msg-bot-1',
         isBot: true,
-        text: '/xnt NV001 20/11 Sáng',
+        text: '/xnt NV001 20/11/26 Sáng',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -279,7 +279,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       payload: makeGroupTextEvent({
         messageId: 'msg-unreg-1',
         groupId: 'zgr-unknown',
-        text: '/xnt NV001 20/11 Sáng',
+        text: '/xnt NV001 20/11/26 Sáng',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -297,7 +297,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       payload: makeGroupTextEvent({
         messageId: 'msg-unlink-1',
         userId: 'zalo-stranger',
-        text: 'xnt NV001 20/11',
+        text: 'xnt NV001 20/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -326,7 +326,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       payload: makeGroupTextEvent({
         messageId: 'msg-nonleader-1',
         userId: 'zalo-nonleader',
-        text: 'xnt NV002 20/11',
+        text: 'xnt NV002 20/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -344,7 +344,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-disabled-1',
-        text: '/xnt NV001 20/11 Sáng',
+        text: '/xnt NV001 20/11/26 Sáng',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -446,7 +446,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-weekly-1',
-        text: '@Bot quản lý lịch nghỉ /xnt NV001 20/11',
+        text: '@Bot quản lý lịch nghỉ /xnt NV001 20/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -470,7 +470,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-weekly-2',
-        text: 'xnt NV001 21/11',
+        text: 'xnt NV001 21/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -485,7 +485,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-annual-1',
-        text: '/xnp NV001 25/11-26/11 Cả ngày Lý do: Việc gia đình',
+        text: '/xnp NV001 25/11/26-26/11/26 Cả ngày Lý do: Việc gia đình',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -500,7 +500,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-weekly-past',
-        text: 'xnt NV001 10/11',
+        text: 'xnt NV001 10/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -573,7 +573,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloChatId: 'zgr-hcns-01',
       zaloUserId: 'zalo-user-01',
       payload: {
-        ...makeGroupTextEvent({ messageId: 'msg-retry-1', text: '/xnol NV001 20/11 Lý do: Test' }),
+        ...makeGroupTextEvent({ messageId: 'msg-retry-1', text: '/xnol NV001 20/11/26 Lý do: Test' }),
         leakedSecret: '999:super-secret-bot-token',
       },
       maxAttempts: 3,
@@ -591,7 +591,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       sourceMessageId: 'msg-retry-1',
       zaloChatId: 'zgr-hcns-01',
       zaloUserId: 'zalo-user-01',
-      payload: makeGroupTextEvent({ messageId: 'msg-retry-1', text: '/xnol NV001 20/11 Lý do: Test' }),
+      payload: makeGroupTextEvent({ messageId: 'msg-retry-1', text: '/xnol NV001 20/11/26 Lý do: Test' }),
       maxAttempts: 3,
       nowIso: clock.now().toISOString(),
     });
@@ -627,7 +627,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       sourceMessageId: 'msg-crash-1',
       zaloChatId: 'zgr-hcns-01',
       zaloUserId: 'zalo-user-01',
-      payload: makeGroupTextEvent({ messageId: 'msg-crash-1', text: '/xnb NV001 4 22/11 Lý do: OT' }),
+      payload: makeGroupTextEvent({ messageId: 'msg-crash-1', text: '/xnb NV001 4 22/11/26 Lý do: OT' }),
       maxAttempts: 2,
       nowIso: clock.now().toISOString(),
     })).event;
@@ -712,7 +712,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       method: 'POST',
       url: '/api/v1/integrations/zalo/webhook',
       headers: { 'x-bot-api-secret-token': 'super-secret-webhook-2026' },
-      payload: makeGroupTextEvent({ messageId: 'msg-wh-2', text: '/xnt NV001 21/11 Sáng' }),
+      payload: makeGroupTextEvent({ messageId: 'msg-wh-2', text: '/xnt NV001 21/11/26 Sáng' }),
     });
     expect(dbFail.statusCode).toBe(500);
   });
@@ -800,7 +800,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
           message_id: '',
           chat: { id: 'zgr-hcns-01', chat_type: 'GROUP' },
           from: { id: 'zalo-user-01', is_bot: false },
-          text: '/xnt NV001 20/11 Sáng',
+          text: '/xnt NV001 20/11/26 Sáng',
         },
       },
       maxAttempts: 3,
@@ -817,7 +817,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       sourceMessageId: 'msg-post-send-crash',
       zaloChatId: 'zgr-hcns-01',
       zaloUserId: 'zalo-user-01',
-      payload: makeGroupTextEvent({ messageId: 'msg-post-send-crash', text: 'xnt NV001 20/11' }),
+      payload: makeGroupTextEvent({ messageId: 'msg-post-send-crash', text: 'xnt NV001 20/11/26' }),
       maxAttempts: 3,
       nowIso: clock.now().toISOString(),
     })).event;
@@ -978,7 +978,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       payload: makeGroupTextEvent({
         messageId: 'msg-xnt-after-dk',
         userId: 'zalo-new-user',
-        text: 'xnt 3012 20/11',
+        text: 'xnt 3012 20/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1014,7 +1014,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-xnp-fullday',
-        text: '/xnp NV001 25/11 Lý do: Việc cá nhân',
+        text: '/xnp NV001 25/11/26 Lý do: Việc cá nhân',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1029,7 +1029,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-dc-annual',
-        text: '/dc NV001 xnp 25/11 - 26/11-27/11',
+        text: '/dc NV001 xnp 25/11/26 - 26/11/26-27/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1044,7 +1044,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-xnt-1',
-        text: 'xnt NV001 20/11',
+        text: 'xnt NV001 20/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1058,7 +1058,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-dc-weekly',
-        text: 'dc NV001 xnt 20/11 - 21/11',
+        text: 'dc NV001 xnt 20/11/26 - 21/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1093,7 +1093,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-dc-approved-annual',
-        text: '/dc NV001 xnp 26/11-27/11 - 28/11',
+        text: '/dc NV001 xnp 26/11/26-27/11/26 - 28/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1118,7 +1118,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-icon-w1',
-        text: 'xnt NV001 20/11',
+        text: 'xnt NV001 20/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1138,7 +1138,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-warn-annual',
-        text: 'xnp NV001 23/11-26/11 Lý do: Nghỉ phép dài ngày',
+        text: 'xnp NV001 23/11/26-26/11/26 Lý do: Nghỉ phép dài ngày',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1168,7 +1168,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-reject-weekly',
-        text: 'xnt NV001 21/11',
+        text: 'xnt NV001 21/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1234,7 +1234,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       payload: makeGroupTextEvent({
         messageId: 'msg-het-w1',
         userId: 'zalo-user-het',
-        text: '/xnt NV_HET 20/11',
+        text: '/xnt NV_HET 20/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1255,7 +1255,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       payload: makeGroupTextEvent({
         messageId: 'msg-het-w2',
         userId: 'zalo-user-het',
-        text: 'xnt NV_HET 21/11',
+        text: 'xnt NV_HET 21/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1271,7 +1271,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       payload: makeGroupTextEvent({
         messageId: 'msg-het-xnp',
         userId: 'zalo-user-het',
-        text: 'xnp NV_HET 22/11 Lý do: Việc riêng',
+        text: 'xnp NV_HET 22/11/26 Lý do: Việc riêng',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1305,7 +1305,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       sourceMessageId: 'msg-huy-w1',
       zaloChatId: 'zgr-hcns-01',
       zaloUserId: 'zalo-user-01',
-      payload: makeGroupTextEvent({ messageId: 'msg-huy-w1', text: 'xnt NV001 20/11' }),
+      payload: makeGroupTextEvent({ messageId: 'msg-huy-w1', text: 'xnt NV001 20/11/26' }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
@@ -1321,7 +1321,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       sourceMessageId: 'msg-huy-w1-cancel',
       zaloChatId: 'zgr-hcns-01',
       zaloUserId: 'zalo-user-01',
-      payload: makeGroupTextEvent({ messageId: 'msg-huy-w1-cancel', text: 'huy NV001 xnt 20/11' }),
+      payload: makeGroupTextEvent({ messageId: 'msg-huy-w1-cancel', text: 'huy NV001 xnt 20/11/26' }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
@@ -1333,7 +1333,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       sourceMessageId: 'msg-huy-w2',
       zaloChatId: 'zgr-hcns-01',
       zaloUserId: 'zalo-user-01',
-      payload: makeGroupTextEvent({ messageId: 'msg-huy-w2', text: 'xnt NV001 21/11' }),
+      payload: makeGroupTextEvent({ messageId: 'msg-huy-w2', text: 'xnt NV001 21/11/26' }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
     });
@@ -1347,7 +1347,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-huy-a1',
-        text: 'xnp NV001 25/11 0,5 sáng Lý do: Khám bệnh',
+        text: 'xnp NV001 25/11/26 0,5 sáng Lý do: Khám bệnh',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1369,7 +1369,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-huy-a1-cancel',
-        text: 'huy NV001 xnp 25/11',
+        text: 'huy NV001 xnp 25/11/26',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,
@@ -1433,7 +1433,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
       zaloUserId: 'zalo-user-01',
       payload: makeGroupTextEvent({
         messageId: 'msg-xnp-mixed-sessions',
-        text: 'xnp NV001 11/12 0,5 Chiều, 12/12 0,5 Sáng Lý do : bận việc gia đình',
+        text: 'xnp NV001 11/12/26 0,5 Chiều, 12/12/26 0,5 Sáng Lý do : bận việc gia đình',
       }),
       maxAttempts: 5,
       nowIso: DEFAULT_TEST_NOW,

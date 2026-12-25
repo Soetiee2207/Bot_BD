@@ -195,7 +195,7 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
     };
 
     // Scenario A: Weekly leave (xnt) from Zalo stays PENDING until manager approves -> then 2nd in same week auto-REJECTED
-    await sendZaloWebhook('msg-w-1', 'xnt NV701 20/11');
+    await sendZaloWebhook('msg-w-1', 'xnt NV701 20/11/26');
     expect(mocks.sentZaloMessages[0]?.text).toContain('Đang chờ xử lý');
     const firstWeekly = (
       await ctx!.container.services.leaveRequests.list({
@@ -208,17 +208,17 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
     expect(firstWeekly.status).toBe('PENDING');
     await app.inject({ method: 'POST', url: `/api/leave-requests/${firstWeekly.id}/approve`, headers: adminHeaders, payload: {} });
 
-    await sendZaloWebhook('msg-w-2', 'xnt NV701 21/11');
+    await sendZaloWebhook('msg-w-2', 'xnt NV701 21/11/26');
     expect(mocks.sentZaloMessages.at(-1)?.text).toContain('Bị từ chối');
 
     // Scenario B: Annual leave (xnp) 0.5 day, 1 day, multi-day 2 days + 1 rejected
-    await sendZaloWebhook('msg-a-half', 'xnp NV701 23/11 0,5 sáng Lý do: Khám răng');
-    await sendZaloWebhook('msg-a-multi', 'xnp NV701 24/11-25/11 cả ngày Lý do: Việc gia đình');
-    await sendZaloWebhook('msg-a-rej', 'xnp NV701 27/11 cả ngày Lý do: Du lịch');
+    await sendZaloWebhook('msg-a-half', 'xnp NV701 23/11/26 0,5 sáng Lý do: Khám răng');
+    await sendZaloWebhook('msg-a-multi', 'xnp NV701 24/11/26-25/11/26 cả ngày Lý do: Việc gia đình');
+    await sendZaloWebhook('msg-a-rej', 'xnp NV701 27/11/26 cả ngày Lý do: Du lịch');
 
     // Scenario C: Unpaid (xnol) and Compensatory (xnb 4h)
-    await sendZaloWebhook('msg-u-1', 'xnol NV701 28/11 0,5 sáng Lý do: Việc riêng');
-    await sendZaloWebhook('msg-c-1', 'xnb NV701 4 29/11 Lý do: Bù trực');
+    await sendZaloWebhook('msg-u-1', 'xnol NV701 28/11/26 0,5 sáng Lý do: Việc riêng');
+    await sendZaloWebhook('msg-c-1', 'xnb NV701 4 29/11/26 Lý do: Bù trực');
 
     // Verify all 5 are PENDING before manager approval and annual balance is still 10
     const empBefore = await app.inject({ method: 'GET', url: `/api/employees/${empId}`, headers: adminHeaders });
@@ -295,7 +295,7 @@ describe('Task 05.7 – Full System Integration & Acceptance Tests', () => {
       payload: { isActive: false },
     });
     const beforeInactiveCount = mocks.sentZaloMessages.length;
-    await sendZaloWebhook('msg-inactive', '/xnol NV701 30/11 sáng Lý do: Test');
+    await sendZaloWebhook('msg-inactive', '/xnol NV701 30/11/26 sáng Lý do: Test');
     expect(mocks.sentZaloMessages.length).toBe(beforeInactiveCount + 1);
     expect(mocks.sentZaloMessages[mocks.sentZaloMessages.length - 1]?.text).toContain('đang ngừng hoạt động');
   });
