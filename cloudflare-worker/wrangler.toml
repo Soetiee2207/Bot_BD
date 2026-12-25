@@ -14,8 +14,5 @@ database_id = "b988c1e2-9b12-43d9-b707-0de4bbec8e1b"
 [triggers]
 crons = ["*/10 * * * *"]
 
-# After deploying Render, set BACKEND_HEALTH_URL via:
-#   npx wrangler secret put BACKEND_HEALTH_URL
-# or uncomment below:
-# [vars]
-# BACKEND_HEALTH_URL = "https://bot-baoduong-api.onrender.com/api/health"
+[vars]
+BACKEND_HEALTH_URL = "https://bot-baoduong-api.onrender.com/api/health"
