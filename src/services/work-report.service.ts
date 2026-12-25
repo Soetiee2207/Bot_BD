@@ -288,20 +288,24 @@ export class WorkReportService {
     return report;
   }
 
-  private async getApprovedLeavesForDate(dateIso: string): Promise<ApprovedLeaveForPlan[]> {
-    const allApproved = (
-      await this.leaveRequests.list({
+  private async getApprovedLeavesForDate(
+    dateIso: string,
+    preloaded?: { allEmployees?: Employee[] },
+  ): Promise<ApprovedLeaveForPlan[]> {
+    const [allApprovedRes, allEmployees] = await Promise.all([
+      this.leaveRequests.list({
         status: 'APPROVED',
         from: dateIso,
         to: dateIso,
         limit: 1000,
         offset: 0,
-      })
-    ).items;
-
-    const empMap = new Map(
-      (await this.employees.search({ limit: 5000, offset: 0 })).items.map((e) => [e.id, e]),
-    );
+      }),
+      preloaded?.allEmployees
+        ? Promise.resolve(preloaded.allEmployees)
+        : this.employees.search({ limit: 5000, offset: 0 }).then((r) => r.items),
+    ]);
+    const allApproved = allApprovedRes.items;
+    const empMap = new Map(allEmployees.map((e) => [e.id, e]));
 
     const results: ApprovedLeaveForPlan[] = allApproved.map((request) => {
       const emp = empMap.get(request.employeeId);
@@ -315,7 +319,7 @@ export class WorkReportService {
 
     if (this.workSchedules) {
       const seenEmpIds = new Set(results.map((r) => r.request.employeeId));
-      const weeklyOffs = await this.workSchedules.getWeeklyOffEmployeesForDate(dateIso);
+      const weeklyOffs = await this.workSchedules.getWeeklyOffEmployeesForDate(dateIso, allEmployees);
       const nowIso = this.clock.now().toISOString();
       for (const wo of weeklyOffs) {
         if (seenEmpIds.has(wo.employeeId)) continue;
@@ -379,11 +383,17 @@ export class WorkReportService {
   async computeTeamHeadcounts(
     dateIso: string,
     planTeamByEmpId?: Map<string, WorkReportTeamKey>,
+    preloaded?: {
+      allEmployees?: Employee[];
+      approvedLeaves?: ApprovedLeaveForPlan[];
+    },
   ): Promise<TeamHeadcountSummary[]> {
-    const activeEmployees = (
-      await this.employees.search({ isActive: true, limit: 5000, offset: 0 })
-    ).items;
-    const approvedLeaves = await this.getApprovedLeavesForDate(dateIso);
+    const activeEmployees = preloaded?.allEmployees
+      ? preloaded.allEmployees.filter((e) => e.isActive)
+      : (await this.employees.search({ isActive: true, limit: 5000, offset: 0 })).items;
+    const approvedLeaves =
+      preloaded?.approvedLeaves ??
+      (await this.getApprovedLeavesForDate(dateIso, { allEmployees: preloaded?.allEmployees }));
     const leavesByEmp = new Map<string, ApprovedLeaveForPlan[]>();
     for (const l of approvedLeaves) {
       const list = leavesByEmp.get(l.request.employeeId) ?? [];
@@ -1228,14 +1238,27 @@ export class WorkReportService {
     return { enabled: nextEnabled, deadlineTime: nextTime };
   }
 
-  async getTeamSubmissionStatuses(dateIso: string): Promise<TeamSubmissionStatusDto[]> {
-    const settings = await this.getDeadlineSettings();
-    const report = await this.repo.findReportByDate(dateIso);
-    const entries = report ? await this.repo.listEntries(report.id) : [];
+  async getTeamSubmissionStatuses(
+    dateIso: string,
+    preloaded?: {
+      settings?: WorkReportDeadlineSettingsDto;
+      entries?: DailyWorkReportEntry[];
+      nextPlanItems?: DailyWorkPlanItem[];
+    },
+  ): Promise<TeamSubmissionStatusDto[]> {
+    const settings = preloaded?.settings ?? (await this.getDeadlineSettings());
+    let entries = preloaded?.entries;
+    if (!entries) {
+      const report = await this.repo.findReportByDate(dateIso);
+      entries = report ? await this.repo.listEntries(report.id) : [];
+    }
 
-    const nextDate = addDaysIso(dateIso, 1);
-    const nextReport = await this.repo.findReportByDate(nextDate);
-    const nextPlanItems = nextReport ? await this.repo.listPlanItems(nextReport.id) : [];
+    let nextPlanItems = preloaded?.nextPlanItems;
+    if (!nextPlanItems) {
+      const nextDate = addDaysIso(dateIso, 1);
+      const nextReport = await this.repo.findReportByDate(nextDate);
+      nextPlanItems = nextReport ? await this.repo.listPlanItems(nextReport.id) : [];
+    }
 
     return WORK_REPORT_TEAM_KEYS.map((teamKey) => {
       const doneTimestamps = entries
@@ -1302,33 +1325,57 @@ export class WorkReportService {
       : todayIn(this.options.businessTimezone, this.clock.now());
     const nextDate = addDaysIso(reportDate, 1);
 
-    const report = await this.repo.findReportByDate(reportDate);
-    const entries = report ? await this.repo.listEntries(report.id) : [];
-    const planItems = report ? await this.repo.listPlanItems(report.id) : [];
+    const [
+      report,
+      nextReport,
+      allEmployeesRes,
+      activePlanTpl,
+      deadlineSettings,
+      templates,
+      alerts,
+    ] = await Promise.all([
+      this.repo.findReportByDate(reportDate),
+      this.repo.findReportByDate(nextDate),
+      this.employees.search({ limit: 5000, offset: 0 }),
+      this.repo.findActiveTemplate('DAILY_PLAN'),
+      this.getDeadlineSettings(),
+      this.repo.listTemplates(),
+      this.repo.listDeadlineAlertsForDate(reportDate),
+    ]);
+    const allEmployees = allEmployeesRes.items;
 
-    const allEmployees = (await this.employees.search({ limit: 5000, offset: 0 })).items;
-    const activePlanTpl = await this.repo.findActiveTemplate('DAILY_PLAN');
-    const planLayout = await this.getCachedDailyPlanLayout(
-      await this.resolveTemplateFilePath(activePlanTpl?.filePath),
-      allEmployees,
-    );
+    const [entries, planItems, nextPlanItems, planTplPath, rawApprovedLeaves, rawNextApprovedLeaves] =
+      await Promise.all([
+        report ? this.repo.listEntries(report.id) : Promise.resolve([]),
+        report ? this.repo.listPlanItems(report.id) : Promise.resolve([]),
+        nextReport ? this.repo.listPlanItems(nextReport.id) : Promise.resolve([]),
+        this.resolveTemplateFilePath(activePlanTpl?.filePath),
+        this.getApprovedLeavesForDate(reportDate, { allEmployees }),
+        this.getApprovedLeavesForDate(nextDate, { allEmployees }),
+      ]);
+
+    const planLayout = await this.getCachedDailyPlanLayout(planTplPath, allEmployees);
     const planTeamMap = this.buildPlanTeamMapFromLayout(planLayout);
 
-    const headcounts = await this.computeTeamHeadcounts(reportDate, planTeamMap);
-    const nextDateHeadcounts = await this.computeTeamHeadcounts(nextDate, planTeamMap);
-    const approvedLeaves = (await this.getApprovedLeavesForDate(reportDate)).map((l) =>
-      this.mapApprovedLeaveForView(l),
-    );
+    const [headcounts, nextDateHeadcounts, teamStatuses] = await Promise.all([
+      this.computeTeamHeadcounts(reportDate, planTeamMap, {
+        allEmployees,
+        approvedLeaves: rawApprovedLeaves,
+      }),
+      this.computeTeamHeadcounts(nextDate, planTeamMap, {
+        allEmployees,
+        approvedLeaves: rawNextApprovedLeaves,
+      }),
+      this.getTeamSubmissionStatuses(reportDate, {
+        settings: deadlineSettings,
+        entries,
+        nextPlanItems,
+      }),
+    ]);
 
-    const nextReport = await this.repo.findReportByDate(nextDate);
-    const nextPlanItems = nextReport ? await this.repo.listPlanItems(nextReport.id) : [];
-    const nextApprovedLeaves = (await this.getApprovedLeavesForDate(nextDate)).map((l) =>
-      this.mapApprovedLeaveForView(l),
-    );
-
-    const deadlineSettings = await this.getDeadlineSettings();
-    const teamStatuses = await this.getTeamSubmissionStatuses(reportDate);
-    const latestAlert = (await this.repo.listDeadlineAlertsForDate(reportDate))[0] ?? null;
+    const approvedLeaves = rawApprovedLeaves.map((l) => this.mapApprovedLeaveForView(l));
+    const nextApprovedLeaves = rawNextApprovedLeaves.map((l) => this.mapApprovedLeaveForView(l));
+    const latestAlert = alerts[0] ?? null;
 
     return {
       date: reportDate,
@@ -1346,7 +1393,7 @@ export class WorkReportService {
         approvedLeaves: nextApprovedLeaves,
         layout: planLayout,
       },
-      templates: await this.repo.listTemplates(),
+      templates,
       deadlineSettings,
       teamStatuses,
       deadlineAlert: latestAlert

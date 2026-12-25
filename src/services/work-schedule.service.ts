@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import { todayIn } from '../domain/calendar.js';
-import type { LeaveRequest, WorkScheduleTemplate } from '../domain/entities.js';
+import type { Employee, LeaveRequest, WorkScheduleTemplate } from '../domain/entities.js';
 import type { LeaveSession, LeaveType } from '../domain/leave.js';
 import {
   WORK_SCHEDULE_COLORS,
@@ -161,12 +161,19 @@ export class WorkScheduleService {
     return parsed;
   }
 
-  private async getMergedParsedTemplate(tpl: WorkScheduleTemplate): Promise<{
+  private async getMergedParsedTemplate(
+    tpl: WorkScheduleTemplate,
+    preloadedDeptEmployees?: Awaited<
+      ReturnType<EmployeeRepository['listAllByDepartmentIncludingDeleted']>
+    >,
+  ): Promise<{
     merged: ParsedWorkScheduleTemplate;
     hiddenTemplateRowNumbers: number[];
   }> {
     const baseParsed = this.getParsedTemplate(tpl);
-    const deptEmployees = await this.employees.listAllByDepartmentIncludingDeleted(tpl.department);
+    const deptEmployees =
+      preloadedDeptEmployees ??
+      (await this.employees.listAllByDepartmentIncludingDeleted(tpl.department));
     return mergeEmployeesIntoWorkSchedule(baseParsed, deptEmployees);
   }
 
@@ -357,6 +364,7 @@ export class WorkScheduleService {
   private async getOvertimeForDepartmentWeek(
     department: string,
     weekRange: WorkScheduleWeekRange,
+    preloadedEmployees?: Employee[],
   ): Promise<ApprovedOvertimeWithEmployee[]> {
     if (!this.overtimeRepo) return [];
     const records = (
@@ -371,23 +379,18 @@ export class WorkScheduleService {
     if (records.length === 0) return [];
 
     const deptKey = department.trim().toLowerCase();
-    const empCache = new Map<string, { employeeCode: string; fullName: string; department: string | null } | null>();
+    const emps =
+      preloadedEmployees ?? (await this.employees.search({ limit: 5000, offset: 0 })).items;
+    const empById = new Map(emps.map((e) => [e.id, e]));
     const results: ApprovedOvertimeWithEmployee[] = [];
     for (const rec of records) {
-      let info = empCache.get(rec.employeeId);
-      if (info === undefined) {
-        const emp = await this.employees.findById(rec.employeeId);
-        info = emp
-          ? { employeeCode: emp.employeeCode, fullName: emp.fullName, department: emp.department }
-          : null;
-        empCache.set(rec.employeeId, info);
-      }
-      if (!info) continue;
-      if (info.department && info.department.trim().toLowerCase() !== deptKey) continue;
+      const emp = empById.get(rec.employeeId);
+      if (!emp) continue;
+      if (emp.department && emp.department.trim().toLowerCase() !== deptKey) continue;
       results.push({
         id: rec.id,
-        employeeCode: info.employeeCode,
-        fullName: info.fullName,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
         workDate: rec.workDate,
         startTime: rec.startTime,
         endTime: rec.endTime,
@@ -401,6 +404,7 @@ export class WorkScheduleService {
   private async getApprovedLeavesForDepartmentWeek(
     department: string,
     weekRange: WorkScheduleWeekRange,
+    preloadedEmployees?: Employee[],
   ): Promise<ApprovedLeaveWithEmployee[]> {
     const allApproved = (
       await this.leaveRequests.list({
@@ -412,22 +416,20 @@ export class WorkScheduleService {
         offset: 0,
       })
     ).items;
+    if (allApproved.length === 0) return [];
 
-    const empCache = new Map<string, { employeeCode: string; fullName: string }>();
+    const emps =
+      preloadedEmployees ?? (await this.employees.search({ limit: 5000, offset: 0 })).items;
+    const empById = new Map(emps.map((e) => [e.id, e]));
     const results: ApprovedLeaveWithEmployee[] = [];
 
     for (const req of allApproved) {
-      let info = empCache.get(req.employeeId);
-      if (!info) {
-        const emp = await this.employees.findById(req.employeeId);
-        if (!emp) continue;
-        info = { employeeCode: emp.employeeCode, fullName: emp.fullName };
-        empCache.set(req.employeeId, info);
-      }
+      const emp = empById.get(req.employeeId);
+      if (!emp) continue;
       results.push({
         request: req,
-        employeeCode: info.employeeCode,
-        fullName: info.fullName,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
       });
     }
 
@@ -456,9 +458,13 @@ export class WorkScheduleService {
       };
     }
 
-    const { merged: parsed } = await this.getMergedParsedTemplate(tpl);
-    const approvedLeaves = await this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
-    const overtimeRecords = await this.getOvertimeForDepartmentWeek(tpl.department, weekRange);
+    const deptEmployees = await this.employees.listAllByDepartmentIncludingDeleted(tpl.department);
+    const activeDeptEmployees = deptEmployees.filter((e) => !e.isDeleted);
+    const [{ merged: parsed }, approvedLeaves, overtimeRecords] = await Promise.all([
+      this.getMergedParsedTemplate(tpl, deptEmployees),
+      this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange, activeDeptEmployees),
+      this.getOvertimeForDepartmentWeek(tpl.department, weekRange, activeDeptEmployees),
+    ]);
     const { overridesByRowDay, totalsByRow, weeklySwapsByRowDay } = buildLeaveOverridesMap(
       parsed,
       weekRange,
@@ -773,7 +779,10 @@ export class WorkScheduleService {
    * Return active employees whose fixed schedule cell for `dateIso` is `NT` (nghỉ tuần)
    * and has not been overridden by a leave request or swapped to another day in the week.
    */
-  async getWeeklyOffEmployeesForDate(dateIso: string): Promise<
+  async getWeeklyOffEmployeesForDate(
+    dateIso: string,
+    preloadedEmployees?: Employee[],
+  ): Promise<
     Array<{
       employeeId: string;
       employeeCode: string;
@@ -788,9 +797,9 @@ export class WorkScheduleService {
     const dayIdx = weekRange.dates.indexOf(dateIso);
     if (dayIdx === -1) return [];
 
-    const allEmployees = (
-      await this.employees.search({ isActive: true, limit: 5000, offset: 0 })
-    ).items;
+    const allEmployees = preloadedEmployees
+      ? preloadedEmployees.filter((e) => e.isActive)
+      : (await this.employees.search({ isActive: true, limit: 5000, offset: 0 })).items;
     const empByCode = new Map(
       allEmployees.map((e) => [normalizeEmployeeCodeKey(e.employeeCode), e]),
     );
@@ -807,8 +816,15 @@ export class WorkScheduleService {
     const seenEmpIds = new Set<string>();
 
     for (const tpl of templates) {
-      const { merged: parsed } = await this.getMergedParsedTemplate(tpl);
-      const approvedLeaves = await this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
+      const [deptEmployees, approvedLeaves] = await Promise.all([
+        this.employees.listAllByDepartmentIncludingDeleted(tpl.department),
+        this.getApprovedLeavesForDepartmentWeek(
+          tpl.department,
+          weekRange,
+          preloadedEmployees ?? allEmployees,
+        ),
+      ]);
+      const { merged: parsed } = await this.getMergedParsedTemplate(tpl, deptEmployees);
       const { overridesByRowDay, weeklySwapsByRowDay } = buildLeaveOverridesMap(
         parsed,
         weekRange,
