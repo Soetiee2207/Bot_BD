@@ -5,6 +5,12 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api';
 const CSRF_COOKIE_NAME = 'hrmb_csrf';
 const CSRF_HEADER_NAME = 'X-CSRF-Token';
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+const RETRY_DELAYS_MS = [1200, 2500];
+
+interface RetryableConfig extends InternalAxiosRequestConfig {
+  __retryCount?: number;
+}
 
 let inMemoryCsrfToken: string | null = null;
 let unauthorizedHandler: ((code?: string) => void) | null = null;
@@ -31,6 +37,10 @@ function getCookie(name: string): string | null {
   return null;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export interface NormalizedApiError {
   status: number | null;
   code: string;
@@ -42,11 +52,20 @@ export interface NormalizedApiError {
 export function normalizeApiError(error: unknown): NormalizedApiError {
   if (axios.isAxiosError<ApiErrorResponse>(error)) {
     if (error.response) {
+      const status = error.response.status;
+      if (RETRYABLE_STATUSES.has(status)) {
+        return {
+          status,
+          code: `HTTP_${status}`,
+          message: `Máy chủ đang khởi động lại hoặc bận tạm thời (${status}). Vui lòng đợi vài giây rồi thử lại.`,
+          isNetworkError: false,
+        };
+      }
       const serverError = error.response.data?.error;
       const details = Array.isArray(serverError?.details) ? serverError.details : undefined;
       const firstDetail = details?.[0]?.message;
       return {
-        status: error.response.status,
+        status,
         code: serverError?.code || 'UNKNOWN_ERROR',
         message: firstDetail || serverError?.message || 'Đã xảy ra lỗi từ máy chủ.',
         details,
@@ -79,7 +98,7 @@ export function normalizeApiError(error: unknown): NormalizedApiError {
 export const apiClient: AxiosInstance = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true,
-  timeout: 15000,
+  timeout: 25000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -102,6 +121,23 @@ apiClient.interceptors.request.use(
 apiClient.interceptors.response.use(
   (response) => response,
   async (error: AxiosError<ApiErrorResponse>) => {
+    const config = error.config as RetryableConfig | undefined;
+    const method = (config?.method || 'GET').toUpperCase();
+    const status = error.response?.status;
+    const isTransient =
+      (status !== undefined && RETRYABLE_STATUSES.has(status)) ||
+      (!error.response && error.code !== 'ERR_CANCELED');
+
+    // Auto-retry idempotent GET requests during Render wake-up / deploy blips
+    if (config && method === 'GET' && isTransient) {
+      const retryCount = config.__retryCount ?? 0;
+      if (retryCount < RETRY_DELAYS_MS.length) {
+        config.__retryCount = retryCount + 1;
+        await sleep(RETRY_DELAYS_MS[retryCount]!);
+        return apiClient.request(config);
+      }
+    }
+
     if (error.response?.data instanceof Blob) {
       const blob = error.response.data;
       const contentType = blob.type || '';

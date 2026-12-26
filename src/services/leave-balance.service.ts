@@ -173,6 +173,12 @@ export class LeaveBalanceService {
     return this.balances.listSummaries(employeeId);
   }
 
+  async listSummariesByEmployeeIds(
+    employeeIds: readonly string[],
+  ): Promise<Map<string, LeaveBalanceSummary[]>> {
+    return this.balances.listSummariesByEmployeeIds(employeeIds);
+  }
+
   async listTransactions(employeeId: string, year?: number): Promise<LeaveTransaction[]> {
     return this.balances.listTransactions(employeeId, year);
   }

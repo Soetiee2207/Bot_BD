@@ -76,6 +76,8 @@ export function presentEmployee(
     phone: e.phone,
     zaloUserId: e.zaloUserId,
     isActive: e.isActive,
+    includeInLunch: e.includeInLunch !== false,
+    includeInDinner: e.includeInDinner !== false,
     compHoursAvailable: compHours?.availableHours ?? 0,
     compHoursPending: compHours?.pendingHours ?? 0,
     createdAt: e.createdAt,

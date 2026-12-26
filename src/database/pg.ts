@@ -118,9 +118,13 @@ export function openPostgresDatabase(
   const pool = new pg.Pool({
     connectionString,
     max: opts.maxConnections ?? 5, // Conservative default for Render Free + Supabase Session Pooler
-    idleTimeoutMillis: opts.idleTimeoutMs ?? 30_000,
+    idleTimeoutMillis: opts.idleTimeoutMs ?? 20_000,
     connectionTimeoutMillis: opts.connectionTimeoutMs ?? 15_000,
     ssl: opts.ssl ?? (isLocal ? false : { rejectUnauthorized: false }),
+  });
+  pool.on('error', (err) => {
+    // Prevent unhandled idle client errors from crashing the Node process when Supabase recycles connections
+    console.error('[pg-pool] idle client error:', err.message);
   });
   return new PgDatabase(pool);
 }

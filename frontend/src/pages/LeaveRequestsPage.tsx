@@ -262,15 +262,32 @@ export function LeaveRequestsPage() {
   }, [fetchRequests]);
 
   // Cross-check pending requests against actual Work Schedule cells to flag already-scheduled duplicates
+  // Deduplicated by ISO weekKey so multiple requests in the same week only fetch once.
   useEffect(() => {
     if (activeTab !== 'pending' || requests.length === 0) {
       setScheduleCellMap(new Map());
       return;
     }
-    const uniqueDates = Array.from(new Set(requests.map((r) => r.startDate))).slice(0, 6);
+    const toIsoWeekKey = (isoDate: string): string => {
+      const [y, m, d] = isoDate.split('-').map(Number);
+      const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
+      const dayNum = dt.getUTCDay() || 7;
+      dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+      const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+      const weekNo = Math.ceil((((dt.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+      return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+    };
+    const weekRepresentativeDate = new Map<string, string>();
+    for (const r of requests) {
+      const wk = toIsoWeekKey(r.startDate);
+      if (!weekRepresentativeDate.has(wk)) {
+        weekRepresentativeDate.set(wk, r.startDate);
+      }
+    }
+    const repDates = Array.from(weekRepresentativeDate.values()).slice(0, 3);
     let cancelled = false;
     void Promise.all(
-      uniqueDates.map((date) =>
+      repDates.map((date) =>
         workScheduleService
           .getWeek({ department: user?.department ?? 'BD', date })
           .catch(() => null),

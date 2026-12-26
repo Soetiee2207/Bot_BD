@@ -36,6 +36,7 @@ export class EmployeeController {
       rawQuery && typeof rawQuery === 'object' ? (rawQuery as Record<string, unknown>) : {};
     const requestedPage = Math.max(1, Number(reqObj.page) || 1);
     const requestedLimit = Math.min(200, Math.max(1, Number(reqObj.limit) || 50));
+    const isLite = reqObj.lite === 'true' || reqObj.lite === '1' || reqObj.lite === true;
 
     const activeTpl = await this.container.repositories.workSchedules.findActiveTemplateByDepartment(
       scope ?? (typeof reqObj.department === 'string' && reqObj.department.trim() ? reqObj.department.trim() : 'BD'),
@@ -52,10 +53,13 @@ export class EmployeeController {
         page: 1,
         limit: 200,
       });
-      const sorted = sortEmployeesByTemplateOrder(
-        allRes.items,
-        (JSON.parse(activeTpl.parsedGridJson) as ParsedWorkScheduleTemplate).rows,
-      );
+      let templateRows: ParsedWorkScheduleTemplate['rows'] = [];
+      try {
+        templateRows = (JSON.parse(activeTpl.parsedGridJson) as ParsedWorkScheduleTemplate).rows ?? [];
+      } catch {
+        templateRows = [];
+      }
+      const sorted = sortEmployeesByTemplateOrder(allRes.items, templateRows);
       total = allRes.total;
       const offset = (requestedPage - 1) * requestedLimit;
       items = sorted.slice(offset, offset + requestedLimit);
@@ -67,15 +71,24 @@ export class EmployeeController {
       limit = res.limit;
     }
 
-    const compMap = await this.container.services.overtime.getBalancesMap(items.map((e) => e.id));
-    const enriched = await Promise.all(
-      items.map(async (e) =>
-        presentEmployee(
-          e,
-          await this.container.services.balances.listSummaries(e.id),
-          undefined,
-          compMap.get(e.id),
-        ),
+    if (isLite) {
+      return reply.code(200).send({
+        data: items.map((e) => presentEmployee(e)),
+        meta: { total, page, limit },
+      });
+    }
+
+    const empIds = items.map((e) => e.id);
+    const [compMap, summariesMap] = await Promise.all([
+      this.container.services.overtime.getBalancesMap(empIds),
+      this.container.services.balances.listSummariesByEmployeeIds(empIds),
+    ]);
+    const enriched = items.map((e) =>
+      presentEmployee(
+        e,
+        summariesMap.get(e.id) ?? [],
+        undefined,
+        compMap.get(e.id),
       ),
     );
     return reply.code(200).send({
@@ -88,10 +101,12 @@ export class EmployeeController {
     const { id } = parseOrThrow(idParamSchema, request.params);
     const employee = await this.container.services.employees.getById(id);
     assertDepartmentAccess(request, employee.department);
-    const balances = await this.container.services.balances.listSummaries(id);
-    const transactions = await this.container.services.balances.listTransactions(id);
-    const compHours = await this.container.services.overtime.getBalance(id);
-    const zaloLinks = await this.container.services.employees.listZaloLinksByEmployee(id);
+    const [balances, transactions, compHours, zaloLinks] = await Promise.all([
+      this.container.services.balances.listSummaries(id),
+      this.container.services.balances.listTransactions(id),
+      this.container.services.overtime.getBalance(id),
+      this.container.services.employees.listZaloLinksByEmployee(id),
+    ]);
     return reply.code(200).send({
       data: presentEmployee(employee, balances, transactions, compHours, zaloLinks),
     });

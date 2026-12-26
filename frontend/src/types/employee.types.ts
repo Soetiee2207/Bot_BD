@@ -37,6 +37,7 @@ export interface EmployeeListParams {
   teamName?: string;
   canRegisterZalo?: 'true' | 'false';
   isActive?: 'true' | 'false';
+  lite?: boolean;
   page?: number;
   limit?: number;
 }

@@ -129,6 +129,28 @@ export class LeaveBalanceRepository {
     return rows.map(mapSummary);
   }
 
+  /** Batch fetch summaries for many employees in a single query (eliminates N+1). */
+  async listSummariesByEmployeeIds(
+    employeeIds: readonly string[],
+  ): Promise<Map<string, LeaveBalanceSummary[]>> {
+    const result = new Map<string, LeaveBalanceSummary[]>();
+    const unique = Array.from(new Set(employeeIds.filter(Boolean)));
+    if (unique.length === 0) return result;
+    const placeholders = unique.map(() => '?').join(', ');
+    const rows = await this.db.query<SummaryRow>(
+      `SELECT * FROM v_leave_balance_summary
+       WHERE employee_id IN (${placeholders})
+       ORDER BY year DESC`,
+      unique,
+    );
+    for (const r of rows) {
+      const list = result.get(r.employee_id) ?? [];
+      list.push(mapSummary(r));
+      result.set(r.employee_id, list);
+    }
+    return result;
+  }
+
   /** Current ledger sum for (employee, year). Call inside the write transaction. */
   async ledgerBalance(employeeId: string, year: number): Promise<number> {
     const row = await this.db.queryOne<{ s: string }>(

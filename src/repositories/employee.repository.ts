@@ -95,6 +95,23 @@ export class EmployeeRepository {
     return row ? map(row) : null;
   }
 
+  /** Batch fetch active/non-deleted employees by IDs in a single query (eliminates N+1). */
+  async findByIds(ids: readonly string[]): Promise<Map<string, Employee>> {
+    const result = new Map<string, Employee>();
+    const unique = Array.from(new Set(ids.filter(Boolean)));
+    if (unique.length === 0) return result;
+    const placeholders = unique.map(() => '?').join(', ');
+    const rows = await this.db.query<EmployeeRow>(
+      `SELECT * FROM employees WHERE id IN (${placeholders}) AND is_deleted = 0`,
+      unique,
+    );
+    for (const r of rows) {
+      const emp = map(r);
+      result.set(emp.id, emp);
+    }
+    return result;
+  }
+
   async softDelete(id: string, deletedCode: string, updatedAt: string): Promise<void> {
     await this.db.execute('DELETE FROM employee_zalo_links WHERE employee_id = ?', [id]);
     await this.db.execute(

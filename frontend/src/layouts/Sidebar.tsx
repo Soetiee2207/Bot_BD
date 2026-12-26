@@ -111,6 +111,7 @@ export function SidebarContent({
   useEffect(() => {
     let cancelled = false;
     const loadCounts = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       void leaveRequestService
         .list({ page: 1, limit: 1, status: 'PENDING' })
         .then((r) => {
@@ -125,10 +126,15 @@ export function SidebarContent({
         .catch(() => {});
     };
     loadCounts();
-    const timer = window.setInterval(loadCounts, 60_000);
+    const timer = window.setInterval(loadCounts, 120_000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') loadCounts();
+    };
+    document.addEventListener('visibilitychange', onVis);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
     };
   }, []);
 

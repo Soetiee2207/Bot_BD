@@ -358,6 +358,74 @@ export function EmployeesPage() {
 
         {!loading && !errorMessage && employees.length > 0 && (
           <>
+            {/* Mobile Card Layout */}
+            <div className="divide-y divide-pink-100 md:hidden">
+              {employees.map((emp) => (
+                <div key={emp.id} className="p-3 space-y-2 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 truncate">
+                        {emp.fullName}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        <span className="font-mono">{emp.employeeCode}</span>
+                        {emp.teamName ? ` • ${emp.teamName}` : ''}
+                        {emp.position ? ` • ${emp.position}` : ''}
+                      </div>
+                    </div>
+                    <Badge variant={emp.isActive ? 'default' : 'secondary'} className="shrink-0 text-[10px]">
+                      {emp.isActive ? 'Hoạt động' : 'Ngừng'}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleMeal(emp, 'includeInLunch')}
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                          emp.includeInLunch !== false
+                            ? 'border-amber-300 bg-amber-50 text-amber-800'
+                            : 'border-slate-200 bg-slate-50 text-slate-400 line-through'
+                        }`}
+                      >
+                        Trưa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleMeal(emp, 'includeInDinner')}
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                          emp.includeInDinner !== false
+                            ? 'border-violet-300 bg-violet-50 text-violet-800'
+                            : 'border-slate-200 bg-slate-50 text-slate-400 line-through'
+                        }`}
+                      >
+                        Tối
+                      </button>
+                      <span className="text-[10px] text-slate-500">NB: {emp.compHoursAvailable ?? 0}h</span>
+                    </div>
+                    <div className="inline-flex items-center gap-1">
+                      <Button variant="outline" size="sm" className="h-7 px-2 text-[11px]" onClick={() => handleOpenDetail(emp.id)}>
+                        <Eye className="h-3 w-3" /> Xem
+                      </Button>
+                      <Button variant="outline" size="sm" className="h-7 px-2 text-[11px]" onClick={() => handleOpenEdit(emp)}>
+                        <Pencil className="h-3 w-3" /> Sửa
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-1.5 text-destructive hover:bg-destructive/10"
+                        onClick={() => void handleDeleteEmployee(emp)}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Table Layout */}
+            <div className="hidden md:block">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -473,6 +541,7 @@ export function EmployeesPage() {
                 ))}
               </TableBody>
             </Table>
+            </div>
 
             {/* Pagination Footer */}
             <div className="flex items-center justify-between border-t px-4 py-3 text-xs text-muted-foreground">

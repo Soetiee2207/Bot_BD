@@ -23,17 +23,14 @@ export class LeaveRequestController {
           : request.query;
 
     const { items, total, page, limit, counts } = await this.container.services.leaveRequests.list(rawQuery);
-    const adminNamesById = new Map(
-      (await this.container.repositories.admins.list()).map((a) => [a.id, a.fullName]),
+    const [admins, empMap] = await Promise.all([
+      this.container.repositories.admins.list(),
+      this.container.repositories.employees.findByIds(items.map((r) => r.employeeId)),
+    ]);
+    const adminNamesById = new Map(admins.map((a) => [a.id, a.fullName]));
+    const data = items.map((r) =>
+      presentLeaveRequest(r, empMap.get(r.employeeId) ?? null, adminNamesById),
     );
-    const empCache = new Map<string, Employee | null>();
-    const data: Array<ReturnType<typeof presentLeaveRequest>> = [];
-    for (const r of items) {
-      if (!empCache.has(r.employeeId)) {
-        empCache.set(r.employeeId, await this.container.repositories.employees.findById(r.employeeId));
-      }
-      data.push(presentLeaveRequest(r, empCache.get(r.employeeId) ?? null, adminNamesById));
-    }
     return reply.code(200).send({
       data,
       meta: { total, page, limit, counts },

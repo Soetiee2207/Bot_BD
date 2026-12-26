@@ -17,11 +17,12 @@ export const employeeService = {
 
   async listAll(params: Omit<EmployeeListParams, 'page' | 'limit'> = {}): Promise<Employee[]> {
     const limit = 200;
-    const first = await employeeService.list({ ...params, page: 1, limit });
+    const lite = params.lite ?? true;
+    const first = await employeeService.list({ ...params, lite, page: 1, limit });
     const all = [...first.data];
     const totalPages = Math.ceil(first.meta.total / limit);
     for (let page = 2; page <= totalPages; page += 1) {
-      const next = await employeeService.list({ ...params, page, limit });
+      const next = await employeeService.list({ ...params, lite, page, limit });
       all.push(...next.data);
     }
     return all;
