@@ -449,6 +449,8 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     const csrf = loginRes.json().data.csrfToken as string;
     const authHeaders = { cookie: `${SESSION_COOKIE_NAME}=${cookieVal}`, [CSRF_HEADER_NAME]: csrf };
 
+    await container.services.workReports.flushPendingSyncs();
+
     const dailyRes = await app.inject({
       method: 'GET',
       url: '/api/work-reports?date=2026-11-18',

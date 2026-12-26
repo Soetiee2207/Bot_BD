@@ -344,6 +344,44 @@ function buildFallbackDailyReportWorkbook(params: BuildDailyReportExcelParams): 
   return wb;
 }
 
+/**
+ * Reduces oversized multi-sheet daily report workbooks (e.g. 14 sheets x 1000 rows)
+ * down to a single clean template sheet so Render Free never OOMs or stalls.
+ */
+export async function slimDailyReportTemplateBuffer(rawBuffer: Buffer): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(rawBuffer as unknown as ArrayBuffer);
+  if (wb.worksheets.length <= 1) return rawBuffer;
+
+  const ws =
+    [...wb.worksheets].reverse().find((s) => s.rowCount > 10 && /b[áa]o\s*c[áa]o/i.test(s.name)) ??
+    wb.worksheets[0];
+  if (!ws) return rawBuffer;
+
+  for (const sheet of [...wb.worksheets]) {
+    if (sheet.id !== ws.id) {
+      wb.removeWorksheet(sheet.id);
+    }
+  }
+
+  let lastContentRow = 1;
+  ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    let hasText = false;
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      if (cell.value !== null && cell.value !== undefined && String(cell.value).trim() !== '') {
+        hasText = true;
+      }
+    });
+    if (hasText && rowNumber > lastContentRow) lastContentRow = rowNumber;
+  });
+  const keepRows = Math.min(ws.rowCount, Math.max(lastContentRow + 10, 60));
+  if (ws.rowCount > keepRows) {
+    ws.spliceRows(keepRows + 1, ws.rowCount - keepRows);
+  }
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
 export async function buildDailyReportExcelCopy(
   params: BuildDailyReportExcelParams,
 ): Promise<Buffer> {

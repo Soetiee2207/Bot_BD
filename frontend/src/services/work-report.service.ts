@@ -122,6 +122,7 @@ export const workReportService = {
     const res = await apiClient.get<Blob>('/work-reports/download', {
       params: { date, kind },
       responseType: 'blob',
+      timeout: 60000,
     });
     return res.data;
   },

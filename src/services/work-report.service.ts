@@ -28,7 +28,11 @@ import {
   type FileStorageAdapter,
 } from '../integrations/storage/file-storage.adapter.js';
 import { isValidXlsxBuffer } from '../integrations/work-schedules/work-schedule.excel.js';
-import { buildDailyReportExcelCopy, type TeamHeadcountSummary } from '../integrations/work-reports/daily-report.excel.js';
+import {
+  buildDailyReportExcelCopy,
+  slimDailyReportTemplateBuffer,
+  type TeamHeadcountSummary,
+} from '../integrations/work-reports/daily-report.excel.js';
 import { resolveExistingStoragePath } from '../shared/storage-paths.js';
 import { normalizeSearchKey } from '../shared/text.js';
 import {
@@ -490,16 +494,21 @@ export class WorkReportService {
       throw new ValidationError('File tải lên không phải định dạng Excel (.xlsx) hợp lệ.');
     }
 
+    const storedBuffer =
+      input.templateKind === 'DAILY_REPORT'
+        ? await slimDailyReportTemplateBuffer(buffer).catch(() => buffer)
+        : buffer;
+
     const id = newId();
     const storageKey = `work-reports/templates/${input.templateKind.toLowerCase()}_${id}.xlsx`;
     let filePath: string;
     if (this.templateStorage) {
-      filePath = await this.templateStorage.put(storageKey, buffer, XLSX_CONTENT_TYPE);
+      filePath = await this.templateStorage.put(storageKey, storedBuffer, XLSX_CONTENT_TYPE);
     } else {
       const templatesDir = path.resolve(this.options.storageDir, 'templates');
       fs.mkdirSync(templatesDir, { recursive: true });
       filePath = path.join(templatesDir, `${input.templateKind.toLowerCase()}_${id}.xlsx`);
-      fs.writeFileSync(filePath, buffer);
+      fs.writeFileSync(filePath, storedBuffer);
     }
 
     const now = this.clock.now().toISOString();
@@ -679,6 +688,37 @@ export class WorkReportService {
   }
 
   async flushPendingSyncs(): Promise<void> {
+    // Fire any debounced report/plan sync timers immediately so callers/tests don't wait
+    if (this.pendingReportSyncTimers.size > 0) {
+      const dates = [...this.pendingReportSyncTimers.keys()];
+      for (const d of dates) {
+        const t = this.pendingReportSyncTimers.get(d);
+        if (t) clearTimeout(t);
+        this.pendingReportSyncTimers.delete(d);
+        const p = this.syncDailyReportExcel(d)
+          .then(() => undefined)
+          .catch(() => undefined)
+          .finally(() => {
+            this.pendingSyncs.delete(p);
+          });
+        this.pendingSyncs.add(p);
+      }
+    }
+    if (this.pendingPlanSyncTimers.size > 0) {
+      const dates = [...this.pendingPlanSyncTimers.keys()];
+      for (const d of dates) {
+        const t = this.pendingPlanSyncTimers.get(d);
+        if (t) clearTimeout(t);
+        this.pendingPlanSyncTimers.delete(d);
+        const p = this.syncDailyPlanExcel(d)
+          .then(() => undefined)
+          .catch(() => undefined)
+          .finally(() => {
+            this.pendingSyncs.delete(p);
+          });
+        this.pendingSyncs.add(p);
+      }
+    }
     while (this.pendingSyncs.size > 0) {
       await Promise.allSettled([...this.pendingSyncs]);
     }
@@ -786,7 +826,7 @@ export class WorkReportService {
       );
     });
 
-    await this.syncDailyReportExcel(params.reportDate);
+    this.scheduleDailyReportExcelSync(params.reportDate);
 
     const lateSeconds =
       settings.enabled && params.doneItems.length > 0
@@ -1104,7 +1144,7 @@ export class WorkReportService {
       );
     });
 
-    await this.syncDailyPlanExcel(params.planDate);
+    this.scheduleDailyPlanExcelSync(params.planDate);
 
     // Sync unique task lines into `prevDate`'s right column (`NEXT_PLAN`) so Báo cáo ngày D
     // shows clean team-level tasks (without repeating employee names or duplicating 3 identical slots),
@@ -1164,7 +1204,7 @@ export class WorkReportService {
         }
       }
     });
-    await this.syncDailyReportExcel(prevDate);
+    this.scheduleDailyReportExcelSync(prevDate);
 
     const planTeamMap = await this.getPlanTeamMap(activeEmployees);
     const approvedLeaveSummary = (await this.getApprovedLeavesForDate(params.planDate))
