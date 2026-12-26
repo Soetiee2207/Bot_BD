@@ -39,7 +39,7 @@ import { normalizeApiError } from '@/services/api.client';
 import { employeeService } from '@/services/employee.service';
 import type { Employee, EmployeeListParams } from '@/types/employee.types';
 
-const PAGE_LIMIT = 20;
+const PAGE_LIMIT = 60;
 
 export function EmployeesPage() {
   const { user } = useAuth();

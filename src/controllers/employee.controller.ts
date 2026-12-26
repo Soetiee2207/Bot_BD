@@ -2,6 +2,10 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppContainer } from '../container.js';
 import { sameDepartment } from '../domain/department.js';
+import {
+  sortEmployeesByTemplateOrder,
+  type ParsedWorkScheduleTemplate,
+} from '../integrations/work-schedules/work-schedule.excel.js';
 import { assertDepartmentAccess, getDepartmentScope } from '../security/http-auth.js';
 import { ForbiddenError } from '../shared/errors.js';
 import { idParamSchema, parseOrThrow, yearSchema } from '../validators/common.js';
@@ -28,7 +32,41 @@ export class EmployeeController {
           ? { department: scope }
           : request.query;
 
-    const { items, total, page, limit } = await this.container.services.employees.search(rawQuery);
+    const reqObj =
+      rawQuery && typeof rawQuery === 'object' ? (rawQuery as Record<string, unknown>) : {};
+    const requestedPage = Math.max(1, Number(reqObj.page) || 1);
+    const requestedLimit = Math.min(200, Math.max(1, Number(reqObj.limit) || 50));
+
+    const activeTpl = await this.container.repositories.workSchedules.findActiveTemplateByDepartment(
+      scope ?? (typeof reqObj.department === 'string' && reqObj.department.trim() ? reqObj.department.trim() : 'BD'),
+    );
+
+    let items;
+    let total;
+    let page = requestedPage;
+    let limit = requestedLimit;
+
+    if (activeTpl) {
+      const allRes = await this.container.services.employees.search({
+        ...reqObj,
+        page: 1,
+        limit: 200,
+      });
+      const sorted = sortEmployeesByTemplateOrder(
+        allRes.items,
+        (JSON.parse(activeTpl.parsedGridJson) as ParsedWorkScheduleTemplate).rows,
+      );
+      total = allRes.total;
+      const offset = (requestedPage - 1) * requestedLimit;
+      items = sorted.slice(offset, offset + requestedLimit);
+    } else {
+      const res = await this.container.services.employees.search(rawQuery);
+      items = res.items;
+      total = res.total;
+      page = res.page;
+      limit = res.limit;
+    }
+
     const compMap = await this.container.services.overtime.getBalancesMap(items.map((e) => e.id));
     const enriched = await Promise.all(
       items.map(async (e) =>

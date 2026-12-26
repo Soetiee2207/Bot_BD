@@ -183,6 +183,41 @@ export function isNewEmployeePlaceholder(code: string): boolean {
   return norm.length === 0 || norm === 'NV MOI' || norm === 'MOI';
 }
 
+/**
+ * Sorts any employee-like array into the exact row order of an active WorkSchedule template
+ * (TBP -> AD -> Tổ Phun tưới & BVTV -> Tổ Cảnh quan -> Tổ Lái máy).
+ * Employees not present in the template are placed at the end sorted by employeeCode.
+ */
+export function sortEmployeesByTemplateOrder<
+  T extends { employeeCode: string; fullName: string },
+>(items: T[], templateRows: ReadonlyArray<Pick<ParsedWorkScheduleRow, 'employeeCode' | 'fullName'>>): T[] {
+  const rankByCode = new Map<string, number>();
+  const rankByName = new Map<string, number>();
+  templateRows.forEach((row, idx) => {
+    if (!isNewEmployeePlaceholder(row.employeeCode)) {
+      const ck = normalizeEmployeeCodeKey(row.employeeCode);
+      if (ck && !rankByCode.has(ck)) rankByCode.set(ck, idx);
+    }
+    const nk = normalizeEmployeeNameKey(row.fullName);
+    if (nk && !rankByName.has(nk)) rankByName.set(nk, idx);
+  });
+
+  const getRank = (item: T): number => {
+    const ck = normalizeEmployeeCodeKey(item.employeeCode);
+    if (ck && rankByCode.has(ck)) return rankByCode.get(ck)!;
+    const nk = normalizeEmployeeNameKey(item.fullName);
+    if (nk && rankByName.has(nk)) return rankByName.get(nk)!;
+    return Number.MAX_SAFE_INTEGER;
+  };
+
+  return [...items].sort((a, b) => {
+    const ra = getRank(a);
+    const rb = getRank(b);
+    if (ra !== rb) return ra - rb;
+    return a.employeeCode.localeCompare(b.employeeCode, 'vi', { numeric: true });
+  });
+}
+
 function isPlaceholderRowName(name: string): boolean {
   const norm = normalizeHeaderText(name);
   return (

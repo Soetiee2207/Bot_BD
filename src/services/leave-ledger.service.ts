@@ -2,6 +2,10 @@ import ExcelJS from 'exceljs';
 import type { AsyncDb } from '../database/async-db.js';
 import type { LeaveLedgerConfig } from '../domain/entities.js';
 import { formatLeaveExcelSymbol } from '../domain/leave.js';
+import {
+  sortEmployeesByTemplateOrder,
+  type ParsedWorkScheduleTemplate,
+} from '../integrations/work-schedules/work-schedule.excel.js';
 import type { EmployeeRepository } from '../repositories/employee.repository.js';
 import type { LeaveRequestRepository } from '../repositories/leave-request.repository.js';
 import type { WorkScheduleRepository } from '../repositories/work-schedule.repository.js';
@@ -229,7 +233,7 @@ export class LeaveLedgerService {
     });
 
     const deptKey = params.department?.trim() || 'BD';
-    const [configsMap, wsOverrides, approvedLeaves] = await Promise.all([
+    const [configsMap, wsOverrides, approvedLeaves, wsTemplate] = await Promise.all([
       this.listConfigsForYear(year),
       this.workSchedules.listCellOverridesForRange(deptKey, yearStart, yearEnd),
       this.leaveRequests.list({
@@ -240,7 +244,15 @@ export class LeaveLedgerService {
         limit: 10000,
         offset: 0,
       }),
+      this.workSchedules.findActiveTemplateByDepartment(deptKey),
     ]);
+
+    const orderedEmps = wsTemplate
+      ? sortEmployeesByTemplateOrder(
+          filteredEmps,
+          (JSON.parse(wsTemplate.parsedGridJson) as ParsedWorkScheduleTemplate).rows,
+        )
+      : filteredEmps;
 
     // Build per-employee day map: manual work_schedule_cell_overrides take precedence over approved leaves
     const empDayMap = new Map<string, Map<string, LeaveLedgerDayEntry>>();
@@ -276,7 +288,7 @@ export class LeaveLedgerService {
       });
     }
 
-    const rows: LeaveLedgerRowDto[] = filteredEmps.map((emp) => {
+    const rows: LeaveLedgerRowDto[] = orderedEmps.map((emp) => {
       const cfg = configsMap.get(emp.id);
       const annualEntitlementDays = cfg?.annualEntitlementDays ?? 12;
       const seniorityDays =
