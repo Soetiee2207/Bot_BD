@@ -66,6 +66,9 @@ export const workScheduleCellBodySchema = z.object({
     .refine(isValidIsoDate, 'Ngày không hợp lệ (định dạng YYYY-MM-DD).'),
   shiftCode: z.string().trim().max(40).default(''),
   cellNote: z.string().trim().max(255).nullish(),
+  hasLunch: z.boolean().nullable().optional(),
+  hasDinner: z.boolean().nullable().optional(),
+  isManualMealOverride: z.boolean().optional(),
   resetToTemplate: z.boolean().optional(),
 });
 
@@ -82,6 +85,9 @@ export const workScheduleBatchCellsBodySchema = z.object({
     .max(500, 'Chỉ hỗ trợ tối đa 500 ô mỗi lần.'),
   shiftCode: z.string().trim().max(40).default(''),
   cellNote: z.string().trim().max(255).nullish(),
+  hasLunch: z.boolean().nullable().optional(),
+  hasDinner: z.boolean().nullable().optional(),
+  isManualMealOverride: z.boolean().optional(),
   resetToTemplate: z.boolean().optional(),
 });
 

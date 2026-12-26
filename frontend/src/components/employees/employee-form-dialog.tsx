@@ -53,6 +53,8 @@ export function EmployeeFormDialog({
   const [phone, setPhone] = useState('');
   const [zaloUserId, setZaloUserId] = useState('');
   const [isActive, setIsActive] = useState(true);
+  const [includeInLunch, setIncludeInLunch] = useState(true);
+  const [includeInDinner, setIncludeInDinner] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [positionSuggestions, setPositionSuggestions] = useState<string[]>([]);
@@ -86,6 +88,8 @@ export function EmployeeFormDialog({
       setPhone(employee.phone ?? '');
       setZaloUserId(employee.zaloUserId ?? '');
       setIsActive(employee.isActive);
+      setIncludeInLunch(employee.includeInLunch !== false);
+      setIncludeInDinner(employee.includeInDinner !== false);
     } else {
       setEmployeeCode('');
       setFullName('');
@@ -96,6 +100,8 @@ export function EmployeeFormDialog({
       setPhone('');
       setZaloUserId('');
       setIsActive(true);
+      setIncludeInLunch(true);
+      setIncludeInDinner(true);
     }
     setErrorMessage(null);
   }, [open, employee, isDepartmentManager, lockedDepartment]);
@@ -174,6 +180,8 @@ export function EmployeeFormDialog({
           phone: phoneVal ? phoneVal : null,
           zaloUserId: zaloVal ? zaloVal : null,
           isActive,
+          includeInLunch,
+          includeInDinner,
         });
         toast.success('Đã cập nhật nhân viên và đồng bộ sang Lịch làm việc, Bảng chấm công & Kế hoạch ngày.');
       } else {
@@ -186,6 +194,8 @@ export function EmployeeFormDialog({
           canRegisterZalo,
           phone: phoneVal ? phoneVal : null,
           zaloUserId: zaloVal ? zaloVal : null,
+          includeInLunch,
+          includeInDinner,
         });
         toast.success('Đã thêm nhân viên và đồng bộ sang Lịch làm việc, Bảng chấm công & Kế hoạch ngày.');
       }
@@ -314,6 +324,30 @@ export function EmployeeFormDialog({
               Cho phép định danh (dk &amp; nhắn lệnh Zalo)
             </span>
           </label>
+
+          <div className="rounded-md border border-amber-200 bg-amber-50/50 p-2.5 text-xs space-y-1.5">
+            <div className="font-semibold text-amber-900">Chế độ tính suất ăn (đồng bộ Báo bếp)</div>
+            <div className="flex flex-wrap gap-4">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeInLunch}
+                  onChange={(e) => setIncludeInLunch(e.target.checked)}
+                  disabled={submitting}
+                />
+                Tính suất ăn trưa
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeInDinner}
+                  onChange={(e) => setIncludeInDinner(e.target.checked)}
+                  disabled={submitting}
+                />
+                Tính suất ăn tối
+              </label>
+            </div>
+          </div>
 
           <div className="space-y-1.5">
             <label htmlFor="phone" className="block text-xs font-medium text-foreground">

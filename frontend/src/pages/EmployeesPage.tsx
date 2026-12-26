@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   Eye,
   Pencil,
   Plus,
@@ -165,6 +166,47 @@ export function EmployeesPage() {
     }
   };
 
+  const handleToggleMeal = async (emp: Employee, field: 'includeInLunch' | 'includeInDinner') => {
+    const prev = emp[field] !== false;
+    const nextVal = !prev;
+    setEmployees((curr) =>
+      curr.map((item) => (item.id === emp.id ? { ...item, [field]: nextVal } : item)),
+    );
+    try {
+      await employeeService.update(emp.id, { [field]: nextVal });
+      toast.success(
+        `${emp.fullName}: ${nextVal ? 'Đã bật' : 'Đã miễn'} ăn ${field === 'includeInLunch' ? 'trưa' : 'tối'}.`,
+      );
+    } catch (error) {
+      setEmployees((curr) =>
+        curr.map((item) => (item.id === emp.id ? { ...item, [field]: prev } : item)),
+      );
+      toast.error(normalizeApiError(error).message);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const headers = ['Mã NV', 'Họ tên', 'Tổ', 'Chức vụ', 'SĐT', 'Ăn trưa', 'Ăn tối', 'Trạng thái'];
+    const rows = employees.map((e) => [
+      e.employeeCode,
+      `"${e.fullName.replace(/"/g, '""')}"`,
+      `"${(e.teamName ?? '').replace(/"/g, '""')}"`,
+      `"${(e.position ?? '').replace(/"/g, '""')}"`,
+      e.phone ?? '',
+      e.includeInLunch !== false ? 'Có' : 'Miễn',
+      e.includeInDinner !== false ? 'Có' : 'Miễn',
+      e.isActive ? 'Hoạt động' : 'Ngừng',
+    ].join(','));
+    const csv = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Danh_Sach_Nhan_Vien_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleDeleteEmployee = async (emp: Employee) => {
     if (!window.confirm(`Xác nhận xóa nhân viên "${emp.employeeCode} - ${emp.fullName}"?`)) {
       return;
@@ -265,10 +307,16 @@ export function EmployeesPage() {
           </Select>
         </div>
 
-        <Button onClick={handleOpenCreate}>
-          <Plus className="h-4 w-4" />
-          Thêm nhân viên
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={handleExportCsv} disabled={employees.length === 0}>
+            <Download className="h-4 w-4" />
+            Xuất CSV
+          </Button>
+          <Button size="sm" onClick={handleOpenCreate}>
+            <Plus className="h-4 w-4" />
+            Thêm nhân viên
+          </Button>
+        </div>
       </div>
 
       {/* Table / States */}
@@ -317,6 +365,7 @@ export function EmployeesPage() {
                   <TableHead>Họ và tên</TableHead>
                   <TableHead>Tổ</TableHead>
                   <TableHead>Chức vụ</TableHead>
+                  <TableHead className="text-center">Suất ăn (Trưa/Tối)</TableHead>
                   <TableHead>dk</TableHead>
                   <TableHead>Giờ nghỉ bù</TableHead>
                   <TableHead>Zalo User ID</TableHead>
@@ -331,6 +380,34 @@ export function EmployeesPage() {
                     <TableCell>{emp.fullName}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">{emp.teamName || '—'}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">{emp.position || '—'}</TableCell>
+                    <TableCell className="text-center">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleMeal(emp, 'includeInLunch')}
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                            emp.includeInLunch !== false
+                              ? 'border-amber-300 bg-amber-50 text-amber-800'
+                              : 'border-slate-200 bg-slate-50 text-slate-400 line-through'
+                          }`}
+                          title="Nhấn để bật/miễn cơm trưa"
+                        >
+                          Trưa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleMeal(emp, 'includeInDinner')}
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                            emp.includeInDinner !== false
+                              ? 'border-violet-300 bg-violet-50 text-violet-800'
+                              : 'border-slate-200 bg-slate-50 text-slate-400 line-through'
+                          }`}
+                          title="Nhấn để bật/miễn cơm tối"
+                        >
+                          Tối
+                        </button>
+                      </div>
+                    </TableCell>
                     <TableCell>
                       <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
                         <input

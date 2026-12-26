@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -12,6 +13,7 @@ import {
   Clock,
   Bot,
   ShieldCheck,
+  SlidersHorizontal,
   Cloud,
   Copy,
   ExternalLink,
@@ -28,22 +30,57 @@ import { Separator } from '@/components/ui/separator';
 import { useAuth } from '@/hooks/use-auth';
 import { cn } from '@/lib/utils';
 import type { PublicTunnelStatus } from '@/services/backup.service';
+import { leaveRequestService } from '@/services/leave-request.service';
+import { overtimeService } from '@/services/overtime.service';
 import type { NavItem } from '@/types/navigation.types';
 
-export const NAV_ITEMS: NavItem[] = [
-  { id: 'overview', path: '/', label: 'Tổng quan', icon: LayoutDashboard },
-  { id: 'employees', path: '/employees', label: 'Nhân viên', icon: Users },
-  { id: 'leave-requests', path: '/leave-requests', label: 'Duyệt xin nghỉ', icon: CheckSquare },
-  { id: 'today-leaves', path: '/today-leaves', label: 'Tình hình hôm nay', icon: CalendarCheck },
-  { id: 'work-schedules', path: '/work-schedules', label: 'Lịch làm việc', icon: FileSpreadsheet },
-  { id: 'leave-ledger', path: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange },
-  { id: 'timesheets', path: '/timesheets', label: 'Bảng chấm công', icon: CalendarDays },
-  { id: 'work-reports', path: '/work-reports', label: 'Báo cáo công việc', icon: ClipboardList },
-  { id: 'overtime', path: '/overtime', label: 'Tăng ca & Nghỉ bù', icon: Clock },
-  { id: 'reports', path: '/reports', label: 'Báo cáo', icon: FileText, superAdminOnly: true },
-  { id: 'zalo-bots', path: '/zalo-bots', label: 'Bot Zalo', icon: Bot, superAdminOnly: true },
-  { id: 'admin-users', path: '/admin-users', label: 'Tài khoản', icon: ShieldCheck, superAdminOnly: true },
+interface NavGroup {
+  title: string;
+  items: NavItem[];
+}
+
+export const NAV_GROUPS: NavGroup[] = [
+  {
+    title: 'Điều hành',
+    items: [
+      { id: 'overview', path: '/', label: 'Tổng quan', icon: LayoutDashboard },
+      { id: 'today-leaves', path: '/today-leaves', label: 'Tình hình hôm nay', icon: CalendarCheck },
+    ],
+  },
+  {
+    title: 'Nhân sự & Đơn từ',
+    items: [
+      { id: 'employees', path: '/employees', label: 'Nhân viên', icon: Users },
+      { id: 'leave-requests', path: '/leave-requests', label: 'Duyệt xin nghỉ', icon: CheckSquare },
+      { id: 'overtime', path: '/overtime', label: 'Tăng ca & Nghỉ bù', icon: Clock },
+    ],
+  },
+  {
+    title: 'Lịch & Công — Phép',
+    items: [
+      { id: 'work-schedules', path: '/work-schedules', label: 'Lịch làm việc', icon: FileSpreadsheet },
+      { id: 'timesheets', path: '/timesheets', label: 'Bảng chấm công', icon: CalendarDays },
+      { id: 'leave-ledger', path: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange },
+    ],
+  },
+  {
+    title: 'Báo cáo & Vận hành',
+    items: [
+      { id: 'work-reports', path: '/work-reports', label: 'Báo cáo công việc', icon: ClipboardList },
+      { id: 'reports', path: '/reports', label: 'Thống kê & Xuất BC', icon: FileText, superAdminOnly: true },
+    ],
+  },
+  {
+    title: 'Cấu hình',
+    items: [
+      { id: 'shift-rules', path: '/shift-rules', label: 'Công thức ca & Suất ăn', icon: SlidersHorizontal },
+      { id: 'zalo-bots', path: '/zalo-bots', label: 'Bot Zalo', icon: Bot, superAdminOnly: true },
+      { id: 'admin-users', path: '/admin-users', label: 'Tài khoản', icon: ShieldCheck, superAdminOnly: true },
+    ],
+  },
 ];
+
+export const NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
 export interface SidebarNavProps {
   collapsed?: boolean;
@@ -55,21 +92,6 @@ export interface SidebarNavProps {
   onStopPublicLink?: () => void;
   onCopyPublicLink?: () => void;
 }
-
-const NAV_ICON_COLORS: Record<string, string> = {
-  overview: 'text-pink-500',
-  employees: 'text-fuchsia-500',
-  'leave-requests': 'text-rose-500',
-  'today-leaves': 'text-orange-500',
-  'work-schedules': 'text-emerald-500',
-  'leave-ledger': 'text-green-600',
-  timesheets: 'text-sky-500',
-  'work-reports': 'text-violet-500',
-  overtime: 'text-amber-500',
-  reports: 'text-teal-500',
-  'zalo-bots': 'text-indigo-500',
-  'admin-users': 'text-purple-500',
-};
 
 export function SidebarContent({
   collapsed = false,
@@ -83,84 +105,145 @@ export function SidebarContent({
 }: SidebarNavProps) {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
-  const visibleItems = NAV_ITEMS.filter((item) => !item.superAdminOnly || isSuperAdmin);
+  const [pendingLeaves, setPendingLeaves] = useState(0);
+  const [pendingOt, setPendingOt] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadCounts = () => {
+      void leaveRequestService
+        .list({ page: 1, limit: 1, status: 'PENDING' })
+        .then((r) => {
+          if (!cancelled) setPendingLeaves(r.meta.total);
+        })
+        .catch(() => {});
+      void overtimeService
+        .list({ page: 1, limit: 1, status: 'PENDING' })
+        .then((r) => {
+          if (!cancelled) setPendingOt(r.meta.total);
+        })
+        .catch(() => {});
+    };
+    loadCounts();
+    const timer = window.setInterval(loadCounts, 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   const isTunnelRunning = publicLink?.status === 'running' && Boolean(publicLink.publicUrl);
   const shortPublicHost = publicLink?.publicUrl
     ? publicLink.publicUrl.replace(/^https?:\/\//i, '')
     : '';
 
+  const badgeCountFor = (id: string) => {
+    if (id === 'leave-requests') return pendingLeaves;
+    if (id === 'overtime') return pendingOt;
+    return 0;
+  };
+
   return (
-    <div className="flex h-full flex-col bg-gradient-to-b from-white via-pink-50/75 to-fuchsia-50/85">
+    <div className="flex h-full flex-col bg-white">
       {/* Brand */}
       <div
         className={cn(
           'flex h-14 items-center gap-2.5 px-4',
-          collapsed && 'justify-center px-2'
+          collapsed && 'justify-center px-2',
         )}
       >
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-pink-500 via-rose-500 to-fuchsia-500 text-white shadow-md shadow-pink-300/60">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white shadow-xs">
           <CalendarRange className="h-4 w-4" />
         </div>
         {!collapsed && (
-          <span className="truncate bg-gradient-to-r from-pink-600 via-rose-500 to-fuchsia-600 bg-clip-text text-sm font-bold tracking-tight text-transparent">
-            Bot Bảo Dưỡng
-          </span>
+          <div className="min-w-0 leading-tight">
+            <div className="truncate text-sm font-bold tracking-tight text-slate-900">
+              Bot Bảo Dưỡng
+            </div>
+            <div className="truncate text-[10px] font-medium text-emerald-700">
+              Heron Lake Golf Course
+            </div>
+          </div>
         )}
       </div>
 
-      <Separator className="bg-pink-200/70" />
+      <Separator className="bg-slate-200" />
 
-      {/* Navigation */}
-      <nav className="flex-1 space-y-1 p-2.5" aria-label="Điều hướng chính">
-        {visibleItems.map((item) => {
-          const Icon = item.icon;
-          const iconColorClass = NAV_ICON_COLORS[item.id] ?? 'text-pink-500';
-          const link = (
-            <NavLink
-              key={item.id}
-              to={item.path}
-              end={item.path === '/'}
-              onClick={onNavigate}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center gap-3 rounded-xl px-3 py-2 text-sm transition-all duration-150',
-                  isActive
-                    ? 'bg-gradient-to-r from-pink-500 via-rose-500 to-fuchsia-500 font-semibold text-white shadow-sm shadow-pink-300/70'
-                    : 'text-rose-950/75 hover:bg-pink-100/80 hover:text-pink-700',
-                  collapsed && 'justify-center px-0'
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <Icon
-                    className={cn(
-                      'h-4 w-4 shrink-0 transition-colors',
-                      isActive ? 'text-white' : iconColorClass
-                    )}
-                  />
-                  {!collapsed && <span className="truncate">{item.label}</span>}
-                </>
+      {/* Grouped Navigation */}
+      <nav className="flex-1 overflow-y-auto px-2 py-2.5 space-y-3" aria-label="Điều hướng chính">
+        {NAV_GROUPS.map((group) => {
+          const visibleItems = group.items.filter((item) => !item.superAdminOnly || isSuperAdmin);
+          if (visibleItems.length === 0) return null;
+          return (
+            <div key={group.title} className="space-y-0.5">
+              {!collapsed && (
+                <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  {group.title}
+                </div>
               )}
-            </NavLink>
+              {visibleItems.map((item) => {
+                const Icon = item.icon;
+                const badgeCount = badgeCountFor(item.id);
+                const link = (
+                  <NavLink
+                    key={item.id}
+                    to={item.path}
+                    end={item.path === '/'}
+                    onClick={onNavigate}
+                    className={({ isActive }) =>
+                      cn(
+                        'relative flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] transition-colors',
+                        isActive
+                          ? 'bg-emerald-50 font-semibold text-emerald-800 border-l-2 border-emerald-600'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+                        collapsed && 'justify-center px-0 border-l-0',
+                      )
+                    }
+                  >
+                    {({ isActive }) => (
+                      <>
+                        <Icon
+                          className={cn(
+                            'h-4 w-4 shrink-0',
+                            isActive ? 'text-emerald-600' : 'text-slate-400',
+                          )}
+                        />
+                        {!collapsed && (
+                          <span className="flex-1 truncate">{item.label}</span>
+                        )}
+                        {!collapsed && badgeCount > 0 && (
+                          <span className="inline-flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white tabular-nums">
+                            {badgeCount}
+                          </span>
+                        )}
+                        {collapsed && badgeCount > 0 && (
+                          <span className="absolute right-2 top-1 h-2 w-2 rounded-full bg-amber-500" />
+                        )}
+                      </>
+                    )}
+                  </NavLink>
+                );
+
+                if (collapsed) {
+                  return (
+                    <Tooltip key={item.id} delayDuration={150}>
+                      <TooltipTrigger asChild>{link}</TooltipTrigger>
+                      <TooltipContent side="right">
+                        {item.label}{badgeCount > 0 ? ` (${badgeCount})` : ''}
+                      </TooltipContent>
+                    </Tooltip>
+                  );
+                }
+                return link;
+              })}
+            </div>
           );
-
-          if (collapsed) {
-            return (
-              <Tooltip key={item.id} delayDuration={150}>
-                <TooltipTrigger asChild>{link}</TooltipTrigger>
-                <TooltipContent side="right">{item.label}</TooltipContent>
-              </Tooltip>
-            );
-          }
-
-          return link;
         })}
       </nav>
 
-      <Separator className="bg-pink-200/70" />
-      <div className="space-y-2 p-2.5">
-        {/* Public Link (Cloudflare Tunnel) */}
+      <Separator className="bg-slate-200" />
+      <div className="space-y-1.5 p-2">
+        {/* Public Link */}
         {collapsed ? (
           <Tooltip delayDuration={150}>
             <TooltipTrigger asChild>
@@ -169,15 +252,14 @@ export function SidebarContent({
                 disabled={publicLinkLoading}
                 onClick={isTunnelRunning ? onCopyPublicLink : onStartPublicLink}
                 className={cn(
-                  'relative flex w-full items-center justify-center rounded-md px-0 py-2 text-sm transition-colors hover:bg-accent disabled:opacity-60',
-                  isTunnelRunning ? 'text-emerald-600' : 'text-muted-foreground hover:text-foreground'
+                  'relative flex w-full items-center justify-center rounded-md px-0 py-2 text-sm transition-colors hover:bg-slate-100 disabled:opacity-60',
+                  isTunnelRunning ? 'text-emerald-600' : 'text-slate-500',
                 )}
-                aria-label={isTunnelRunning ? 'Sao chép Public Link' : 'Tạo Public Link'}
               >
                 {publicLinkLoading ? (
-                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <Globe className="h-4 w-4 shrink-0" />
+                  <Globe className="h-4 w-4" />
                 )}
                 {isTunnelRunning && !publicLinkLoading && (
                   <span className="absolute right-2.5 top-1.5 h-2 w-2 rounded-full bg-emerald-500" />
@@ -185,62 +267,29 @@ export function SidebarContent({
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">
-              {publicLinkLoading
-                ? 'Đang xử lý Public Link...'
-                : isTunnelRunning
-                  ? `Public Link đang bật (nhấn để sao chép): ${shortPublicHost}`
-                  : 'Tạo Public Link (Cloudflare Tunnel)'}
+              {isTunnelRunning ? `Sao chép Public Link: ${shortPublicHost}` : 'Tạo Public Link'}
             </TooltipContent>
           </Tooltip>
         ) : isTunnelRunning && publicLink?.publicUrl ? (
-          <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2 text-xs">
+          <div className="rounded-md border border-emerald-200 bg-emerald-50 p-2 text-xs">
             <div className="flex items-center justify-between gap-1.5">
-              <span className="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
-                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-                <span>Public Link</span>
+              <span className="flex items-center gap-1.5 font-medium text-emerald-800">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                Public Link
               </span>
               <div className="flex items-center gap-0.5">
-                <button
-                  type="button"
-                  onClick={onCopyPublicLink}
-                  className="rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
-                  title="Sao chép Public Link"
-                  aria-label="Sao chép Public Link"
-                >
-                  <Copy className="h-3.5 w-3.5" />
+                <button type="button" onClick={onCopyPublicLink} className="rounded p-1 hover:bg-white">
+                  <Copy className="h-3.5 w-3.5 text-slate-600" />
                 </button>
-                <a
-                  href={publicLink.publicUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
-                  title="Mở Public Link"
-                  aria-label="Mở Public Link"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
+                <a href={publicLink.publicUrl} target="_blank" rel="noopener noreferrer" className="rounded p-1 hover:bg-white">
+                  <ExternalLink className="h-3.5 w-3.5 text-slate-600" />
                 </a>
-                <button
-                  type="button"
-                  disabled={publicLinkLoading}
-                  onClick={onStopPublicLink}
-                  className="rounded p-1 text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50"
-                  title="Tắt Public Link"
-                  aria-label="Tắt Public Link"
-                >
-                  {publicLinkLoading ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Power className="h-3.5 w-3.5" />
-                  )}
+                <button type="button" disabled={publicLinkLoading} onClick={onStopPublicLink} className="rounded p-1 text-rose-600 hover:bg-rose-50">
+                  <Power className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={onCopyPublicLink}
-              title={publicLink.publicUrl}
-              className="mt-1 block w-full truncate text-left font-mono text-[11px] text-foreground/80 hover:underline"
-            >
+            <button type="button" onClick={onCopyPublicLink} className="mt-1 block w-full truncate text-left font-mono text-[10px] text-emerald-900 hover:underline">
               {shortPublicHost}
             </button>
           </div>
@@ -249,55 +298,31 @@ export function SidebarContent({
             type="button"
             disabled={publicLinkLoading}
             onClick={onStartPublicLink}
-            className="flex w-full items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-60"
-            title="Chạy Cloudflare Tunnel để tạo link truy cập công khai tạm thời"
+            className="flex w-full items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
           >
-            <span className="flex items-center gap-2.5 truncate">
-              {publicLinkLoading ? (
-                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
-              ) : (
-                <Globe className="h-4 w-4 shrink-0 text-primary" />
-              )}
-              <span className="truncate">
-                {publicLinkLoading ? 'Đang tạo link...' : 'Tạo Public Link'}
-              </span>
-            </span>
+            {publicLinkLoading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+            ) : (
+              <Globe className="h-3.5 w-3.5 text-emerald-600" />
+            )}
+            <span className="truncate">{publicLinkLoading ? 'Đang tạo link...' : 'Tạo Public Link'}</span>
           </button>
         )}
 
-        {/* Google Drive Backup */}
         {driveFolderUrl && (
-          collapsed ? (
-            <Tooltip delayDuration={150}>
-              <TooltipTrigger asChild>
-                <a
-                  href={driveFolderUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={onNavigate}
-                  className="flex items-center justify-center rounded-md px-0 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  aria-label="Mở Google Drive sao lưu"
-                >
-                  <Cloud className="h-4 w-4 shrink-0 text-primary" />
-                </a>
-              </TooltipTrigger>
-              <TooltipContent side="right">Mở Google Drive sao lưu</TooltipContent>
-            </Tooltip>
-          ) : (
-            <a
-              href={driveFolderUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={onNavigate}
-              className="flex items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-            >
-              <span className="flex items-center gap-2.5 truncate">
-                <Cloud className="h-4 w-4 shrink-0 text-primary" />
-                <span className="truncate">Google Drive sao lưu</span>
-              </span>
-              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            </a>
-          )
+          <a
+            href={driveFolderUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={cn(
+              'flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100',
+              collapsed && 'justify-center px-0',
+            )}
+          >
+            <Cloud className="h-3.5 w-3.5 shrink-0 text-sky-600" />
+            {!collapsed && <span className="flex-1 truncate">Google Drive</span>}
+            {!collapsed && <ExternalLink className="h-3 w-3 text-slate-400" />}
+          </a>
         )}
       </div>
     </div>
@@ -326,8 +351,8 @@ export function Sidebar({
   return (
     <aside
       className={cn(
-        'hidden md:flex shrink-0 flex-col border-r border-pink-200/80 bg-white transition-[width] duration-200 sticky top-0 h-screen shadow-sm shadow-pink-100/60',
-        collapsed ? 'w-16' : 'w-60'
+        'hidden md:flex shrink-0 flex-col border-r border-slate-200 bg-white transition-[width] duration-200 sticky top-0 h-screen',
+        collapsed ? 'w-16' : 'w-60',
       )}
     >
       <SidebarContent

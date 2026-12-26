@@ -26,6 +26,7 @@ import { EmployeeRepository } from './repositories/employee.repository.js';
 import { LeaveBalanceRepository } from './repositories/leave-balance.repository.js';
 import { LeaveRequestRepository } from './repositories/leave-request.repository.js';
 import { OvertimeRepository } from './repositories/overtime.repository.js';
+import { ShiftRuleRepository } from './repositories/shift-rule.repository.js';
 import { ZaloGroupRepository } from './repositories/zalo-group.repository.js';
 import { ZaloInboxRepository } from './repositories/zalo-inbox.repository.js';
 import { ZaloBotRepository } from './repositories/zalo-bot.repository.js';
@@ -61,6 +62,7 @@ import { LeaveBalanceService } from './services/leave-balance.service.js';
 import { LeaveLedgerService } from './services/leave-ledger.service.js';
 import { LeaveRequestService } from './services/leave-request.service.js';
 import { OvertimeService } from './services/overtime.service.js';
+import { ShiftRuleService } from './services/shift-rule.service.js';
 import { TimesheetService } from './services/timesheet.service.js';
 import { WeeklyMaintenanceService } from './services/weekly-maintenance.service.js';
 import { WorkReportService } from './services/work-report.service.js';
@@ -92,6 +94,7 @@ export interface AppContainer {
     workReports: WorkReportRepository;
     workSchedules: WorkScheduleRepository;
     timesheets: TimesheetRepository;
+    shiftRules: ShiftRuleRepository;
   };
   services: {
     audit: AuditService;
@@ -103,6 +106,7 @@ export interface AppContainer {
     leaveRequests: LeaveRequestService;
     approvals: LeaveApprovalService;
     overtime: OvertimeService;
+    shiftRules: ShiftRuleService;
     timesheets: TimesheetService;
     weeklyMaintenance: WeeklyMaintenanceService;
     workReports: WorkReportService;
@@ -172,6 +176,7 @@ export function createContainer(
   const workReportsRepo = new WorkReportRepository(db);
   const workSchedulesRepo = new WorkScheduleRepository(db);
   const timesheetsRepo = new TimesheetRepository(db);
+  const shiftRulesRepo = new ShiftRuleRepository(db);
 
   const audit = new AuditService(auditLogsRepo, clock);
 
@@ -265,6 +270,7 @@ export function createContainer(
     workSchedulesRepo,
   );
   const balances = new LeaveBalanceService(db, balancesRepo, employeesRepo, audit, clock);
+  const shiftRules = new ShiftRuleService(db, shiftRulesRepo, employeesRepo, audit, clock);
   const employees = new EmployeeService(db, employeesRepo, balances, audit, clock);
   const workSchedules = new WorkScheduleService(
     db,
@@ -280,6 +286,7 @@ export function createContainer(
     overtimeRepo,
     backupService,
     templateStorage,
+    shiftRules,
   );
   const leaveLedger = new LeaveLedgerService(
     db,
@@ -289,6 +296,7 @@ export function createContainer(
     workSchedules,
     audit,
     clock,
+    shiftRules,
   );
   const overtime = new OvertimeService(db, overtimeRepo, employeesRepo, audit, clock);
   const timesheets = new TimesheetService(
@@ -306,6 +314,7 @@ export function createContainer(
     },
     backupService,
     templateStorage,
+    shiftRules,
   );
   const leaveRequests = new LeaveRequestService(
     db,
@@ -590,6 +599,7 @@ export function createContainer(
       workReports: workReportsRepo,
       workSchedules: workSchedulesRepo,
       timesheets: timesheetsRepo,
+      shiftRules: shiftRulesRepo,
     },
     services: {
       audit,
@@ -601,6 +611,7 @@ export function createContainer(
       leaveRequests,
       approvals,
       overtime,
+      shiftRules,
       timesheets,
       weeklyMaintenance: weeklyMaintenanceService,
       workReports: workReportsService,

@@ -3,6 +3,12 @@ import type { AsyncDb } from '../database/async-db.js';
 import type { LeaveLedgerConfig } from '../domain/entities.js';
 import { formatLeaveExcelSymbol } from '../domain/leave.js';
 import {
+  addEvaluatedShiftToLeaveLedger,
+  evaluateShift,
+  isOffShiftEvaluation,
+} from '../domain/shift-formula.js';
+import type { ShiftRuleService } from './shift-rule.service.js';
+import {
   sortEmployeesByTemplateOrder,
   type ParsedWorkScheduleTemplate,
 } from '../integrations/work-schedules/work-schedule.excel.js';
@@ -145,6 +151,7 @@ export class LeaveLedgerService {
     private readonly workScheduleService: WorkScheduleService,
     private readonly audit: AuditService,
     private readonly clock: Clock,
+    private readonly shiftRules?: ShiftRuleService,
   ) {}
 
   private async listConfigsForYear(year: number): Promise<Map<string, LeaveLedgerConfig>> {
@@ -288,6 +295,9 @@ export class LeaveLedgerService {
       });
     }
 
+    const rulesBundle = this.shiftRules ? await this.shiftRules.ensureSeeded(deptKey) : null;
+    const activeShiftRules = rulesBundle?.rules;
+
     const rows: LeaveLedgerRowDto[] = orderedEmps.map((emp) => {
       const cfg = configsMap.get(emp.id);
       const annualEntitlementDays = cfg?.annualEntitlementDays ?? 12;
@@ -307,19 +317,26 @@ export class LeaveLedgerService {
 
       for (const [dateIso, entry] of dayEntries) {
         const mNum = Number(dateIso.slice(5, 7));
-        if (!isOffCode(entry.shiftCode)) continue;
+        const ev = evaluateShift({
+          department: deptKey,
+          rawShiftCode: entry.shiftCode,
+          rules: activeShiftRules,
+        });
+        if (activeShiftRules ? !isOffShiftEvaluation(ev) : !isOffCode(entry.shiftCode)) continue;
 
         if (dateIso.startsWith(monthPrefix)) {
           monthDays[dateIso] = entry;
-          addCodeToCounters(monthCounters, entry.shiftCode);
+          if (activeShiftRules) addEvaluatedShiftToLeaveLedger(monthCounters, ev);
+          else addCodeToCounters(monthCounters, entry.shiftCode);
         }
         if (mNum <= month) {
-          addCodeToCounters(ytdUpToMonthCounters, entry.shiftCode);
+          if (activeShiftRules) addEvaluatedShiftToLeaveLedger(ytdUpToMonthCounters, ev);
+          else addCodeToCounters(ytdUpToMonthCounters, entry.shiftCode);
         }
 
-        const up = entry.shiftCode.trim().toUpperCase().replace(/\s+/g, '');
-        if (up === 'NP' || up === 'P') monthlyTn[mNum - 1] = (monthlyTn[mNum - 1] ?? 0) + 1;
-        else if (up === '1/2NP' || up === '1/2P' || up === 'P1/2') monthlyTn[mNum - 1] = (monthlyTn[mNum - 1] ?? 0) + 0.5;
+        if (ev.leaveLedgerBucket === 'TN' && ev.leaveLedgerWeight > 0) {
+          monthlyTn[mNum - 1] = (monthlyTn[mNum - 1] ?? 0) + ev.leaveLedgerWeight;
+        }
       }
 
       // Compute carry-over expiry after month 3 (or configured expiry date)

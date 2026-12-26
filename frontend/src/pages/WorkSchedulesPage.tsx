@@ -19,6 +19,7 @@ import {
   Undo2,
   Unlock,
   Upload,
+  UtensilsCrossed,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -44,6 +45,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
+import { KitchenSummaryView } from '@/components/spreadsheet/KitchenSummaryView';
 import { ShiftCellEditor } from '@/components/spreadsheet/ShiftCellEditor';
 import { useAuth } from '@/hooks/use-auth';
 import {
@@ -57,12 +59,14 @@ import { fileToBase64 } from '@/lib/file-utils';
 import {
   BD_LEAVE_SHIFT_CODES,
   BD_WORK_SHIFT_CODES,
-  isScheduleWorkingCode,
 } from '@/lib/grid-colors';
+import { evaluateShift } from '@/lib/shift-formula';
 import { adminUserService } from '@/services/admin-user.service';
 import { normalizeApiError } from '@/services/api.client';
+import { shiftRuleService } from '@/services/shift-rule.service';
 import { workScheduleService } from '@/services/work-schedule.service';
 import { cn } from '@/lib/utils';
+import type { DepartmentShiftRule } from '@/types/shift-rule.types';
 import type { WorkScheduleWeekResponse } from '@/types/work-schedule.types';
 
 const WEEKDAY_HEADERS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'] as const;
@@ -89,6 +93,10 @@ export function WorkSchedulesPage() {
     searchParams.get('date') || todayVn
   );
   const [viewMode, setViewMode] = useState<'actual' | 'template'>('actual');
+  const [displayMode, setDisplayMode] = useState<'grid' | 'kitchen'>('grid');
+  const [shiftRules, setShiftRules] = useState<DepartmentShiftRule[]>([]);
+  const [extraLunchPerDay, setExtraLunchPerDay] = useState(0);
+  const [extraDinnerPerDay, setExtraDinnerPerDay] = useState(0);
   const [positionFilter, setPositionFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || '');
 
@@ -161,11 +169,22 @@ export function WorkSchedulesPage() {
     setLoading(true);
     setErrorMessage(null);
     try {
-      const res = await workScheduleService.getWeek({
-        department: selectedDepartment || undefined,
-        date: selectedDate,
-      });
+      const [res, rulesBundle] = await Promise.all([
+        workScheduleService.getWeek({
+          department: selectedDepartment || undefined,
+          date: selectedDate,
+        }),
+        shiftRuleService.getBundle(selectedDepartment || 'BD').catch(() => null),
+      ]);
       setWeekData(res);
+      if (rulesBundle) {
+        setShiftRules(rulesBundle.rules);
+        setExtraLunchPerDay(rulesBundle.config.extraLunchPerDay);
+        setExtraDinnerPerDay(rulesBundle.config.extraDinnerPerDay);
+      } else if (res.mealConfig) {
+        setExtraLunchPerDay(res.mealConfig.extraLunchPerDay);
+        setExtraDinnerPerDay(res.mealConfig.extraDinnerPerDay);
+      }
     } catch (error) {
       setErrorMessage(normalizeApiError(error).message);
       setWeekData(null);
@@ -201,27 +220,49 @@ export function WorkSchedulesPage() {
     );
   }, [weekData?.rows, positionFilter, searchQuery]);
 
-  // Daily summary stats (Đi làm / Nghỉ / Nghỉ lễ / Phép / NB) computed live (0ms optimistic!)
+  // Daily summary stats (Đi làm / Nghỉ / Lễ / Bữa trưa / Bữa tối) computed live via SSOT shift-formula
   const dailyTotals = useMemo(() => {
     const working = [0, 0, 0, 0, 0, 0, 0];
     const off = [0, 0, 0, 0, 0, 0, 0];
     const holiday = [0, 0, 0, 0, 0, 0, 0];
+    const lunch = [0, 0, 0, 0, 0, 0, 0];
+    const dinner = [0, 0, 0, 0, 0, 0, 0];
     let sumNb = 0;
     let sumNp = 0;
+    const dept = weekData?.department || selectedDepartment || 'BD';
     for (const r of filteredRows) {
       sumNb += r.totalNb;
       sumNp += r.totalNp;
       for (let i = 0; i < 7; i += 1) {
-        const val = (viewMode === 'template' ? r.cells[i]?.defaultValue : r.cells[i]?.effectiveValue) ?? '';
-        const up = val.trim().toUpperCase();
-        if (!up) continue;
-        if (up === 'L' || up === 'NL') holiday[i] += 1;
-        if (isScheduleWorkingCode(val)) working[i] += 1;
-        else off[i] += 1;
+        const cell = r.cells[i];
+        const val = (viewMode === 'template' ? cell?.defaultValue : cell?.effectiveValue) ?? '';
+        if (!val.trim()) continue;
+        const manualMealOverride =
+          viewMode === 'actual' &&
+          cell?.isManualMealOverride &&
+          cell.hasLunch !== undefined &&
+          cell.hasDinner !== undefined
+            ? { hasLunch: Boolean(cell.hasLunch), hasDinner: Boolean(cell.hasDinner) }
+            : null;
+        const ev = evaluateShift({
+          department: dept,
+          rawShiftCode: val,
+          rules: shiftRules,
+          includeInLunch: r.includeInLunch !== false,
+          includeInDinner: r.includeInDinner !== false,
+          manualMealOverride,
+        });
+        if (ev.category === 'HOLIDAY') holiday[i] += 1;
+        if (ev.isWorking) working[i] += 1;
+        else if (ev.matchedTier !== 'EMPTY') off[i] += 1;
+        if (ev.hasLunch) lunch[i] += 1;
+        if (ev.hasDinner) dinner[i] += 1;
       }
     }
-    return { working, off, holiday, sumNb, sumNp };
-  }, [filteredRows, viewMode]);
+    const lunchTotal = lunch.map((v) => v + (positionFilter === 'all' && !searchQuery.trim() ? extraLunchPerDay : 0));
+    const dinnerTotal = dinner.map((v) => v + (positionFilter === 'all' && !searchQuery.trim() ? extraDinnerPerDay : 0));
+    return { working, off, holiday, lunch, lunchTotal, dinner, dinnerTotal, sumNb, sumNp };
+  }, [filteredRows, viewMode, weekData?.department, selectedDepartment, shiftRules, extraLunchPerDay, extraDinnerPerDay, positionFilter, searchQuery]);
 
   const positionOptions = useMemo(() => {
     const rows = weekData?.rows ?? [];
@@ -239,7 +280,14 @@ export function WorkSchedulesPage() {
       employeeId: string,
       employeeName: string,
       workDate: string,
-      payload: { shiftCode: string; cellNote?: string | null; resetToTemplate?: boolean },
+      payload: {
+        shiftCode: string;
+        cellNote?: string | null;
+        hasLunch?: boolean | null;
+        hasDinner?: boolean | null;
+        isManualMealOverride?: boolean;
+        resetToTemplate?: boolean;
+      },
       skipUndo = false
     ) => {
       if (!weekData) return;
@@ -262,6 +310,9 @@ export function WorkSchedulesPage() {
                   effectiveValue: c.defaultValue,
                   isManualOverride: false,
                   isOverridden: c.leaves.length > 0,
+                  isManualMealOverride: false,
+                  hasLunch: undefined,
+                  hasDinner: undefined,
                   cellNote: null,
                 };
               }
@@ -270,6 +321,9 @@ export function WorkSchedulesPage() {
                 effectiveValue: payload.shiftCode,
                 isManualOverride: true,
                 isOverridden: true,
+                isManualMealOverride: Boolean(payload.isManualMealOverride),
+                hasLunch: payload.isManualMealOverride ? Boolean(payload.hasLunch) : undefined,
+                hasDinner: payload.isManualMealOverride ? Boolean(payload.hasDinner) : undefined,
                 cellNote: payload.cellNote ?? null,
               };
             });
@@ -310,6 +364,9 @@ export function WorkSchedulesPage() {
           workDate,
           shiftCode: payload.shiftCode,
           cellNote: payload.cellNote ?? null,
+          hasLunch: payload.hasLunch ?? null,
+          hasDinner: payload.hasDinner ?? null,
+          isManualMealOverride: payload.isManualMealOverride,
           resetToTemplate: payload.resetToTemplate,
         });
       } catch (err) {
@@ -720,12 +777,23 @@ export function WorkSchedulesPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1">
-          <Tabs value={viewMode} onValueChange={(v) => setViewMode(v === 'template' ? 'template' : 'actual')}>
+          <Tabs value={displayMode} onValueChange={(v) => setDisplayMode(v === 'kitchen' ? 'kitchen' : 'grid')}>
             <TabsList className="h-8">
-              <TabsTrigger value="actual" className="h-6 px-2 text-[11px]">Thực tế</TabsTrigger>
-              <TabsTrigger value="template" className="h-6 px-2 text-[11px]">Mẫu gốc</TabsTrigger>
+              <TabsTrigger value="grid" className="h-6 px-2 text-[11px]">Lịch tuần</TabsTrigger>
+              <TabsTrigger value="kitchen" className="h-6 px-2 text-[11px] gap-1">
+                <UtensilsCrossed className="h-3 w-3 text-amber-600" /> Báo bếp
+              </TabsTrigger>
             </TabsList>
           </Tabs>
+
+          {displayMode === 'grid' && (
+            <Tabs value={viewMode} onValueChange={(v) => setViewMode(v === 'template' ? 'template' : 'actual')}>
+              <TabsList className="h-8">
+                <TabsTrigger value="actual" className="h-6 px-2 text-[11px]">Thực tế</TabsTrigger>
+                <TabsTrigger value="template" className="h-6 px-2 text-[11px]">Mẫu gốc</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          )}
 
           {undoStack.length > 0 && canEdit && (
             <Button variant="outline" size="sm" className="h-8 px-2 text-xs" onClick={() => void handleUndo()} title="Hoàn tác (Ctrl+Z)">
@@ -825,7 +893,7 @@ export function WorkSchedulesPage() {
         </div>
       )}
 
-      {/* Main Dense Spreadsheet Grid */}
+      {/* Main Dense Spreadsheet Grid OR Kitchen Meal Summary */}
       <div className="flex-1 overflow-auto">
         {loading ? (
           <div className="p-6"><LoadingState rows={10} /></div>
@@ -839,6 +907,15 @@ export function WorkSchedulesPage() {
               description="Tải lên file Excel mẫu để bắt đầu xếp lịch trực tiếp trên Web."
             />
           </div>
+        ) : displayMode === 'kitchen' && weekRange ? (
+          <KitchenSummaryView
+            department={weekData.department}
+            weekRange={weekRange}
+            rows={filteredRows}
+            shiftRules={shiftRules}
+            extraLunchPerDay={extraLunchPerDay}
+            extraDinnerPerDay={extraDinnerPerDay}
+          />
         ) : (
           <table className="w-full border-collapse text-[11px]">
             <thead className="sticky top-0 z-20 bg-emerald-50 text-[10px] font-bold uppercase text-slate-700 shadow-[0_1px_0_#cbd5e1]">
@@ -921,6 +998,13 @@ export function WorkSchedulesPage() {
                         <ShiftCellEditor
                           value={viewMode === 'template' ? cell.defaultValue : cell.effectiveValue}
                           defaultValue={cell.defaultValue}
+                          department={weekData.department}
+                          shiftRules={shiftRules}
+                          includeInLunch={row.includeInLunch !== false}
+                          includeInDinner={row.includeInDinner !== false}
+                          hasLunch={cell.hasLunch}
+                          hasDinner={cell.hasDinner}
+                          isManualMealOverride={cell.isManualMealOverride}
                           cellNote={cell.cellNote}
                           isManualOverride={viewMode === 'actual' && cell.isManualOverride}
                           isLeaveOverride={viewMode === 'actual' && cell.leaves.length > 0}
@@ -991,6 +1075,47 @@ export function WorkSchedulesPage() {
                 </tr>
               ))}
             </tbody>
+            <tfoot className="sticky bottom-0 z-20 text-[10px] font-bold shadow-[0_-1px_0_#cbd5e1]">
+              <tr className="bg-emerald-50 text-emerald-900">
+                <td colSpan={4} className="sticky left-0 z-30 border-r border-t border-slate-300 bg-emerald-50 px-2 py-1 text-left uppercase">
+                  ĐI LÀM
+                </td>
+                {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+                  <td key={i} className="border-r border-t border-slate-300 px-1 py-1 text-center tabular-nums">
+                    {dailyTotals.working[i]}
+                  </td>
+                ))}
+                <td colSpan={3} className="border-t border-slate-300 bg-emerald-50/70 px-2 text-center text-[10px] font-normal text-emerald-800">
+                  Theo công thức ca
+                </td>
+              </tr>
+              <tr className="bg-amber-50 text-amber-900">
+                <td colSpan={4} className="sticky left-0 z-30 border-r border-t border-slate-200 bg-amber-50 px-2 py-1 text-left uppercase">
+                  BỮA TRƯA {extraLunchPerDay > 0 && positionFilter === 'all' && !searchQuery.trim() ? `(+${extraLunchPerDay})` : ''}
+                </td>
+                {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+                  <td key={i} className="border-r border-t border-slate-200 px-1 py-1 text-center tabular-nums">
+                    {dailyTotals.lunchTotal[i]}
+                  </td>
+                ))}
+                <td colSpan={3} className="border-t border-slate-200 bg-amber-50/70 px-2 text-center text-[10px] font-normal text-amber-800">
+                  Tổng: {dailyTotals.lunchTotal.reduce((a, b) => a + b, 0)} suất
+                </td>
+              </tr>
+              <tr className="bg-violet-50 text-violet-900">
+                <td colSpan={4} className="sticky left-0 z-30 border-r border-t border-slate-200 bg-violet-50 px-2 py-1 text-left uppercase">
+                  BỮA TỐI {extraDinnerPerDay > 0 && positionFilter === 'all' && !searchQuery.trim() ? `(+${extraDinnerPerDay})` : ''}
+                </td>
+                {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+                  <td key={i} className="border-r border-t border-slate-200 px-1 py-1 text-center tabular-nums">
+                    {dailyTotals.dinnerTotal[i]}
+                  </td>
+                ))}
+                <td colSpan={3} className="border-t border-slate-200 bg-violet-50/70 px-2 text-center text-[10px] font-normal text-violet-800">
+                  Tổng: {dailyTotals.dinnerTotal.reduce((a, b) => a + b, 0)} suất
+                </td>
+              </tr>
+            </tfoot>
           </table>
         )}
       </div>

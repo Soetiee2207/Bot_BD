@@ -11,6 +11,8 @@ export interface Employee {
   phone: string | null;
   zaloUserId: string | null;
   isActive: boolean;
+  includeInLunch?: boolean;
+  includeInDinner?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -403,7 +405,45 @@ export interface WorkScheduleCellOverride {
   workDate: string; // YYYY-MM-DD
   shiftCode: string;
   cellNote: string | null;
+  hasLunch?: boolean | null;
+  hasDinner?: boolean | null;
+  isManualMealOverride?: boolean;
   updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DepartmentMealConfig {
+  department: string;
+  displayName: string;
+  extraLunchPerDay: number;
+  extraDinnerPerDay: number;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+
+export interface DepartmentShiftRule {
+  id: string;
+  department: string;
+  shiftCode: string;
+  category:
+    | 'WORK'
+    | 'WEEKLY_OFF'
+    | 'ANNUAL_LEAVE'
+    | 'COMP_OFF'
+    | 'HOLIDAY'
+    | 'UNPAID_LEAVE'
+    | 'SICK_LEAVE'
+    | 'BUSINESS_TRIP';
+  countsAsWork: boolean;
+  workDaysWeight: number;
+  countsAsLunch: boolean;
+  countsAsDinner: boolean;
+  timesheetSymbol: string | null;
+  leaveLedgerBucket: string | null;
+  description: string | null;
+  sortOrder: number;
+  isActive: boolean;
   createdAt: string;
   updatedAt: string;
 }

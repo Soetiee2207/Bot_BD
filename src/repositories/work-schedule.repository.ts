@@ -271,6 +271,9 @@ export class WorkScheduleRepository {
       work_date: string;
       shift_code: string;
       cell_note: string | null;
+      has_lunch?: number | null;
+      has_dinner?: number | null;
+      is_manual_meal_override?: number;
       updated_by: string | null;
       created_at: string;
       updated_at: string;
@@ -288,6 +291,9 @@ export class WorkScheduleRepository {
       workDate: r.work_date,
       shiftCode: r.shift_code,
       cellNote: r.cell_note ?? null,
+      hasLunch: r.has_lunch === null || r.has_lunch === undefined ? null : Number(r.has_lunch) === 1,
+      hasDinner: r.has_dinner === null || r.has_dinner === undefined ? null : Number(r.has_dinner) === 1,
+      isManualMealOverride: Number(r.is_manual_meal_override ?? 0) === 1,
       updatedBy: r.updated_by ?? null,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
@@ -331,11 +337,15 @@ export class WorkScheduleRepository {
   async upsertCellOverride(o: WorkScheduleCellOverride): Promise<void> {
     await this.db.execute(
       `INSERT INTO work_schedule_cell_overrides (
-         id, department, employee_id, work_date, shift_code, cell_note, updated_by, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         id, department, employee_id, work_date, shift_code, cell_note,
+         has_lunch, has_dinner, is_manual_meal_override, updated_by, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (department, employee_id, work_date) DO UPDATE SET
          shift_code = EXCLUDED.shift_code,
          cell_note = EXCLUDED.cell_note,
+         has_lunch = EXCLUDED.has_lunch,
+         has_dinner = EXCLUDED.has_dinner,
+         is_manual_meal_override = EXCLUDED.is_manual_meal_override,
          updated_by = EXCLUDED.updated_by,
          updated_at = EXCLUDED.updated_at`,
       [
@@ -345,6 +355,9 @@ export class WorkScheduleRepository {
         o.workDate,
         o.shiftCode,
         o.cellNote,
+        o.hasLunch === null || o.hasLunch === undefined ? null : o.hasLunch ? 1 : 0,
+        o.hasDinner === null || o.hasDinner === undefined ? null : o.hasDinner ? 1 : 0,
+        o.isManualMealOverride ? 1 : 0,
         o.updatedBy,
         o.createdAt,
         o.updatedAt,

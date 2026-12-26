@@ -5,6 +5,11 @@ import { todayIn } from '../domain/calendar.js';
 import type { Employee, LeaveRequest, WorkScheduleTemplate } from '../domain/entities.js';
 import type { LeaveSession, LeaveType } from '../domain/leave.js';
 import {
+  evaluateShift,
+  type ShiftCategory,
+} from '../domain/shift-formula.js';
+import type { ShiftRuleService } from './shift-rule.service.js';
+import {
   WORK_SCHEDULE_COLORS,
   buildLeaveOverridesMap,
   buildOvertimeByRowDayMap,
@@ -80,6 +85,14 @@ export interface WorkScheduleDayCellView {
   isOverridden: boolean;
   isManualOverride?: boolean;
   cellNote?: string | null;
+  category?: ShiftCategory;
+  isWorking?: boolean;
+  workUnits?: number;
+  hasLunch?: boolean;
+  hasDinner?: boolean;
+  isManualMealOverride?: boolean;
+  mealAdjustedBy?: 'MANUAL_OVERRIDE' | 'EMPLOYEE_FLAG' | 'RULE' | 'NONE';
+  timesheetSymbol?: string;
   isWeeklySwapped?: boolean;
   isWeekendRotated?: boolean;
   swappedBgColor?: string | null;
@@ -112,8 +125,22 @@ export interface WorkScheduleRowView {
   note: string;
   totalNb: number;
   totalNp: number;
+  includeInLunch?: boolean;
+  includeInDinner?: boolean;
   isDynamicEmployee?: boolean;
   cells: WorkScheduleDayCellView[];
+}
+
+export interface WorkScheduleDailySummaryItem {
+  date: string;
+  workingCount: number;
+  offCount: number;
+  lunchBaseCount: number;
+  lunchExtraCount: number;
+  lunchTotalCount: number;
+  dinnerBaseCount: number;
+  dinnerExtraCount: number;
+  dinnerTotalCount: number;
 }
 
 export interface WorkScheduleWeekViewResponse {
@@ -138,6 +165,11 @@ export interface WorkScheduleWeekViewResponse {
     updatedAt: string | null;
     updatedBy: string | null;
   };
+  mealConfig?: {
+    extraLunchPerDay: number;
+    extraDinnerPerDay: number;
+  };
+  dailySummary?: WorkScheduleDailySummaryItem[];
 }
 
 function extractDistinctPositions(rows: ParsedWorkScheduleTemplate['rows']): string[] {
@@ -204,6 +236,7 @@ export class WorkScheduleService {
     private readonly overtimeRepo?: OvertimeRepository,
     private readonly backupService?: BackupService,
     private readonly templateStorage?: FileStorageAdapter,
+    private readonly shiftRules?: ShiftRuleService,
   ) {}
 
   setOnLeaveChangedHook(hook: (req: LeaveRequest) => void): void {
@@ -479,7 +512,7 @@ export class WorkScheduleService {
 
     const deptEmployees = await this.employees.listAllByDepartmentIncludingDeleted(tpl.department);
     const activeDeptEmployees = deptEmployees.filter((e) => !e.isDeleted);
-    const [{ merged: parsed }, approvedLeaves, overtimeRecords, manualOverrides, weekLock] =
+    const [{ merged: parsed }, approvedLeaves, overtimeRecords, manualOverrides, weekLock, rulesBundle] =
       await Promise.all([
         this.getMergedParsedTemplate(tpl, deptEmployees),
         this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange, activeDeptEmployees),
@@ -490,7 +523,22 @@ export class WorkScheduleService {
           weekRange.weekEnd,
         ),
         this.workSchedules.findWeekLock(tpl.department, weekRange.weekKey),
+        this.shiftRules ? this.shiftRules.ensureSeeded(tpl.department) : Promise.resolve(null),
       ]);
+    const activeShiftRules = rulesBundle?.rules;
+    const extraLunch = rulesBundle?.config.extraLunchPerDay ?? 0;
+    const extraDinner = rulesBundle?.config.extraDinnerPerDay ?? 0;
+    const dailySummary: WorkScheduleDailySummaryItem[] = weekRange.dates.map((date) => ({
+      date,
+      workingCount: 0,
+      offCount: 0,
+      lunchBaseCount: 0,
+      lunchExtraCount: extraLunch,
+      lunchTotalCount: extraLunch,
+      dinnerBaseCount: 0,
+      dinnerExtraCount: extraDinner,
+      dinnerTotalCount: extraDinner,
+    }));
     const manualByEmpDate = new Map<string, (typeof manualOverrides)[number]>();
     for (const ov of manualOverrides) {
       manualByEmpDate.set(`${ov.employeeId}:${ov.workDate}`, ov);
@@ -518,6 +566,8 @@ export class WorkScheduleService {
           : undefined) ??
         empByName.get(normalizeEmployeeNameKey(r.fullName));
       const resolvedEmpId = matchedEmp?.id ?? r.employeeId ?? null;
+      const includeInLunch = matchedEmp?.includeInLunch ?? true;
+      const includeInDinner = matchedEmp?.includeInDinner ?? true;
 
       const { shifts: effectiveBaseShifts, isWeekendRotated } = getEffectiveBaseShiftsForWeek(
         r,
@@ -549,6 +599,31 @@ export class WorkScheduleService {
             : weeklySwap
               ? weeklySwap.shift.value
               : base.value;
+
+        const manualMealOverride =
+          manual?.isManualMealOverride && manual.hasLunch !== null && manual.hasLunch !== undefined && manual.hasDinner !== null && manual.hasDinner !== undefined
+            ? { hasLunch: manual.hasLunch, hasDinner: manual.hasDinner }
+            : null;
+        const ev = evaluateShift({
+          department: tpl.department,
+          rawShiftCode: effectiveValue,
+          rules: activeShiftRules,
+          includeInLunch,
+          includeInDinner,
+          manualMealOverride,
+        });
+        const ds = dailySummary[dayIdx]!;
+        if (ev.isWorking) ds.workingCount += 1;
+        else if (ev.matchedTier !== 'EMPTY') ds.offCount += 1;
+        if (ev.hasLunch) {
+          ds.lunchBaseCount += 1;
+          ds.lunchTotalCount += 1;
+        }
+        if (ev.hasDinner) {
+          ds.dinnerBaseCount += 1;
+          ds.dinnerTotalCount += 1;
+        }
+
         return {
           date,
           defaultValue: base.value,
@@ -558,6 +633,14 @@ export class WorkScheduleService {
           effectiveValue,
           isOverridden: Boolean(manual || override),
           ...(manual ? { isManualOverride: true, cellNote: manual.cellNote } : {}),
+          category: ev.category,
+          isWorking: ev.isWorking,
+          workUnits: ev.workUnits,
+          hasLunch: ev.hasLunch,
+          hasDinner: ev.hasDinner,
+          isManualMealOverride: Boolean(manualMealOverride),
+          mealAdjustedBy: ev.mealAdjustedBy,
+          timesheetSymbol: ev.timesheetSymbol,
           ...(isCellRotated ? { isWeekendRotated: true } : {}),
           ...(weeklySwap && !manual
             ? {
@@ -596,6 +679,8 @@ export class WorkScheduleService {
         note: r.defaultNote,
         totalNb: rowTotalNb,
         totalNp: rowTotalNp,
+        includeInLunch,
+        includeInDinner,
         ...(r.isDynamicEmployee ? { isDynamicEmployee: true } : {}),
         cells,
       };
@@ -635,6 +720,11 @@ export class WorkScheduleService {
         updatedAt: weekLock?.updatedAt ?? null,
         updatedBy: weekLock?.updatedBy ?? null,
       },
+      mealConfig: {
+        extraLunchPerDay: extraLunch,
+        extraDinnerPerDay: extraDinner,
+      },
+      dailySummary,
     };
   }
 
@@ -987,6 +1077,9 @@ export class WorkScheduleService {
       workDate: string;
       shiftCode: string;
       cellNote?: string | null;
+      hasLunch?: boolean | null;
+      hasDinner?: boolean | null;
+      isManualMealOverride?: boolean;
       resetToTemplate?: boolean;
     },
     ctx: ActorContext,
@@ -1033,6 +1126,9 @@ export class WorkScheduleService {
         workDate: params.workDate,
         shiftCode: code,
         cellNote: note,
+        hasLunch: params.isManualMealOverride ? (params.hasLunch ?? null) : null,
+        hasDinner: params.isManualMealOverride ? (params.hasDinner ?? null) : null,
+        isManualMealOverride: Boolean(params.isManualMealOverride),
         updatedBy: ctx.adminId,
         createdAt: now,
         updatedAt: now,

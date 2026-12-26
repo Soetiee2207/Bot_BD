@@ -11,6 +11,11 @@ import {
   type LeaveType,
 } from '../domain/leave.js';
 import {
+  deriveTimesheetCellFromEvaluation,
+  evaluateShift,
+} from '../domain/shift-formula.js';
+import type { ShiftRuleService } from './shift-rule.service.js';
+import {
   computeEmployeeTimesheetTotals,
   computeTimesheetCell,
   evaluateManualTimesheetSymbol,
@@ -254,6 +259,7 @@ export class TimesheetService {
     },
     private readonly backupService?: BackupService,
     private readonly templateStorage?: FileStorageAdapter,
+    private readonly shiftRules?: ShiftRuleService,
   ) {}
 
   resolvePeriod(params?: { periodKey?: string; year?: number; month?: number }): TimesheetPeriodRange {
@@ -526,8 +532,8 @@ export class TimesheetService {
       otByEmpDate.set(key, list);
     }
 
-    // Fetch Manual Cell Overrides (Timesheet) + Direct WorkSchedule Cell Overrides
-    const [overrides, wsManualOverrides] = await Promise.all([
+    // Fetch Manual Cell Overrides (Timesheet) + Direct WorkSchedule Cell Overrides + Shift Rules (SSOT)
+    const [overrides, wsManualOverrides, rulesBundle] = await Promise.all([
       this.timesheets.listOverridesForRange(
         department,
         period.startDate,
@@ -538,7 +544,9 @@ export class TimesheetService {
         period.startDate,
         period.endDate,
       ),
+      this.shiftRules ? this.shiftRules.ensureSeeded(department) : Promise.resolve(null),
     ]);
+    const activeShiftRules = rulesBundle?.rules;
     const overrideByEmpDate = new Map(
       overrides.map((o) => [`${o.employeeId}:${o.workDate}`, o]),
     );
@@ -656,8 +664,16 @@ export class TimesheetService {
             manualSourceCode: manualOv.sourceCode,
           });
         } else if (wsOv && wsOv.shiftCode.trim()) {
-          const mapped = mapWorkScheduleCodeToTimesheetCell(wsOv.shiftCode, otSum);
-          computed = mapped;
+          if (activeShiftRules) {
+            const ev = evaluateShift({
+              department,
+              rawShiftCode: wsOv.shiftCode,
+              rules: activeShiftRules,
+            });
+            computed = deriveTimesheetCellFromEvaluation(ev, otSum);
+          } else {
+            computed = mapWorkScheduleCodeToTimesheetCell(wsOv.shiftCode, otSum);
+          }
         } else {
           computed = computeTimesheetCell({
             isPastOrToday,

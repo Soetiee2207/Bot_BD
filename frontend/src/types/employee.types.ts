@@ -20,6 +20,8 @@ export interface Employee {
   zaloUserId: string | null;
   zaloLinks?: EmployeeZaloBotLink[];
   isActive: boolean;
+  includeInLunch?: boolean;
+  includeInDinner?: boolean;
   compHoursAvailable?: number;
   compHoursPending?: number;
   createdAt: string;
@@ -60,6 +62,8 @@ export interface CreateEmployeePayload {
   phone?: string | null;
   zaloUserId?: string | null;
   isActive?: boolean;
+  includeInLunch?: boolean;
+  includeInDinner?: boolean;
 }
 
 export interface UpdateEmployeePayload {
@@ -72,4 +76,6 @@ export interface UpdateEmployeePayload {
   phone?: string | null;
   zaloUserId?: string | null;
   isActive?: boolean;
+  includeInLunch?: boolean;
+  includeInDinner?: boolean;
 }

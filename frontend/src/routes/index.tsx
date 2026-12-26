@@ -35,6 +35,9 @@ const OverviewPage = lazy(() =>
 const ReportsPage = lazy(() =>
   import('../pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
 );
+const ShiftRulesPage = lazy(() =>
+  import('../pages/ShiftRulesPage').then((m) => ({ default: m.ShiftRulesPage })),
+);
 const OvertimePage = lazy(() =>
   import('../pages/OvertimePage').then((m) => ({ default: m.OvertimePage })),
 );
@@ -101,6 +104,10 @@ export const router = createBrowserRouter([
           {
             path: 'work-schedules',
             element: withSuspense(<WorkSchedulesPage />, 8),
+          },
+          {
+            path: 'shift-rules',
+            element: withSuspense(<ShiftRulesPage />, 8),
           },
           {
             path: 'leave-ledger',

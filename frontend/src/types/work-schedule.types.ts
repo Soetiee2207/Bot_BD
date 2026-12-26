@@ -41,6 +41,14 @@ export interface WorkScheduleDayCell {
   isOverridden: boolean;
   isManualOverride?: boolean;
   cellNote?: string | null;
+  category?: string;
+  isWorking?: boolean;
+  workUnits?: number;
+  hasLunch?: boolean;
+  hasDinner?: boolean;
+  isManualMealOverride?: boolean;
+  mealAdjustedBy?: 'MANUAL_OVERRIDE' | 'EMPLOYEE_FLAG' | 'RULE' | 'NONE';
+  timesheetSymbol?: string;
   isWeeklySwapped?: boolean;
   isWeekendRotated?: boolean;
   swappedBgColor?: string | null;
@@ -65,8 +73,22 @@ export interface WorkScheduleRow {
   note: string;
   totalNb: number;
   totalNp: number;
+  includeInLunch?: boolean;
+  includeInDinner?: boolean;
   isDynamicEmployee?: boolean;
   cells: WorkScheduleDayCell[];
+}
+
+export interface WorkScheduleDailySummaryItem {
+  date: string;
+  workingCount: number;
+  offCount: number;
+  lunchBaseCount: number;
+  lunchExtraCount: number;
+  lunchTotalCount: number;
+  dinnerBaseCount: number;
+  dinnerExtraCount: number;
+  dinnerTotalCount: number;
 }
 
 export interface WorkScheduleLegendItem {
@@ -102,4 +124,9 @@ export interface WorkScheduleWeekResponse {
     updatedAt: string | null;
     updatedBy: string | null;
   };
+  mealConfig?: {
+    extraLunchPerDay: number;
+    extraDinnerPerDay: number;
+  };
+  dailySummary?: WorkScheduleDailySummaryItem[];
 }

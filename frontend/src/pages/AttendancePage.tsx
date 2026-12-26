@@ -1,16 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CalendarCheck, Eye, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { CalendarCheck, Copy, RotateCcw, Search, Users, UtensilsCrossed } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import {
   Table,
   TableBody,
@@ -19,380 +13,333 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
-import { LeaveRequestDetailDialog } from '@/components/leave-requests/leave-request-detail-dialog';
-import { LeaveRequestFormDialog } from '@/components/leave-requests/leave-request-form-dialog';
-import {
-  formatLeaveDuration,
-  LEAVE_TYPE_OPTIONS,
-  LeaveRequestStatusBadge,
-} from '@/components/leave-requests/leave-request-status-badge';
 import { useAuth } from '@/hooks/use-auth';
-import { computeDailyLeaveStats, getTodayVietnamDate } from '@/lib/date-vn';
-import { adminUserService } from '@/services/admin-user.service';
+import { getTodayVietnamDate } from '@/lib/date-vn';
+import { getScheduleCellClass } from '@/lib/grid-colors';
+import { evaluateShift, SHIFT_CATEGORY_LABELS } from '@/lib/shift-formula';
 import { normalizeApiError } from '@/services/api.client';
-import { employeeService } from '@/services/employee.service';
 import { leaveRequestService } from '@/services/leave-request.service';
-import type { LeaveType } from '@/types/api.types';
-import type { Employee } from '@/types/employee.types';
-import type {
-  LeaveRequest,
-  LeaveRequestListParams,
-} from '@/types/leave-request.types';
+import { shiftRuleService } from '@/services/shift-rule.service';
+import { workScheduleService } from '@/services/work-schedule.service';
+import { cn } from '@/lib/utils';
+import type { LeaveRequest } from '@/types/leave-request.types';
+import type { DepartmentShiftRule } from '@/types/shift-rule.types';
+
+interface RosterEntry {
+  employeeCode: string;
+  fullName: string;
+  position: string;
+  shiftCode: string;
+  category: string;
+  isWorking: boolean;
+  workUnits: number;
+  hasLunch: boolean;
+  hasDinner: boolean;
+  note: string | null;
+}
 
 export function AttendancePage() {
   const { user } = useAuth();
-  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const department = user?.department ?? 'BD';
   const todayVn = useMemo(() => getTodayVietnamDate(), []);
 
-  const [selectedDate, setSelectedDate] = useState<string>(todayVn);
-  const [typeFilter, setTypeFilter] = useState<LeaveType | 'all'>('all');
-  const [departmentFilter, setDepartmentFilter] = useState<string>('all');
-  const [employeeFilter, setEmployeeFilter] = useState<string>('all');
+  const [selectedDate, setSelectedDate] = useState(todayVn);
+  const [activeTab, setActiveTab] = useState<'roster' | 'leaves'>('roster');
+  const [rosterFilter, setRosterFilter] = useState<'all' | 'working' | 'off' | 'lunch' | 'dinner'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
-  const [departments, setDepartments] = useState<string[]>([]);
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [requests, setRequests] = useState<LeaveRequest[]>([]);
-  const [totalMeta, setTotalMeta] = useState<number>(0);
-
-  const [loading, setLoading] = useState<boolean>(true);
+  const [roster, setRoster] = useState<RosterEntry[]>([]);
+  const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
+  const [extraLunch, setExtraLunch] = useState(0);
+  const [extraDinner, setExtraDinner] = useState(0);
+  const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const [detailOpen, setDetailOpen] = useState<boolean>(false);
-  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
-  const [formOpen, setFormOpen] = useState<boolean>(false);
-  const [editingRequest, setEditingRequest] = useState<LeaveRequest | null>(null);
-
-  useEffect(() => {
-    void employeeService
-      .listAll({ isActive: 'true' })
-      .then(setEmployees)
-      .catch(() => {
-        // Non-critical for initial page render
-      });
-    if (isSuperAdmin) {
-      void adminUserService
-        .listDepartments()
-        .then(setDepartments)
-        .catch(() => {});
-    }
-  }, [isSuperAdmin]);
-
-  const fetchDailyLeaves = useCallback(async () => {
-    if (!selectedDate) return;
+  const loadData = useCallback(async () => {
     setLoading(true);
     setErrorMessage(null);
     try {
-      const params: Omit<LeaveRequestListParams, 'page' | 'limit'> = {
-        status: 'APPROVED',
-        from: selectedDate,
-        to: selectedDate,
-      };
-      if (typeFilter !== 'all') params.leaveType = typeFilter;
-      if (isSuperAdmin && departmentFilter !== 'all') params.department = departmentFilter;
-      if (employeeFilter !== 'all') params.employeeId = employeeFilter;
+      const [weekRes, rulesBundle, leaveRes] = await Promise.all([
+        workScheduleService.getWeek({ department, date: selectedDate }),
+        shiftRuleService.getBundle(department).catch(() => null),
+        leaveRequestService.listAll({ status: 'APPROVED', from: selectedDate, to: selectedDate }),
+      ]);
+      const rules: DepartmentShiftRule[] = rulesBundle?.rules ?? [];
+      setExtraLunch(rulesBundle?.config.extraLunchPerDay ?? 0);
+      setExtraDinner(rulesBundle?.config.extraDinnerPerDay ?? 0);
+      setLeaves(leaveRes.items);
 
-      const res = await leaveRequestService.listAll(params);
-      // Defensive client-side filter ensuring only APPROVED requests active on selectedDate
-      const valid = res.items.filter(
-        (r) =>
-          r.status === 'APPROVED' &&
-          r.startDate <= selectedDate &&
-          r.endDate >= selectedDate
-      );
-      setRequests(valid);
-      setTotalMeta(res.total);
-    } catch (error) {
-      const normalized = normalizeApiError(error);
-      setErrorMessage(normalized.message);
-      setRequests([]);
-      setTotalMeta(0);
+      if (weekRes.hasTemplate) {
+        const dayIdx = weekRes.weekRange.dates.indexOf(selectedDate);
+        const list: RosterEntry[] = weekRes.rows.map((r) => {
+          const cell = dayIdx >= 0 ? r.cells[dayIdx] : undefined;
+          const manualMealOverride =
+            cell?.isManualMealOverride && cell.hasLunch !== undefined && cell.hasDinner !== undefined
+              ? { hasLunch: Boolean(cell.hasLunch), hasDinner: Boolean(cell.hasDinner) }
+              : null;
+          const ev = evaluateShift({
+            department,
+            rawShiftCode: cell?.effectiveValue ?? '',
+            rules,
+            includeInLunch: r.includeInLunch !== false,
+            includeInDinner: r.includeInDinner !== false,
+            manualMealOverride,
+          });
+          return {
+            employeeCode: r.employeeCode,
+            fullName: r.fullName,
+            position: r.position,
+            shiftCode: cell?.effectiveValue ?? '',
+            category: SHIFT_CATEGORY_LABELS[ev.category],
+            isWorking: ev.isWorking,
+            workUnits: ev.workUnits,
+            hasLunch: ev.hasLunch,
+            hasDinner: ev.hasDinner,
+            note: cell?.cellNote ?? null,
+          };
+        });
+        setRoster(list);
+      } else {
+        setRoster([]);
+      }
+    } catch (err) {
+      setErrorMessage(normalizeApiError(err).message);
     } finally {
       setLoading(false);
     }
-  }, [selectedDate, typeFilter, isSuperAdmin, departmentFilter, employeeFilter]);
+  }, [department, selectedDate]);
 
   useEffect(() => {
-    void fetchDailyLeaves();
-  }, [fetchDailyLeaves]);
+    void loadData();
+  }, [loadData]);
 
-  const stats = useMemo(
-    () => computeDailyLeaveStats(requests, totalMeta),
-    [requests, totalMeta]
-  );
+  const stats = useMemo(() => {
+    const working = roster.filter((r) => r.isWorking).length;
+    const off = roster.filter((r) => !r.isWorking && r.shiftCode.trim()).length;
+    const lunch = roster.filter((r) => r.hasLunch).length + extraLunch;
+    const dinner = roster.filter((r) => r.hasDinner).length + extraDinner;
+    return { total: roster.length, working, off, lunch, dinner };
+  }, [roster, extraLunch, extraDinner]);
 
-  const hasCustomFilters =
-    selectedDate !== todayVn ||
-    typeFilter !== 'all' ||
-    departmentFilter !== 'all' ||
-    employeeFilter !== 'all';
+  const filteredRoster = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return roster.filter((r) => {
+      if (rosterFilter === 'working' && !r.isWorking) return false;
+      if (rosterFilter === 'off' && r.isWorking) return false;
+      if (rosterFilter === 'lunch' && !r.hasLunch) return false;
+      if (rosterFilter === 'dinner' && !r.hasDinner) return false;
+      if (!q) return true;
+      return (
+        r.fullName.toLowerCase().includes(q) ||
+        r.employeeCode.toLowerCase().includes(q) ||
+        r.position.toLowerCase().includes(q) ||
+        r.shiftCode.toLowerCase().includes(q)
+      );
+    });
+  }, [roster, rosterFilter, searchQuery]);
 
-  const handleResetFilters = () => {
-    setSelectedDate(getTodayVietnamDate());
-    setTypeFilter('all');
-    setDepartmentFilter('all');
-    setEmployeeFilter('all');
-  };
-
-  const handleDeleteRequest = async (req: LeaveRequest) => {
-    const label = req.employee
-      ? `${req.employee.employeeCode} - ${req.employee.fullName}`
-      : req.employeeId;
-    if (!window.confirm(`Xác nhận xóa đơn xin nghỉ của "${label}" (${req.startDate})?`)) {
-      return;
-    }
+  const handleCopyZalo = async () => {
+    const offNames = roster
+      .filter((r) => !r.isWorking && r.shiftCode.trim())
+      .map((r) => `  - ${r.fullName} (${r.shiftCode})`);
+    const lines = [
+      `BÁO CÁO QUÂN SỐ NGÀY ${selectedDate} — BP. ${department}`,
+      `• Tổng quân số: ${stats.total} NV`,
+      `• Đi làm: ${stats.working} NV | Nghỉ: ${stats.off} NV`,
+      `• Suất ăn: Trưa ${stats.lunch} suất | Tối ${stats.dinner} suất`,
+      offNames.length > 0 ? '\nDanh sách nghỉ:' : '',
+      ...offNames,
+    ].filter(Boolean);
     try {
-      await leaveRequestService.delete(req.id);
-      toast.success('Đã xóa đơn xin nghỉ.');
-      await fetchDailyLeaves();
-    } catch (error) {
-      toast.error(normalizeApiError(error).message);
+      await navigator.clipboard.writeText(lines.join('\n'));
+      toast.success('Đã copy báo cáo quân số & suất ăn để gửi Zalo!');
+    } catch {
+      toast.error('Không thể copy vào clipboard.');
     }
   };
 
   return (
-    <div className="space-y-5">
-      {/* Bộ lọc + Thêm */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="space-y-4">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-white px-3 py-2 shadow-xs">
         <div className="flex flex-wrap items-center gap-2">
-        <Input
-          type="date"
-          value={selectedDate}
-          onChange={(e) => {
-            if (e.target.value) setSelectedDate(e.target.value);
-          }}
-          className="w-40 bg-background"
-          aria-label="Ngày cần xem"
-        />
-
-        <Select
-          value={typeFilter}
-          onValueChange={(val: LeaveType | 'all') => setTypeFilter(val)}
-        >
-          <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo loại nghỉ">
-            <SelectValue placeholder="Loại nghỉ" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Tất cả loại nghỉ</SelectItem>
-            {LEAVE_TYPE_OPTIONS.map((opt) => (
-              <SelectItem key={opt.value} value={opt.value}>
-                {opt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        {isSuperAdmin && departments.length > 1 ? (
-          <Select
-            value={departmentFilter}
-            onValueChange={(val) => setDepartmentFilter(val)}
-          >
-            <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo phòng ban">
-              <SelectValue placeholder="Phòng ban" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Tất cả phòng ban</SelectItem>
-              {departments.map((d) => (
-                <SelectItem key={d} value={d}>
-                  {d}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : (
-          (user?.department || departments[0]) && (
-            <Badge variant="secondary" className="h-9 px-3 text-xs">
-              Phòng ban: {user?.department ?? departments[0]}
-            </Badge>
-          )
-        )}
-
-        <Select
-          value={employeeFilter}
-          onValueChange={(val) => setEmployeeFilter(val)}
-        >
-          <SelectTrigger className="w-52 bg-background" aria-label="Lọc theo nhân viên">
-            <SelectValue placeholder="Nhân viên" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Tất cả nhân viên</SelectItem>
-            {employees.map((emp) => (
-              <SelectItem key={emp.id} value={emp.id}>
-                {emp.employeeCode} - {emp.fullName}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        {hasCustomFilters && (
-          <Button variant="ghost" size="sm" onClick={handleResetFilters}>
-            <RotateCcw className="h-3.5 w-3.5" />
-            Xóa bộ lọc
+          <Input
+            type="date"
+            value={selectedDate}
+            onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
+            className="h-8 w-38 text-xs"
+          />
+          <Button variant="outline" size="sm" className="h-8 text-xs gap-1" onClick={() => setSelectedDate(todayVn)}>
+            <RotateCcw className="h-3.5 w-3.5" /> Hôm nay
           </Button>
-        )}
+          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v === 'leaves' ? 'leaves' : 'roster')}>
+            <TabsList className="h-8">
+              <TabsTrigger value="roster" className="h-6 px-2.5 text-[11px]">Quân số theo Lịch ({roster.length})</TabsTrigger>
+              <TabsTrigger value="leaves" className="h-6 px-2.5 text-[11px]">Đơn nghỉ duyệt ({leaves.length})</TabsTrigger>
+            </TabsList>
+          </Tabs>
         </div>
-        <Button
-          size="sm"
-          onClick={() => {
-            setEditingRequest(null);
-            setFormOpen(true);
-          }}
-        >
-          <Plus className="h-4 w-4" />
-          Thêm đơn xin nghỉ
+        <Button variant="outline" size="sm" className="h-8 text-xs gap-1.5" onClick={() => void handleCopyZalo()}>
+          <Copy className="h-3.5 w-3.5" /> Copy báo cáo Zalo
         </Button>
       </div>
 
-      {/* Thống kê gọn (không lạm dụng Card) */}
-      <div className="grid grid-cols-1 divide-y rounded-lg border bg-background sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-        <div className="px-4 py-3">
-          <div className="text-xs text-muted-foreground">Đơn đã duyệt trong ngày</div>
-          <div className="mt-1 text-xl font-semibold">
-            {loading ? '—' : stats.totalApprovedRequests}
-          </div>
-        </div>
-        <div className="px-4 py-3">
-          <div className="text-xs text-muted-foreground">Nhân viên nghỉ cả ngày</div>
-          <div className="mt-1 text-xl font-semibold">
-            {loading ? '—' : stats.fullDayEmployees}
-          </div>
-        </div>
-        <div className="px-4 py-3">
-          <div className="text-xs text-muted-foreground">Nhân viên nghỉ một buổi</div>
-          <div className="mt-1 text-xl font-semibold">
-            {loading ? '—' : stats.halfDayEmployees}
-          </div>
-        </div>
+      {/* 4 Daily KPI Cards */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card className="bg-white shadow-xs">
+          <CardContent className="p-3 flex items-center justify-between">
+            <div>
+              <div className="text-[11px] text-slate-500">Đi làm</div>
+              <div className="text-xl font-bold text-emerald-700 tabular-nums">{stats.working} / {stats.total}</div>
+            </div>
+            <CalendarCheck className="h-5 w-5 text-emerald-600" />
+          </CardContent>
+        </Card>
+        <Card className="bg-white shadow-xs">
+          <CardContent className="p-3 flex items-center justify-between">
+            <div>
+              <div className="text-[11px] text-slate-500">Nghỉ (NT / Phép / Lễ)</div>
+              <div className="text-xl font-bold text-rose-600 tabular-nums">{stats.off}</div>
+            </div>
+            <Users className="h-5 w-5 text-rose-500" />
+          </CardContent>
+        </Card>
+        <Card className="bg-white shadow-xs">
+          <CardContent className="p-3 flex items-center justify-between">
+            <div>
+              <div className="text-[11px] text-slate-500">Suất cơm TRƯA</div>
+              <div className="text-xl font-bold text-amber-600 tabular-nums">{stats.lunch}</div>
+            </div>
+            <UtensilsCrossed className="h-5 w-5 text-amber-500" />
+          </CardContent>
+        </Card>
+        <Card className="bg-white shadow-xs">
+          <CardContent className="p-3 flex items-center justify-between">
+            <div>
+              <div className="text-[11px] text-slate-500">Suất cơm TỐI</div>
+              <div className="text-xl font-bold text-violet-600 tabular-nums">{stats.dinner}</div>
+            </div>
+            <UtensilsCrossed className="h-5 w-5 text-violet-500" />
+          </CardContent>
+        </Card>
       </div>
 
-      {/* Danh sách nghỉ đã APPROVED trong ngày */}
-      <div className="rounded-lg border bg-background">
-        {loading && (
-          <div className="p-4">
-            <LoadingState rows={4} />
+      {/* Main Card */}
+      <div className="rounded-lg border bg-white shadow-xs overflow-hidden">
+        {loading ? (
+          <div className="p-6"><LoadingState rows={8} /></div>
+        ) : errorMessage ? (
+          <div className="p-6"><ErrorState title="Không tải được dữ liệu ngày" message={errorMessage} onRetry={() => void loadData()} /></div>
+        ) : activeTab === 'roster' ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-slate-50 px-3 py-2">
+              <div className="flex flex-wrap gap-1">
+                {(
+                  [
+                    ['all', `Tất cả (${stats.total})`],
+                    ['working', `Đi làm (${stats.working})`],
+                    ['off', `Nghỉ (${stats.off})`],
+                    ['lunch', `Ăn trưa`],
+                    ['dinner', `Ăn tối`],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setRosterFilter(k)}
+                    className={cn(
+                      'rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors',
+                      rosterFilter === k
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100',
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-slate-400" />
+                <Input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tìm nhân viên, ca..."
+                  className="h-8 w-48 pl-7 text-xs bg-white"
+                />
+              </div>
+            </div>
+            <Table>
+              <TableHeader>
+                <TableRow className="text-[11px] bg-slate-50/50">
+                  <TableHead className="w-12 text-center">TT</TableHead>
+                  <TableHead className="w-24">Mã NV</TableHead>
+                  <TableHead>Họ và tên</TableHead>
+                  <TableHead>Chức vụ</TableHead>
+                  <TableHead className="text-center w-24">Ca trực</TableHead>
+                  <TableHead>Phân loại</TableHead>
+                  <TableHead className="text-center w-20">Công</TableHead>
+                  <TableHead className="text-center w-24">Suất ăn</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredRoster.map((r, i) => (
+                  <TableRow key={`${r.employeeCode}-${i}`} className="text-xs">
+                    <TableCell className="py-1.5 text-center text-slate-400 tabular-nums">{i + 1}</TableCell>
+                    <TableCell className="py-1.5 font-mono text-[11px]">{r.employeeCode}</TableCell>
+                    <TableCell className="py-1.5 font-medium">{r.fullName}</TableCell>
+                    <TableCell className="py-1.5 text-slate-500">{r.position}</TableCell>
+                    <TableCell className="py-1.5 text-center">
+                      <span className={cn('inline-block rounded border border-slate-200 px-2 py-0.5 font-bold text-[11px]', getScheduleCellClass(r.shiftCode))}>
+                        {r.shiftCode || '—'}
+                      </span>
+                    </TableCell>
+                    <TableCell className="py-1.5 text-[11px] text-slate-600">{r.category}</TableCell>
+                    <TableCell className="py-1.5 text-center font-semibold tabular-nums">{r.workUnits}</TableCell>
+                    <TableCell className="py-1.5 text-center">
+                      <div className="inline-flex gap-1">
+                        {r.hasLunch && <Badge className="bg-amber-100 text-amber-800 border-amber-200 text-[10px] px-1.5 py-0">Trưa</Badge>}
+                        {r.hasDinner && <Badge className="bg-violet-100 text-violet-800 border-violet-200 text-[10px] px-1.5 py-0">Tối</Badge>}
+                        {!r.hasLunch && !r.hasDinner && <span className="text-slate-300">—</span>}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </>
+        ) : leaves.length === 0 ? (
+          <div className="p-6">
+            <EmptyState title="Không có đơn nghỉ đã duyệt trong ngày này" description="Các ca nghỉ tuần (NT) hoặc nghỉ lễ xếp trực tiếp trên lịch vẫn hiển thị đầy đủ ở tab Quân số." />
           </div>
-        )}
-
-        {!loading && errorMessage && (
-          <div className="p-4">
-            <ErrorState
-              title="Không thể tải tình hình nghỉ"
-              message={errorMessage}
-              onRetry={() => void fetchDailyLeaves()}
-            />
-          </div>
-        )}
-
-        {!loading && !errorMessage && requests.length === 0 && (
-          <div className="p-4">
-            <EmptyState
-              className="border-0 py-12"
-              icon={<CalendarCheck className="h-5 w-5" />}
-              title="Không có nhân viên nghỉ phép trong ngày"
-              description={`Không có yêu cầu nghỉ đã duyệt nào có hiệu lực vào ngày ${selectedDate}.`}
-            />
-          </div>
-        )}
-
-        {!loading && !errorMessage && requests.length > 0 && (
+        ) : (
           <Table>
             <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead>Mã nhân viên</TableHead>
-                <TableHead>Họ tên</TableHead>
-                <TableHead>Chức vụ</TableHead>
+              <TableRow className="text-[11px] bg-slate-50">
+                <TableHead>Mã NV</TableHead>
+                <TableHead>Nhân viên</TableHead>
                 <TableHead>Loại nghỉ</TableHead>
-                <TableHead>Buổi nghỉ</TableHead>
-                <TableHead>Thời gian nghỉ</TableHead>
-                <TableHead>Trạng thái</TableHead>
-                <TableHead className="text-right">Thao tác</TableHead>
+                <TableHead>Buổi</TableHead>
+                <TableHead>Lý do</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {requests.map((req) => (
-                <TableRow key={req.id}>
-                  <TableCell className="font-medium">
-                    {req.employee?.employeeCode ?? '—'}
-                  </TableCell>
-                  <TableCell>{req.employee?.fullName ?? req.employeeId}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    {req.employee?.position || '—'}
-                  </TableCell>
-                  <TableCell>{req.leaveTypeLabel}</TableCell>
-                  <TableCell>{req.sessionLabel}</TableCell>
-                  <TableCell>
-                    <div className="text-sm">
-                      {req.startDate === req.endDate
-                        ? req.startDate
-                        : `${req.startDate} → ${req.endDate}`}
-                    </div>
-                    <div className="text-xs text-muted-foreground">
-                      {formatLeaveDuration(req)}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <LeaveRequestStatusBadge status={req.status} />
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <div className="inline-flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          setSelectedRequestId(req.id);
-                          setDetailOpen(true);
-                        }}
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        Xem
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          setEditingRequest(req);
-                          setFormOpen(true);
-                        }}
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                        Sửa
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                        onClick={() => void handleDeleteRequest(req)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Xóa
-                      </Button>
-                    </div>
-                  </TableCell>
+              {leaves.map((l) => (
+                <TableRow key={l.id} className="text-xs">
+                  <TableCell className="py-1.5 font-mono">{l.employee?.employeeCode ?? '—'}</TableCell>
+                  <TableCell className="py-1.5 font-medium">{l.employee?.fullName ?? l.employeeId}</TableCell>
+                  <TableCell className="py-1.5"><Badge variant="outline">{l.leaveTypeLabel}</Badge></TableCell>
+                  <TableCell className="py-1.5">{l.sessionLabel}</TableCell>
+                  <TableCell className="py-1.5 text-slate-600">{l.reason || '—'}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         )}
       </div>
-
-      {/* Chi tiết đơn tái sử dụng từ TASK 05.4 */}
-      <LeaveRequestDetailDialog
-        open={detailOpen}
-        requestId={selectedRequestId}
-        onOpenChange={setDetailOpen}
-        onUpdated={() => void fetchDailyLeaves()}
-      />
-
-      <LeaveRequestFormDialog
-        open={formOpen}
-        onOpenChange={setFormOpen}
-        request={editingRequest}
-        employees={employees}
-        defaultDate={selectedDate}
-        onSaved={() => void fetchDailyLeaves()}
-      />
     </div>
   );
 }

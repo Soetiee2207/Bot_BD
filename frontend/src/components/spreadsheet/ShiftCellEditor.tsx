@@ -6,11 +6,20 @@ import {
   BD_WORK_SHIFT_CODES,
   getScheduleCellClass,
 } from '@/lib/grid-colors';
+import { evaluateShift } from '@/lib/shift-formula';
+import type { DepartmentShiftRule } from '@/types/shift-rule.types';
 import { cn } from '@/lib/utils';
 
 export interface ShiftCellEditorProps {
   value: string;
   defaultValue: string;
+  department?: string;
+  shiftRules?: DepartmentShiftRule[];
+  includeInLunch?: boolean;
+  includeInDinner?: boolean;
+  hasLunch?: boolean;
+  hasDinner?: boolean;
+  isManualMealOverride?: boolean;
   cellNote?: string | null;
   isManualOverride?: boolean;
   isLeaveOverride?: boolean;
@@ -25,6 +34,9 @@ export interface ShiftCellEditorProps {
   onSave: (payload: {
     shiftCode: string;
     cellNote?: string | null;
+    hasLunch?: boolean | null;
+    hasDinner?: boolean | null;
+    isManualMealOverride?: boolean;
     resetToTemplate?: boolean;
   }) => void;
 }
@@ -32,6 +44,13 @@ export interface ShiftCellEditorProps {
 export const ShiftCellEditor = memo(function ShiftCellEditor({
   value,
   defaultValue,
+  department = 'BD',
+  shiftRules,
+  includeInLunch = true,
+  includeInDinner = true,
+  hasLunch,
+  hasDinner,
+  isManualMealOverride,
   cellNote,
   isManualOverride,
   isLeaveOverride,
@@ -48,8 +67,32 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
   const [noteDraft, setNoteDraft] = useState(cellNote ?? '');
+  const [mealOverrideOn, setMealOverrideOn] = useState(Boolean(isManualMealOverride));
+  const [lunchDraft, setLunchDraft] = useState(Boolean(hasLunch));
+  const [dinnerDraft, setDinnerDraft] = useState(Boolean(hasDinner));
   const [seedChar, setSeedChar] = useState<string | null>(null);
   const [coords, setCoords] = useState({ top: 0, left: 0, ready: false });
+
+  const workChips = shiftRules && shiftRules.length > 0
+    ? shiftRules
+        .filter((r) => r.isActive && (r.category === 'WORK' || r.category === 'BUSINESS_TRIP'))
+        .map((r) => ({ code: r.shiftCode, desc: r.description ?? r.shiftCode }))
+    : BD_WORK_SHIFT_CODES;
+
+  const leaveChips = shiftRules && shiftRules.length > 0
+    ? shiftRules
+        .filter((r) => r.isActive && r.category !== 'WORK' && r.category !== 'BUSINESS_TRIP')
+        .map((r) => ({ code: r.shiftCode, desc: r.description ?? r.shiftCode }))
+    : BD_LEAVE_SHIFT_CODES;
+
+  const previewEval = evaluateShift({
+    department,
+    rawShiftCode: draft,
+    rules: shiftRules,
+    includeInLunch,
+    includeInDinner,
+    manualMealOverride: mealOverrideOn ? { hasLunch: lunchDraft, hasDinner: dinnerDraft } : null,
+  });
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -59,6 +102,9 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
     if (editing) {
       setDraft(seedChar !== null ? seedChar : value);
       setNoteDraft(cellNote ?? '');
+      setMealOverrideOn(Boolean(isManualMealOverride));
+      setLunchDraft(Boolean(hasLunch));
+      setDinnerDraft(Boolean(hasDinner));
       setTimeout(() => {
         if (!inputRef.current) return;
         inputRef.current.focus();
@@ -123,9 +169,20 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
     const cleaned = shiftCode.trim();
     const resolvedNote = opts?.note !== undefined ? opts.note : noteDraft.trim() || null;
     if (opts?.resetToTemplate) {
-      onSave({ shiftCode: '', cellNote: null, resetToTemplate: true });
-    } else if (cleaned !== value || resolvedNote !== (cellNote ?? null)) {
-      onSave({ shiftCode: cleaned, cellNote: resolvedNote });
+      onSave({ shiftCode: '', cellNote: null, hasLunch: null, hasDinner: null, isManualMealOverride: false, resetToTemplate: true });
+    } else if (
+      cleaned !== value ||
+      resolvedNote !== (cellNote ?? null) ||
+      mealOverrideOn !== Boolean(isManualMealOverride) ||
+      (mealOverrideOn && (lunchDraft !== Boolean(hasLunch) || dinnerDraft !== Boolean(hasDinner)))
+    ) {
+      onSave({
+        shiftCode: cleaned,
+        cellNote: resolvedNote,
+        hasLunch: mealOverrideOn ? lunchDraft : null,
+        hasDinner: mealOverrideOn ? dinnerDraft : null,
+        isManualMealOverride: mealOverrideOn,
+      });
     }
     if (opts?.moveDir && onNavigate) {
       setTimeout(() => onNavigate(opts.moveDir!.dr, opts.moveDir!.dc), 0);
@@ -270,10 +327,10 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
             <div className="max-h-52 space-y-2 overflow-y-auto pr-0.5">
               <div>
                 <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                  Ca đi làm Bảo Dưỡng
+                  Ca đi làm ({workChips.length})
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  {BD_WORK_SHIFT_CODES.map((s) => (
+                  {workChips.map((s) => (
                     <button
                       key={s.code}
                       type="button"
@@ -293,10 +350,10 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
 
               <div>
                 <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                  Nghỉ / Lễ / Phép / Nghỉ bù
+                  Nghỉ / Lễ / Phép / Nghỉ bù ({leaveChips.length})
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  {BD_LEAVE_SHIFT_CODES.map((s) => (
+                  {leaveChips.map((s) => (
                     <button
                       key={s.code}
                       type="button"
@@ -312,6 +369,47 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
                     </button>
                   ))}
                 </div>
+              </div>
+            </div>
+
+            {/* Live formula preview & manual meal override */}
+            <div className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-[10px] space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-slate-700 tabular-nums">
+                <span>Công: <strong>{previewEval.workUnits}</strong></span>
+                <span>CC: <strong>{previewEval.timesheetSymbol}</strong></span>
+                <span className={previewEval.hasLunch ? 'text-amber-700 font-semibold' : 'text-slate-400'}>
+                  Trưa: {previewEval.hasLunch ? 'Có' : 'Không'}
+                </span>
+                <span className={previewEval.hasDinner ? 'text-violet-700 font-semibold' : 'text-slate-400'}>
+                  Tối: {previewEval.hasDinner ? 'Có' : 'Không'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-1">
+                <label className="inline-flex items-center gap-1 cursor-pointer text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={mealOverrideOn}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setMealOverrideOn(next);
+                      if (next) {
+                        setLunchDraft(previewEval.hasLunch);
+                        setDinnerDraft(previewEval.hasDinner);
+                      }
+                    }}
+                  />
+                  Ghi đè suất ăn ô này
+                </label>
+                {mealOverrideOn && (
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex items-center gap-0.5 cursor-pointer text-amber-800 font-medium">
+                      <input type="checkbox" checked={lunchDraft} onChange={(e) => setLunchDraft(e.target.checked)} /> Trưa
+                    </label>
+                    <label className="inline-flex items-center gap-0.5 cursor-pointer text-violet-800 font-medium">
+                      <input type="checkbox" checked={dinnerDraft} onChange={(e) => setDinnerDraft(e.target.checked)} /> Tối
+                    </label>
+                  </div>
+                )}
               </div>
             </div>
 

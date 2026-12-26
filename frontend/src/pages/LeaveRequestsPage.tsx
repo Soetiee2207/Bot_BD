@@ -57,6 +57,7 @@ import { adminUserService } from '@/services/admin-user.service';
 import { normalizeApiError } from '@/services/api.client';
 import { employeeService } from '@/services/employee.service';
 import { leaveRequestService } from '@/services/leave-request.service';
+import { workScheduleService } from '@/services/work-schedule.service';
 import type { LeaveStatus, LeaveType } from '@/types/api.types';
 import type { Employee } from '@/types/employee.types';
 import type {
@@ -154,6 +155,7 @@ export function LeaveRequestsPage() {
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editingRequest, setEditingRequest] = useState<LeaveRequest | null>(null);
+  const [scheduleCellMap, setScheduleCellMap] = useState<Map<string, { value: string; isManual: boolean }>>(() => new Map());
 
   // Load employees & departments for filters
   useEffect(() => {
@@ -258,6 +260,45 @@ export function LeaveRequestsPage() {
   useEffect(() => {
     void fetchRequests();
   }, [fetchRequests]);
+
+  // Cross-check pending requests against actual Work Schedule cells to flag already-scheduled duplicates
+  useEffect(() => {
+    if (activeTab !== 'pending' || requests.length === 0) {
+      setScheduleCellMap(new Map());
+      return;
+    }
+    const uniqueDates = Array.from(new Set(requests.map((r) => r.startDate))).slice(0, 6);
+    let cancelled = false;
+    void Promise.all(
+      uniqueDates.map((date) =>
+        workScheduleService
+          .getWeek({ department: user?.department ?? 'BD', date })
+          .catch(() => null),
+      ),
+    ).then((weeks) => {
+      if (cancelled) return;
+      const map = new Map<string, { value: string; isManual: boolean }>();
+      for (const wk of weeks) {
+        if (!wk || !wk.hasTemplate) continue;
+        for (const r of wk.rows) {
+          for (const c of r.cells) {
+            const val = c.effectiveValue.trim();
+            if (!val) continue;
+            if (r.employeeId) {
+              map.set(`${r.employeeId}|${c.date}`, { value: val, isManual: Boolean(c.isManualOverride) });
+            }
+            if (r.employeeCode) {
+              map.set(`code:${r.employeeCode.toUpperCase()}|${c.date}`, { value: val, isManual: Boolean(c.isManualOverride) });
+            }
+          }
+        }
+      }
+      setScheduleCellMap(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, requests, user?.department]);
 
   const hasActiveFilters =
     (activeTab === 'approved' && exportStatusFilter !== 'all') ||
@@ -786,6 +827,9 @@ export function LeaveRequestsPage() {
                   <TableHead>Loại nghỉ</TableHead>
                   <TableHead>Thời gian nghỉ</TableHead>
                   <TableHead>Số lượng</TableHead>
+                  {activeTab === 'pending' && (
+                    <TableHead className="h-9 text-xs">Trên lịch hiện tại</TableHead>
+                  )}
                   <TableHead className="h-9 text-xs">Lý do</TableHead>
                   {(activeTab === 'rejected' || activeTab === 'cancelled') && (
                     <TableHead className="h-9 text-xs">
@@ -839,6 +883,41 @@ export function LeaveRequestsPage() {
                       <div className="text-[10px] text-muted-foreground">{req.sessionLabel}</div>
                     </TableCell>
                     <TableCell className="py-1.5 tabular-nums whitespace-nowrap">{formatLeaveDuration(req)}</TableCell>
+                    {activeTab === 'pending' && (() => {
+                      const info =
+                        scheduleCellMap.get(`${req.employeeId}|${req.startDate}`) ??
+                        (req.employee?.employeeCode
+                          ? scheduleCellMap.get(`code:${req.employee.employeeCode.toUpperCase()}|${req.startDate}`)
+                          : undefined);
+                      const reqSymbol = (req.excelSymbol || '').toUpperCase().replace(/\s+/g, '');
+                      const schedVal = (info?.value || '').toUpperCase().replace(/\s+/g, '');
+                      const looksMatched =
+                        Boolean(info) &&
+                        (schedVal === reqSymbol ||
+                          (schedVal === 'L' && req.leaveType === 'HOLIDAY') ||
+                          (schedVal === 'NP' && req.leaveType === 'ANNUAL') ||
+                          (schedVal === 'OL' && req.leaveType === 'UNPAID') ||
+                          (info?.isManual && schedVal.startsWith('1/2') && req.session !== 'FULL_DAY'));
+                      return (
+                        <TableCell className="py-1.5 whitespace-nowrap">
+                          {info ? (
+                            <Badge
+                              variant="outline"
+                              className={
+                                looksMatched
+                                  ? 'border-rose-300 bg-rose-50 text-rose-800 text-[10px] font-semibold'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 text-[10px]'
+                              }
+                              title={looksMatched ? 'Cảnh báo: Có vẻ đã xếp nghỉ trên lịch làm việc!' : 'Ca hiện tại trên lịch'}
+                            >
+                              {looksMatched ? '⚠ ' : ''}{info.value}{info.isManual ? '*' : ''}
+                            </Badge>
+                          ) : (
+                            <span className="text-[10px] text-slate-400">—</span>
+                          )}
+                        </TableCell>
+                      );
+                    })()}
                     <TableCell className="py-1.5 max-w-[180px] text-muted-foreground">
                       <span className="line-clamp-2" title={req.reason ?? undefined}>
                         {req.reason?.trim() ? req.reason : '—'}

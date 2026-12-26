@@ -12,6 +12,8 @@ interface EmployeeRow {
   phone: string | null;
   zalo_user_id: string | null;
   is_active: number;
+  include_in_lunch?: number;
+  include_in_dinner?: number;
   created_at: string;
   updated_at: string;
 }
@@ -28,6 +30,8 @@ function map(row: EmployeeRow): Employee {
     phone: row.phone,
     zaloUserId: row.zalo_user_id,
     isActive: row.is_active === 1,
+    includeInLunch: row.include_in_lunch === undefined ? true : Number(row.include_in_lunch) === 1,
+    includeInDinner: row.include_in_dinner === undefined ? true : Number(row.include_in_dinner) === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -49,14 +53,16 @@ export class EmployeeRepository {
 
   async insert(e: Employee): Promise<void> {
     await this.db.execute(
-      `INSERT INTO employees (id, employee_code, full_name, department, position, team_name, can_register_zalo, phone, zalo_user_id, is_active, created_at, updated_at)
-       VALUES (@id, @employeeCode, @fullName, @department, @position, @teamName, @canRegisterZalo, @phone, @zaloUserId, @isActive, @createdAt, @updatedAt)`,
+      `INSERT INTO employees (id, employee_code, full_name, department, position, team_name, can_register_zalo, phone, zalo_user_id, is_active, include_in_lunch, include_in_dinner, created_at, updated_at)
+       VALUES (@id, @employeeCode, @fullName, @department, @position, @teamName, @canRegisterZalo, @phone, @zaloUserId, @isActive, @includeInLunch, @includeInDinner, @createdAt, @updatedAt)`,
       {
         ...e,
         position: e.position ?? null,
         teamName: e.teamName ?? null,
         canRegisterZalo: e.canRegisterZalo ? 1 : 0,
         isActive: e.isActive ? 1 : 0,
+        includeInLunch: e.includeInLunch === false ? 0 : 1,
+        includeInDinner: e.includeInDinner === false ? 0 : 1,
       },
     );
   }
@@ -65,7 +71,9 @@ export class EmployeeRepository {
     await this.db.execute(
       `UPDATE employees SET employee_code = @employeeCode, full_name = @fullName, department = @department, position = @position,
          team_name = @teamName, can_register_zalo = @canRegisterZalo, phone = @phone,
-         zalo_user_id = @zaloUserId, is_active = @isActive, updated_at = @updatedAt
+         zalo_user_id = @zaloUserId, is_active = @isActive,
+         include_in_lunch = @includeInLunch, include_in_dinner = @includeInDinner,
+         updated_at = @updatedAt
        WHERE id = @id`,
       {
         ...e,
@@ -73,6 +81,8 @@ export class EmployeeRepository {
         teamName: e.teamName ?? null,
         canRegisterZalo: e.canRegisterZalo ? 1 : 0,
         isActive: e.isActive ? 1 : 0,
+        includeInLunch: e.includeInLunch === false ? 0 : 1,
+        includeInDinner: e.includeInDinner === false ? 0 : 1,
       },
     );
   }

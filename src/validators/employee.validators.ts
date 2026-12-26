@@ -50,6 +50,8 @@ export const employeeCreateSchema = z.object({
   phone: phoneSchema.nullish(),
   zaloUserId: zaloUserIdSchema.nullish(),
   isActive: z.boolean().optional(),
+  includeInLunch: z.boolean().optional(),
+  includeInDinner: z.boolean().optional(),
   leaveBalance: leaveBalanceInitSchema.optional(),
 });
 export type EmployeeCreateInput = z.input<typeof employeeCreateSchema>;
@@ -65,6 +67,8 @@ export const employeeUpdateSchema = z
     phone: phoneSchema.nullable().optional(),
     zaloUserId: zaloUserIdSchema.nullable().optional(),
     isActive: z.boolean().optional(),
+    includeInLunch: z.boolean().optional(),
+    includeInDinner: z.boolean().optional(),
   })
   .strict()
   .refine((v) => Object.keys(v).length > 0, { message: 'Cần ít nhất một trường để cập nhật.' });

@@ -82,6 +82,9 @@ export const workScheduleService = {
     workDate: string;
     shiftCode: string;
     cellNote?: string | null;
+    hasLunch?: boolean | null;
+    hasDinner?: boolean | null;
+    isManualMealOverride?: boolean;
     resetToTemplate?: boolean;
   }): Promise<{ deleted?: boolean; shiftCode: string; cellNote: string | null }> {
     const res = await apiClient.put<{

@@ -85,6 +85,8 @@ export class EmployeeService {
         phone: input.phone ?? null,
         zaloUserId: input.zaloUserId ?? null,
         isActive: input.isActive ?? true,
+        includeInLunch: input.includeInLunch ?? true,
+        includeInDinner: input.includeInDinner ?? true,
         createdAt: now,
         updatedAt: now,
       };
@@ -165,6 +167,10 @@ export class EmployeeService {
         phone: input.phone === undefined ? current.phone : input.phone,
         zaloUserId: input.zaloUserId === undefined ? current.zaloUserId : input.zaloUserId,
         isActive: input.isActive ?? current.isActive,
+        includeInLunch:
+          input.includeInLunch === undefined ? (current.includeInLunch ?? true) : input.includeInLunch,
+        includeInDinner:
+          input.includeInDinner === undefined ? (current.includeInDinner ?? true) : input.includeInDinner,
         updatedAt: this.clock.now().toISOString(),
       };
       await this.employees.update(updated);
@@ -193,6 +199,8 @@ export class EmployeeService {
         'phone',
         'zaloUserId',
         'isActive',
+        'includeInLunch',
+        'includeInDinner',
       ] as const) {
         if (current[key] !== updated[key]) changes[key] = { from: current[key], to: updated[key] };
       }

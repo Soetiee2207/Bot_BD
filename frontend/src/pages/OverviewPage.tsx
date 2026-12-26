@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Users, Clock, CalendarCheck, CheckCircle2, ArrowRight } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+  ArrowRight,
+  CalendarCheck,
+  CalendarDays,
+  CalendarRange,
+  CheckSquare,
+  Clock,
+  FileSpreadsheet,
+  SlidersHorizontal,
+  Timer,
+  Users,
+  UtensilsCrossed,
+} from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Table,
   TableBody,
@@ -23,74 +29,87 @@ import { LoadingState } from '@/components/common/LoadingState';
 import { LeaveRequestStatusBadge } from '@/components/leave-requests/leave-request-status-badge';
 import { useAuth } from '@/hooks/use-auth';
 import { getTodayVietnamDate } from '@/lib/date-vn';
-import { adminUserService } from '@/services/admin-user.service';
+import { evaluateShift } from '@/lib/shift-formula';
 import { employeeService } from '@/services/employee.service';
 import { leaveRequestService } from '@/services/leave-request.service';
+import { overtimeService } from '@/services/overtime.service';
+import { shiftRuleService } from '@/services/shift-rule.service';
+import { workScheduleService } from '@/services/work-schedule.service';
 import type { LeaveRequest } from '@/types/leave-request.types';
 
 export function OverviewPage() {
   const { user } = useAuth();
-  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const department = user?.department ?? 'BD';
   const todayVn = useMemo(() => getTodayVietnamDate(), []);
-
-  const [departments, setDepartments] = useState<string[]>([]);
-  const [departmentFilter, setDepartmentFilter] = useState<string>('all');
 
   const [loading, setLoading] = useState(true);
   const [totalEmployees, setTotalEmployees] = useState(0);
-  const [pendingCount, setPendingCount] = useState(0);
-  const [todayCount, setTodayCount] = useState(0);
-  const [approvedMonthCount, setApprovedMonthCount] = useState(0);
-  const [recentRequests, setRecentRequests] = useState<LeaveRequest[]>([]);
+  const [pendingLeaveCount, setPendingLeaveCount] = useState(0);
+  const [pendingOtCount, setPendingOtCount] = useState(0);
+  const [workingToday, setWorkingToday] = useState(0);
+  const [offToday, setOffToday] = useState(0);
+  const [lunchToday, setLunchToday] = useState(0);
+  const [dinnerToday, setDinnerToday] = useState(0);
   const [todayLeaves, setTodayLeaves] = useState<LeaveRequest[]>([]);
-
-  useEffect(() => {
-    if (!isSuperAdmin) return;
-    void adminUserService
-      .listDepartments()
-      .then(setDepartments)
-      .catch(() => {});
-  }, [isSuperAdmin]);
+  const [recentRequests, setRecentRequests] = useState<LeaveRequest[]>([]);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {
-      const deptParam = isSuperAdmin && departmentFilter !== 'all' ? departmentFilter : undefined;
-      const monthStart = `${todayVn.slice(0, 7)}-01`;
-      const [empRes, pendingRes, todayRes, monthApprovedRes, recentRes] = await Promise.all([
-        employeeService.list({ page: 1, limit: 1, isActive: 'true', department: deptParam }),
-        leaveRequestService.list({ page: 1, limit: 1, status: 'PENDING', department: deptParam }),
-        leaveRequestService.list({
-          page: 1,
-          limit: 20,
-          status: 'APPROVED',
-          from: todayVn,
-          to: todayVn,
-          department: deptParam,
-        }),
-        leaveRequestService.list({
-          page: 1,
-          limit: 1,
-          status: 'APPROVED',
-          from: monthStart,
-          to: todayVn,
-          department: deptParam,
-        }),
-        leaveRequestService.list({ page: 1, limit: 6, department: deptParam }),
-      ]);
+      const [empRes, pendingRes, otRes, todayRes, recentRes, weekRes, rulesBundle] =
+        await Promise.all([
+          employeeService.list({ page: 1, limit: 1, isActive: 'true' }),
+          leaveRequestService.list({ page: 1, limit: 1, status: 'PENDING' }),
+          overtimeService.list({ page: 1, limit: 1, status: 'PENDING' }).catch(() => ({ meta: { total: 0 } })),
+          leaveRequestService.list({ page: 1, limit: 30, status: 'APPROVED', from: todayVn, to: todayVn }),
+          leaveRequestService.list({ page: 1, limit: 6 }),
+          workScheduleService.getWeek({ department, date: todayVn }).catch(() => null),
+          shiftRuleService.getBundle(department).catch(() => null),
+        ]);
 
       setTotalEmployees(empRes.meta.total);
-      setPendingCount(pendingRes.meta.total);
-      setTodayCount(todayRes.meta.total);
-      setApprovedMonthCount(monthApprovedRes.meta.total);
+      setPendingLeaveCount(pendingRes.meta.total);
+      setPendingOtCount(otRes.meta.total);
       setTodayLeaves(todayRes.data);
       setRecentRequests(recentRes.data);
-    } catch {
-      // Fail gracefully with empty metrics
+
+      if (weekRes?.hasTemplate) {
+        const dayIdx = weekRes.weekRange.dates.indexOf(todayVn);
+        if (dayIdx >= 0) {
+          let w = 0;
+          let o = 0;
+          let l = rulesBundle?.config.extraLunchPerDay ?? 0;
+          let d = rulesBundle?.config.extraDinnerPerDay ?? 0;
+          for (const r of weekRes.rows) {
+            const cell = r.cells[dayIdx];
+            if (!cell) continue;
+            const manualMealOverride =
+              cell.isManualMealOverride && cell.hasLunch !== undefined && cell.hasDinner !== undefined
+                ? { hasLunch: Boolean(cell.hasLunch), hasDinner: Boolean(cell.hasDinner) }
+                : null;
+            const ev = evaluateShift({
+              department,
+              rawShiftCode: cell.effectiveValue,
+              rules: rulesBundle?.rules,
+              includeInLunch: r.includeInLunch !== false,
+              includeInDinner: r.includeInDinner !== false,
+              manualMealOverride,
+            });
+            if (ev.isWorking) w += 1;
+            else if (ev.matchedTier !== 'EMPTY') o += 1;
+            if (ev.hasLunch) l += 1;
+            if (ev.hasDinner) d += 1;
+          }
+          setWorkingToday(w);
+          setOffToday(o);
+          setLunchToday(l);
+          setDinnerToday(d);
+        }
+      }
     } finally {
       setLoading(false);
     }
-  }, [isSuperAdmin, departmentFilter, todayVn]);
+  }, [department, todayVn]);
 
   useEffect(() => {
     void loadOverview();
@@ -98,210 +117,175 @@ export function OverviewPage() {
 
   const stats = [
     {
-      label: 'Nhân sự đang làm việc',
+      label: 'Quân số đang làm',
       value: loading ? '—' : String(totalEmployees),
+      sub: `Bộ phận ${department}`,
       icon: Users,
-      cardClass: 'border-t-4 border-t-pink-500 bg-gradient-to-br from-white to-pink-50/70',
-      iconWrapClass: 'bg-pink-100 text-pink-600',
-      valueClass: 'text-pink-700',
+      accent: 'text-emerald-700 bg-emerald-50 border-emerald-200',
     },
     {
-      label: 'Đơn chờ duyệt',
-      value: loading ? '—' : String(pendingCount),
-      icon: Clock,
-      cardClass: 'border-t-4 border-t-amber-500 bg-gradient-to-br from-white to-amber-50/70',
-      iconWrapClass: 'bg-amber-100 text-amber-600',
-      valueClass: 'text-amber-700',
-    },
-    {
-      label: 'Nghỉ hôm nay',
-      value: loading ? '—' : String(todayCount),
+      label: 'Đi làm hôm nay',
+      value: loading ? '—' : String(workingToday),
+      sub: `${offToday} nghỉ theo lịch`,
       icon: CalendarCheck,
-      cardClass: 'border-t-4 border-t-fuchsia-500 bg-gradient-to-br from-white to-fuchsia-50/70',
-      iconWrapClass: 'bg-fuchsia-100 text-fuchsia-600',
-      valueClass: 'text-fuchsia-700',
+      accent: 'text-sky-700 bg-sky-50 border-sky-200',
     },
     {
-      label: 'Đã duyệt tháng này',
-      value: loading ? '—' : String(approvedMonthCount),
-      icon: CheckCircle2,
-      cardClass: 'border-t-4 border-t-emerald-500 bg-gradient-to-br from-white to-emerald-50/70',
-      iconWrapClass: 'bg-emerald-100 text-emerald-600',
-      valueClass: 'text-emerald-700',
+      label: 'Suất cơm hôm nay',
+      value: loading ? '—' : `${lunchToday} / ${dinnerToday}`,
+      sub: 'Trưa / Tối (theo công thức)',
+      icon: UtensilsCrossed,
+      accent: 'text-amber-700 bg-amber-50 border-amber-200',
+    },
+    {
+      label: 'Đơn nghỉ chờ duyệt',
+      value: loading ? '—' : String(pendingLeaveCount),
+      sub: 'Cần xử lý',
+      icon: Clock,
+      accent: pendingLeaveCount > 0 ? 'text-rose-700 bg-rose-50 border-rose-200' : 'text-slate-700 bg-slate-50 border-slate-200',
+      href: '/leave-requests',
+    },
+    {
+      label: 'Tăng ca chờ duyệt',
+      value: loading ? '—' : String(pendingOtCount),
+      sub: 'Phiếu OT mới',
+      icon: Timer,
+      accent: pendingOtCount > 0 ? 'text-orange-700 bg-orange-50 border-orange-200' : 'text-slate-700 bg-slate-50 border-slate-200',
+      href: '/overtime',
     },
   ];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <h2 className="text-sm font-medium text-muted-foreground">
-            {isSuperAdmin
-              ? 'Bảng điều khiển Admin chính'
-              : `Bảng điều khiển Trưởng phòng${user?.department ? ` • ${user.department}` : ''}`}
-          </h2>
-          {!isSuperAdmin && user?.department && (
-            <Badge variant="secondary">Phòng {user.department}</Badge>
-          )}
+    <div className="space-y-4">
+      {/* Quick Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-white px-4 py-2.5 shadow-xs">
+        <div className="text-xs text-slate-600">
+          Ngày làm việc: <strong className="text-slate-900">{todayVn}</strong> · BP. <strong>{department}</strong>
         </div>
-
-        {isSuperAdmin && departments.length > 1 ? (
-          <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
-            <SelectTrigger className="w-48 bg-background" aria-label="Lọc tổng quan theo phòng ban">
-              <SelectValue placeholder="Phòng ban" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Tất cả phòng ban</SelectItem>
-              {departments.map((d) => (
-                <SelectItem key={d} value={d}>
-                  {d}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : (
-          (user?.department || departments[0]) && (
-            <Badge variant="secondary">Phòng {user?.department ?? departments[0]}</Badge>
-          )
-        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button variant="outline" size="sm" asChild className="h-7 text-xs gap-1.5">
+            <Link to="/work-schedules"><FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" /> Lịch làm việc & Báo bếp</Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild className="h-7 text-xs gap-1.5">
+            <Link to="/timesheets"><CalendarDays className="h-3.5 w-3.5 text-sky-600" /> Bảng chấm công</Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild className="h-7 text-xs gap-1.5">
+            <Link to="/leave-ledger"><CalendarRange className="h-3.5 w-3.5 text-green-600" /> Bảng phép năm</Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild className="h-7 text-xs gap-1.5">
+            <Link to="/shift-rules"><SlidersHorizontal className="h-3.5 w-3.5 text-amber-600" /> Công thức ca</Link>
+          </Button>
+          <Button size="sm" asChild className="h-7 text-xs gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white">
+            <Link to="/leave-requests"><CheckSquare className="h-3.5 w-3.5" /> Duyệt đơn ({pendingLeaveCount})</Link>
+          </Button>
+        </div>
       </div>
 
-      {/* Hàng thống kê tổng quan */}
-      <section
-        aria-label="Thống kê tổng quan"
-        className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
-      >
-        {stats.map((stat) => {
-          const Icon = stat.icon;
-          return (
-            <Card key={stat.label} className={stat.cardClass}>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                <CardTitle className="text-xs font-medium text-muted-foreground">
-                  {stat.label}
-                </CardTitle>
-                <div className={`flex h-8 w-8 items-center justify-center rounded-xl ${stat.iconWrapClass}`}>
-                  <Icon className="h-4 w-4" />
+      {/* 5 Operational KPI Cards */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        {stats.map((s) => {
+          const Icon = s.icon;
+          const card = (
+            <Card key={s.label} className="border bg-white shadow-xs hover:shadow-sm transition-shadow">
+              <CardContent className="p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-slate-500">{s.label}</span>
+                  <span className={`flex h-7 w-7 items-center justify-center rounded-md border ${s.accent}`}>
+                    <Icon className="h-3.5 w-3.5" />
+                  </span>
                 </div>
-              </CardHeader>
-              <CardContent>
-                <div className={`text-2xl font-bold tracking-tight ${stat.valueClass}`}>{stat.value}</div>
+                <div className="mt-1.5 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+                  {s.value}
+                </div>
+                <div className="text-[10px] text-slate-500">{s.sub}</div>
               </CardContent>
             </Card>
           );
+          return s.href ? <Link key={s.label} to={s.href}>{card}</Link> : card;
         })}
-      </section>
+      </div>
 
-      {/* Yêu cầu gần đây & Tình hình hôm nay */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <section className="space-y-3 lg:col-span-2">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-foreground">Yêu cầu nghỉ phép gần đây</h2>
-            <Link
-              to="/leave-requests"
-              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-            >
-              Xem tất cả <ArrowRight className="h-3 w-3" />
+      {/* Tables */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="bg-white shadow-xs">
+          <CardHeader className="flex flex-row items-center justify-between py-3 px-4 border-b">
+            <CardTitle className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+              Đơn nghỉ được duyệt hôm nay ({todayLeaves.length})
+            </CardTitle>
+            <Link to="/today-leaves" className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline">
+              Xem quân số <ArrowRight className="h-3 w-3" />
             </Link>
-          </div>
-          <div className="rounded-lg border bg-background">
+          </CardHeader>
+          <CardContent className="p-0">
             {loading ? (
-              <div className="p-4">
-                <LoadingState rows={4} />
-              </div>
-            ) : recentRequests.length === 0 ? (
-              <div className="p-4">
-                <EmptyState
-                  className="border-0 py-8"
-                  title="Chưa có yêu cầu nghỉ phép"
-                  description="Các đơn nghỉ mới từ Zalo hoặc Web sẽ hiển thị tại đây."
-                />
-              </div>
+              <div className="p-4"><LoadingState rows={3} /></div>
+            ) : todayLeaves.length === 0 ? (
+              <div className="p-4"><EmptyState title="Không có đơn nghỉ duyệt hôm nay" description="Kiểm tra thêm tab Tình hình hôm nay để xem ca nghỉ tuần (NT) trên lịch." /></div>
             ) : (
               <Table>
                 <TableHeader>
-                  <TableRow className="hover:bg-transparent">
+                  <TableRow className="text-[11px]">
                     <TableHead>Nhân viên</TableHead>
-                    <TableHead>Chức vụ</TableHead>
                     <TableHead>Loại nghỉ</TableHead>
-                    <TableHead>Thời gian</TableHead>
-                    <TableHead>Trạng thái</TableHead>
+                    <TableHead>Buổi</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {recentRequests.map((req) => (
-                    <TableRow key={req.id}>
-                      <TableCell>
-                        <div className="font-medium">
-                          {req.employee?.fullName ?? req.employeeId}
-                        </div>
-                        <div className="text-xs text-muted-foreground">
-                          {req.employee?.employeeCode}
-                          {req.employee?.department ? ` • ${req.employee.department}` : ''}
-                        </div>
+                  {todayLeaves.map((r) => (
+                    <TableRow key={r.id} className="text-xs">
+                      <TableCell className="py-1.5 font-medium">
+                        {r.employee?.fullName ?? r.employeeId}
+                        <span className="ml-1.5 font-mono text-[10px] text-slate-400">{r.employee?.employeeCode}</span>
                       </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {req.employee?.position || '—'}
-                      </TableCell>
-                      <TableCell className="text-xs">{req.leaveTypeLabel}</TableCell>
-                      <TableCell className="text-xs">
-                        {req.startDate === req.endDate
-                          ? req.startDate
-                          : `${req.startDate} → ${req.endDate}`}
-                      </TableCell>
-                      <TableCell>
-                        <LeaveRequestStatusBadge status={req.status} />
-                      </TableCell>
+                      <TableCell className="py-1.5"><Badge variant="outline" className="text-[10px]">{r.leaveTypeLabel}</Badge></TableCell>
+                      <TableCell className="py-1.5 text-slate-600">{r.sessionLabel}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
             )}
-          </div>
-        </section>
+          </CardContent>
+        </Card>
 
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-foreground">Tình hình nghỉ hôm nay</h2>
-            <Link
-              to="/today-leaves"
-              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-            >
-              Chi tiết <ArrowRight className="h-3 w-3" />
+        <Card className="bg-white shadow-xs">
+          <CardHeader className="flex flex-row items-center justify-between py-3 px-4 border-b">
+            <CardTitle className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+              Đơn xin nghỉ gần đây
+            </CardTitle>
+            <Link to="/leave-requests" className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline">
+              Tất cả <ArrowRight className="h-3 w-3" />
             </Link>
-          </div>
-          <div className="rounded-lg border bg-background p-4">
+          </CardHeader>
+          <CardContent className="p-0">
             {loading ? (
-              <LoadingState rows={3} />
-            ) : todayLeaves.length === 0 ? (
-              <EmptyState
-                className="border-0 py-8"
-                icon={<CalendarCheck className="h-5 w-5" />}
-                title="Không có ai nghỉ hôm nay"
-                description={`Ngày ${todayVn} toàn bộ nhân sự trong phạm vi đều đi làm.`}
-              />
+              <div className="p-4"><LoadingState rows={3} /></div>
+            ) : recentRequests.length === 0 ? (
+              <div className="p-4"><EmptyState title="Chưa có đơn nghỉ nào" description="Đơn từ Zalo hoặc nhập tay sẽ hiện ở đây." /></div>
             ) : (
-              <ul className="space-y-2.5">
-                {todayLeaves.slice(0, 6).map((item) => (
-                  <li
-                    key={item.id}
-                    className="flex items-center justify-between rounded-md border px-3 py-2 text-xs"
-                  >
-                    <div>
-                      <div className="font-medium text-foreground">
-                        {item.employee?.fullName ?? item.employeeId}
-                      </div>
-                      <div className="text-muted-foreground">
-                        {item.employee?.employeeCode}
-                        {item.employee?.position ? ` • ${item.employee.position}` : ''} • {item.sessionLabel}
-                      </div>
-                    </div>
-                    <Badge variant="outline">{item.leaveTypeLabel}</Badge>
-                  </li>
-                ))}
-              </ul>
+              <Table>
+                <TableHeader>
+                  <TableRow className="text-[11px]">
+                    <TableHead>Nhân viên</TableHead>
+                    <TableHead>Ngày</TableHead>
+                    <TableHead>Trạng thái</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {recentRequests.map((r) => (
+                    <TableRow key={r.id} className="text-xs">
+                      <TableCell className="py-1.5">
+                        <div className="font-medium">{r.employee?.fullName ?? r.employeeId}</div>
+                        <div className="text-[10px] text-slate-400">{r.leaveTypeLabel}</div>
+                      </TableCell>
+                      <TableCell className="py-1.5 tabular-nums text-slate-600">{r.startDate}</TableCell>
+                      <TableCell className="py-1.5"><LeaveRequestStatusBadge status={r.status} /></TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             )}
-          </div>
-        </section>
+          </CardContent>
+        </Card>
       </div>
     </div>
   );
