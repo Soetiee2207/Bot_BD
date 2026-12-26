@@ -27,6 +27,7 @@ import {
 import { EmptyState } from '@/components/common/EmptyState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { LeaveRequestStatusBadge } from '@/components/leave-requests/leave-request-status-badge';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
 import { getTodayVietnamDate } from '@/lib/date-vn';
 import { evaluateShift } from '@/lib/shift-formula';
@@ -54,8 +55,8 @@ export function OverviewPage() {
   const [todayLeaves, setTodayLeaves] = useState<LeaveRequest[]>([]);
   const [recentRequests, setRecentRequests] = useState<LeaveRequest[]>([]);
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
+  const loadOverview = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [allEmps, pendingRes, otRes, todayRes, recentRes, weekRes, rulesBundle] =
         await Promise.all([
@@ -113,13 +114,18 @@ export function OverviewPage() {
         }
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [department, todayVn]);
 
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  useRealtimeRefresh(
+    ['leave_requests', 'overtime', 'work_reports', 'employees', 'work_schedules', 'shift_rules'],
+    () => loadOverview(true),
+  );
 
   const groupedTodayLeaves = useMemo(() => {
     const groups = new Map<string, LeaveRequest[]>();

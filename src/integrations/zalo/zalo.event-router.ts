@@ -144,11 +144,14 @@ function formatCommandPreview(rawText: string, botNames: string[], maxLen = 120)
   return truncateInlinePreview(stripped, maxLen);
 }
 
+function formatFullDateVn(iso: string): string {
+  return `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+}
+
 function formatShortDateRangeVn(startIso: string, endIso: string): string {
-  const start = `${startIso.slice(8, 10)}/${startIso.slice(5, 7)}`;
+  const start = formatFullDateVn(startIso);
   if (startIso === endIso) return start;
-  const end = `${endIso.slice(8, 10)}/${endIso.slice(5, 7)}`;
-  return `${start}-${end}`;
+  return `${start} - ${formatFullDateVn(endIso)}`;
 }
 
 export class ZaloEventRouter {
@@ -840,8 +843,7 @@ export class ZaloEventRouter {
     // Multi-date comma-separated leave (e.g. "xnp Nguyễn Minh 11/12,13/12 lý do: bận việc nhà")
     if (parsed.dateRanges && parsed.dateRanges.length > 1) {
       const actor = { actorType: 'BOT' as const, adminId: null, ipAddress: null };
-      const formatDateShort = (s: string, e: string) =>
-        s === e ? `${s.slice(8, 10)}/${s.slice(5, 7)}` : `${s.slice(8, 10)}/${s.slice(5, 7)}-${e.slice(8, 10)}/${e.slice(5, 7)}`;
+      const formatDateShort = (s: string, e: string) => formatShortDateRangeVn(s, e);
       const lines: string[] = [];
       let firstLeaveRequestId: string | undefined;
       let createdCount = 0;
@@ -1225,8 +1227,7 @@ export class ZaloEventRouter {
   }): Promise<{ summaryLine: string; leaveRequestId?: string; created?: boolean; duplicate?: boolean }> {
     const { lineNumber, rawLine, parsed, employee, group, bot, lineSourceId } = params;
     const actor = { actorType: 'BOT' as const, adminId: null, ipAddress: null };
-    const formatDateShort = (s: string, e: string) =>
-      s === e ? `${s.slice(8, 10)}/${s.slice(5, 7)}` : `${s.slice(8, 10)}/${s.slice(5, 7)}-${e.slice(8, 10)}/${e.slice(5, 7)}`;
+    const formatDateShort = (s: string, e: string) => formatShortDateRangeVn(s, e);
 
     try {
       if (parsed.kind === 'AMEND') {
@@ -1432,7 +1433,7 @@ export class ZaloEventRouter {
         { actorType: 'BOT', adminId: null, ipAddress: null },
       );
 
-      const dateDdMm = `${parsed.workDate.slice(8, 10)}/${parsed.workDate.slice(5, 7)}`;
+      const dateDdMm = formatFullDateVn(parsed.workDate);
       const timeRangeLabel = `${parsed.startTime}-${parsed.endTime}`;
       const successLines: string[] = [];
       let hasPending = false;
@@ -1514,7 +1515,7 @@ export class ZaloEventRouter {
 
       for (let entryIdx = 0; entryIdx < entries.length; entryIdx += 1) {
         const entry = entries[entryIdx]!;
-        const dateDdMm = `${entry.startDate.slice(8, 10)}/${entry.startDate.slice(5, 7)}`;
+        const dateDdMm = formatFullDateVn(entry.startDate);
         const hrsLabel = formatCompHoursNumber(entry.compHours);
         const itemSourceId =
           parsed.employeeRefs.length === 1 && entries.length === 1
@@ -1581,7 +1582,7 @@ export class ZaloEventRouter {
     }
 
     const res = await this.executeOvertimeLines(parsed, senderEmployee, messageId, group, bot);
-    const dateDdMm = `${parsed.workDate.slice(8, 10)}/${parsed.workDate.slice(5, 7)}`;
+    const dateDdMm = formatFullDateVn(parsed.workDate);
     await this.sendReplyAndTrack(
       client,
       inboxEvent,
@@ -1728,7 +1729,7 @@ export class ZaloEventRouter {
       { actorType: 'BOT', adminId: null, ipAddress: null },
     );
 
-    const dateDdMm = `${res.reportDate.slice(8, 10)}/${res.reportDate.slice(5, 7)}`;
+    const dateDdMm = formatFullDateVn(res.reportDate);
     const teamLabel = WORK_REPORT_TEAM_LABELS[res.teamKey];
     const headerTitle = parsed.isSupplement
       ? `✅ Đã ghi nhận Báo cáo bổ sung ngày ${dateDdMm} — ${teamLabel}`
@@ -1859,7 +1860,7 @@ export class ZaloEventRouter {
       { actorType: 'BOT', adminId: null, ipAddress: null },
     );
 
-    const dateDdMm = `${res.planDate.slice(8, 10)}/${res.planDate.slice(5, 7)}`;
+    const dateDdMm = formatFullDateVn(res.planDate);
     const teamLabel = WORK_REPORT_TEAM_LABELS[res.teamKey];
     const headerTitle = parsed.isSupplement
       ? `✅ Đã bổ sung Kế hoạch ngày ${dateDdMm} — ${teamLabel}`

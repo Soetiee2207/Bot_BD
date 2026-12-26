@@ -586,7 +586,14 @@ export class WorkScheduleService {
         const isCellRotated = isWeekendRotated && (dayIdx === 5 || dayIdx === 6);
         const cellKey = `${r.rowNumber}:${dayIdx}`;
         const override = overridesByRowDay.get(cellKey);
-        const manual = resolvedEmpId ? manualByEmpDate.get(`${resolvedEmpId}:${date}`) : undefined;
+        const rawManual = resolvedEmpId ? manualByEmpDate.get(`${resolvedEmpId}:${date}`) : undefined;
+        const manual =
+          rawManual &&
+          (!override ||
+            !override.latestDecisionAt ||
+            rawManual.updatedAt >= override.latestDecisionAt)
+            ? rawManual
+            : undefined;
         if (manual) hasManualInRow = true;
         const weeklySwap = weeklySwapsByRowDay.get(cellKey);
         const ot = overtimeByRowDay.get(cellKey);
@@ -775,6 +782,7 @@ export class WorkScheduleService {
           workDate: ov.workDate,
           shiftCode: ov.shiftCode,
           cellNote: ov.cellNote,
+          updatedAt: ov.updatedAt,
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -861,6 +869,34 @@ export class WorkScheduleService {
     const synced = await this.syncWeekCopy(params.department, weekRange.weekKey);
     const buffer = fs.readFileSync(synced.filePath);
     return { buffer, fileName: synced.fileName };
+  }
+
+  async clearOverridesForLeave(leaveRequest: LeaveRequest): Promise<void> {
+    const emp = await this.employees.findById(leaveRequest.employeeId);
+    if (!emp || !emp.department) return;
+    await this.workSchedules.deleteCellOverridesForRange(
+      emp.department,
+      leaveRequest.startDate,
+      leaveRequest.endDate,
+      emp.id,
+    );
+    if (leaveRequest.leaveType === 'WEEKLY') {
+      const weekRange = getWorkScheduleWeekRangeForDate(leaveRequest.startDate);
+      const weekOverrides = await this.workSchedules.listCellOverridesForEmployeeRange(
+        emp.id,
+        weekRange.weekStart,
+        weekRange.weekEnd,
+      );
+      for (const ov of weekOverrides) {
+        const norm = stripVietnameseDiacritics(ov.shiftCode)
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toUpperCase();
+        if (norm === 'NT' || norm === 'OFF' || norm === 'NGHI TUAN') {
+          await this.workSchedules.deleteCellOverride(emp.department, emp.id, ov.workDate);
+        }
+      }
+    }
   }
 
   async syncAffectedWeeksForLeave(leaveRequest: LeaveRequest): Promise<void> {

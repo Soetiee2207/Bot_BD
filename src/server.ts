@@ -54,6 +54,12 @@ async function start(): Promise<void> {
   const recovered = await container.integrations.zaloWorker.start();
   await container.integrations.zaloBotManager.startAll();
   if (container.integrations.zaloRelayPuller) {
+    if (dbDriver === 'sqlite' && config.nodeEnv !== 'test') {
+      logger.warn(
+        { relayUrl: config.zalo.relayUrl, dbDriver },
+        'WARNING: Local SQLite server is pulling from ZALO_RELAY_URL! If Render/Supabase uses the same relay URL, this causes split-brain (bot replies on Zalo but cloud DB misses the event).',
+      );
+    }
     container.integrations.zaloRelayPuller.start();
     logger.info(
       {

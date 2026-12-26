@@ -42,6 +42,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
 import { getScheduleCellClass } from '@/lib/grid-colors';
 import {
@@ -155,24 +156,34 @@ export function ShiftRulesPage() {
   const [simLoading, setSimLoading] = useState(false);
   const [employees, setEmployees] = useState<Employee[]>([]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setErrorMessage(null);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const data = await shiftRuleService.getBundle(department);
       setBundle(data);
-      setExtraLunch(String(data.config.extraLunchPerDay));
-      setExtraDinner(String(data.config.extraDinnerPerDay));
+      if (!silent) {
+        setExtraLunch(String(data.config.extraLunchPerDay));
+        setExtraDinner(String(data.config.extraDinnerPerDay));
+      }
     } catch (err) {
-      setErrorMessage(normalizeApiError(err).message);
+      if (!silent) setErrorMessage(normalizeApiError(err).message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [department]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useRealtimeRefresh(
+    ['shift_rules'],
+    () => loadData(true),
+    { paused: formOpen || simOpen },
+  );
 
   useEffect(() => {
     if (!simOpen || employees.length > 0) return;

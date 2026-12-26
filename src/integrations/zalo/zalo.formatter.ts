@@ -37,9 +37,10 @@ function formatIsoDateVn(iso: string): string {
   return `${d}/${m}/${y}`;
 }
 
-function formatShortDateVn(iso: string): string {
-  const [, m, d] = iso.split('-');
-  return `${d}/${m}`;
+function formatIsoDateRangeVn(startIso: string, endIso: string): string {
+  const start = formatIsoDateVn(startIso);
+  if (startIso === endIso) return start;
+  return `${start} - ${formatIsoDateVn(endIso)}`;
 }
 
 function truncateZaloText(text: string): string {
@@ -86,10 +87,7 @@ export function formatLeaveCreatedReply(
   botCtx?: BotFormatterContext,
 ): string {
   const r = result.request;
-  const dateText =
-    r.startDate === r.endDate
-      ? formatShortDateVn(r.startDate)
-      : `${formatShortDateVn(r.startDate)}-${formatShortDateVn(r.endDate)}`;
+  const dateText = formatIsoDateRangeVn(r.startDate, r.endDate);
   const durationText =
     r.leaveType === 'COMPENSATORY' && r.compHours
       ? `${formatCompHoursNumber(r.compHours)}h (NB-${formatCompHoursNumber(r.compHours)})`
@@ -104,7 +102,7 @@ export function formatLeaveCreatedReply(
     if (context?.annualRemainingUnits !== undefined && context.annualRemainingUnits !== null) {
       if (context.annualRemainingUnits <= 0) {
         extraLines.push(
-          `👉 Hết nghỉ tuần & phép năm. Dùng: xnol ${employee.fullName} ${formatShortDateVn(r.startDate)} Lý do: ...`,
+          `👉 Hết nghỉ tuần & phép năm. Dùng: xnol ${employee.fullName} ${formatIsoDateVn(r.startDate)} Lý do: ...`,
         );
       } else {
         extraLines.push(
@@ -246,14 +244,8 @@ export function formatZaloAmendReply(
   botCtx?: BotFormatterContext,
 ): string {
   const { previous, updated } = result;
-  const oldDateText =
-    previous.startDate === previous.endDate
-      ? formatShortDateVn(previous.startDate)
-      : `${formatShortDateVn(previous.startDate)}-${formatShortDateVn(previous.endDate)}`;
-  const newDateText =
-    updated.startDate === updated.endDate
-      ? formatShortDateVn(updated.startDate)
-      : `${formatShortDateVn(updated.startDate)}-${formatShortDateVn(updated.endDate)}`;
+  const oldDateText = formatIsoDateRangeVn(previous.startDate, previous.endDate);
+  const newDateText = formatIsoDateRangeVn(updated.startDate, updated.endDate);
   const durationText = `${unitsToDays(updated.durationUnits)} ngày`;
   const statusIcon = updated.status === 'APPROVED' ? '✅' : '⏳';
 
@@ -318,10 +310,7 @@ export function formatZaloAnnualExhaustedReject(
   },
   botCtx?: BotFormatterContext,
 ): string {
-  const dateText =
-    params.startDate === params.endDate
-      ? formatShortDateVn(params.startDate)
-      : `${formatShortDateVn(params.startDate)}-${formatShortDateVn(params.endDate)}`;
+  const dateText = formatIsoDateRangeVn(params.startDate, params.endDate);
   const suggestionLine = params.weeklyExhausted
     ? '👉 Hết nghỉ tuần & phép năm — chuyển sang: xnol'
     : '👉 Quỹ phép năm không đủ — chuyển sang: xnol hoặc xnt';
@@ -450,10 +439,7 @@ export function formatZaloCancelReply(
   botCtx?: BotFormatterContext,
 ): string {
   const { previous, cancelled } = result;
-  const dateText =
-    cancelled.startDate === cancelled.endDate
-      ? formatShortDateVn(cancelled.startDate)
-      : `${formatShortDateVn(cancelled.startDate)}-${formatShortDateVn(cancelled.endDate)}`;
+  const dateText = formatIsoDateRangeVn(cancelled.startDate, cancelled.endDate);
   const durationText =
     cancelled.leaveType === 'COMPENSATORY' && cancelled.compHours
       ? `${formatCompHoursNumber(cancelled.compHours)}h`

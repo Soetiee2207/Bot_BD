@@ -11,6 +11,7 @@ import { registerHealthRoutes } from './routes/health.routes.js';
 import { registerLeaveLedgerRoutes } from './routes/leave-ledger.routes.js';
 import { registerLeaveRequestRoutes } from './routes/leave-request.routes.js';
 import { registerOvertimeRoutes } from './routes/overtime.routes.js';
+import { registerRealtimeRoutes } from './routes/realtime.routes.js';
 import { registerReportsRoutes } from './routes/reports.routes.js';
 import { registerShiftRuleRoutes } from './routes/shift-rule.routes.js';
 import { registerTimesheetRoutes } from './routes/timesheet.routes.js';
@@ -187,6 +188,7 @@ export async function buildApp(container: AppContainer): Promise<FastifyInstance
   registerLeaveLedgerRoutes(app, container);
   registerLeaveRequestRoutes(app, container);
   registerOvertimeRoutes(app, container);
+  registerRealtimeRoutes(app, container);
   registerReportsRoutes(app, container);
   registerShiftRuleRoutes(app, container);
   registerTimesheetRoutes(app, container);

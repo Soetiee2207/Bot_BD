@@ -17,6 +17,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
 import { getTodayVietnamDate } from '@/lib/date-vn';
 import { getScheduleCellClass } from '@/lib/grid-colors';
@@ -61,9 +62,11 @@ export function AttendancePage() {
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setErrorMessage(null);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const [weekRes, rulesBundle, leaveRes, allEmps] = await Promise.all([
         workScheduleService.getWeek({ department, date: selectedDate }),
@@ -115,15 +118,20 @@ export function AttendancePage() {
         setRoster([]);
       }
     } catch (err) {
-      setErrorMessage(normalizeApiError(err).message);
+      if (!silent) setErrorMessage(normalizeApiError(err).message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [department, selectedDate]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useRealtimeRefresh(
+    ['leave_requests', 'work_schedules', 'employees', 'shift_rules'],
+    () => loadData(true),
+  );
 
   const stats = useMemo(() => {
     const working = roster.filter((r) => r.isWorking).length;

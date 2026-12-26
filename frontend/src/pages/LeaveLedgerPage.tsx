@@ -38,6 +38,7 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { LeaveLedgerCellEditor } from '@/components/spreadsheet/LeaveLedgerCellEditor';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
 import { getTodayVietnamDate } from '@/lib/date-vn';
 import { normalizeApiError } from '@/services/api.client';
@@ -90,9 +91,11 @@ export function LeaveLedgerPage() {
     setSearchParams(next, { replace: true });
   }, [year, month, department, search, setSearchParams]);
 
-  const fetchLedger = useCallback(async () => {
-    setLoading(true);
-    setErrorMessage(null);
+  const fetchLedger = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const res = await leaveLedgerService.getLedger({
         year,
@@ -102,16 +105,24 @@ export function LeaveLedgerPage() {
       });
       setData(res);
     } catch (err) {
-      setErrorMessage(normalizeApiError(err).message);
-      setData(null);
+      if (!silent) {
+        setErrorMessage(normalizeApiError(err).message);
+        setData(null);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [year, month, department]);
 
   useEffect(() => {
     void fetchLedger();
   }, [fetchLedger]);
+
+  useRealtimeRefresh(
+    ['leave_ledger', 'leave_requests', 'work_schedules', 'shift_rules', 'employees'],
+    () => fetchLedger(true),
+    { paused: Boolean(detailRow) },
+  );
 
   const days = useMemo(
     () => Array.from({ length: data?.daysInMonth ?? 31 }, (_, i) => i + 1),

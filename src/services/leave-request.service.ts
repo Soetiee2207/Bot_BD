@@ -94,7 +94,8 @@ export class LeaveRequestService {
     private readonly clock: Clock,
     private readonly options: LeaveRequestServiceOptions,
     private readonly balances?: LeaveBalanceService,
-    private readonly workSchedules?: Pick<WorkScheduleService, 'scheduleLeaveSync'>,
+    private readonly workSchedules?: Pick<WorkScheduleService, 'scheduleLeaveSync'> &
+      Partial<Pick<WorkScheduleService, 'clearOverridesForLeave'>>,
     private readonly overtime?: OvertimeService,
   ) {}
 
@@ -242,6 +243,7 @@ export class LeaveRequestService {
       const approved: LeaveRequest = { ...base, status: 'APPROVED', decidedAt: now };
       try {
         await this.requests.insert(approved);
+        await this.workSchedules?.clearOverridesForLeave?.(approved);
         await this.audit.record(ctx, AUDIT_ACTIONS.LEAVE_WEEKLY_AUTO_APPROVED, { type: 'leave_request', id: approved.id }, {
           employeeId: approved.employeeId,
           weekKey,
@@ -597,6 +599,11 @@ export class LeaveRequestService {
         updatedAt,
       };
 
+      if (target.status === 'APPROVED') {
+        await this.workSchedules?.clearOverridesForLeave?.(target);
+        await this.workSchedules?.clearOverridesForLeave?.(updated);
+      }
+
       await this.audit.record(
         ctx,
         AUDIT_ACTIONS.LEAVE_REQUEST_AMENDED,
@@ -673,8 +680,8 @@ export class LeaveRequestService {
         id: target.id,
         expectedStatus: target.status,
         newStatus: 'CANCELLED',
-        decidedBy: ctx.adminId,
-        decidedAt: now,
+        decidedBy: target.decidedBy ?? ctx.adminId,
+        decidedAt: target.decidedAt ?? now,
         rejectionReason: null,
         cancelledBy: ctx.adminId,
         cancelledAt: now,
@@ -683,6 +690,10 @@ export class LeaveRequestService {
 
       if (!transitioned) {
         throw new ConflictError('Đơn nghỉ đã được cập nhật trước đó.', 'LEAVE_REQUEST_ALREADY_DECIDED');
+      }
+
+      if (target.status === 'APPROVED') {
+        await this.workSchedules?.clearOverridesForLeave?.(target);
       }
 
       if (target.status === 'APPROVED' && target.leaveType === 'ANNUAL' && this.balances) {
@@ -704,7 +715,10 @@ export class LeaveRequestService {
         await this.overtime.refundOnLeaveCancel(target, ctx);
       }
 
-      const cancelled = (await this.requests.findById(target.id))!;
+      const cancelled = await this.requests.findById(target.id);
+      if (!cancelled || cancelled.status !== 'CANCELLED') {
+        throw new ConflictError('Không thể xác nhận trạng thái đã hủy của đơn nghỉ.', 'LEAVE_CANCEL_FAILED');
+      }
 
       await this.audit.record(
         ctx,
@@ -894,6 +908,10 @@ export class LeaveRequestService {
       });
 
       const updated = (await this.requests.findById(id))!;
+      if (current.status === 'APPROVED' || updated.status === 'APPROVED') {
+        await this.workSchedules?.clearOverridesForLeave?.(current);
+        await this.workSchedules?.clearOverridesForLeave?.(updated);
+      }
       await this.audit.record(
         ctx,
         AUDIT_ACTIONS.LEAVE_REQUEST_UPDATED,
@@ -957,6 +975,7 @@ export class LeaveRequestService {
       }
 
       if (current.status === 'APPROVED') {
+        await this.workSchedules?.clearOverridesForLeave?.(current);
         if (current.leaveType === 'ANNUAL' && this.balances) {
           const perYear = durationUnitsByYear(current.startDate, current.endDate, current.session);
           for (const [year, units] of perYear) {
@@ -1007,6 +1026,7 @@ export class LeaveRequestService {
       }
 
       if (current.status === 'APPROVED') {
+        await this.workSchedules?.clearOverridesForLeave?.(current);
         if (current.leaveType === 'ANNUAL' && this.balances) {
           const perYear = durationUnitsByYear(current.startDate, current.endDate, current.session);
           for (const [year, units] of perYear) {

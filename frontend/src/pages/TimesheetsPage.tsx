@@ -41,6 +41,7 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { TimesheetCellEditor } from '@/components/spreadsheet/TimesheetCellEditor';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
 import {
   formatShortDateTimeVn,
@@ -152,9 +153,11 @@ export function TimesheetsPage() {
       .then((depts) => setDepartments(Array.from(new Set(['BD', ...depts])).sort((a, b) => a.localeCompare(b, 'vi'))));
   }, [isSuperAdmin]);
 
-  const fetchTimesheet = useCallback(async () => {
-    setLoading(true);
-    setErrorMessage(null);
+  const fetchTimesheet = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const res = await timesheetService.getView({
         department: selectedDepartment || undefined,
@@ -164,16 +167,24 @@ export function TimesheetsPage() {
       });
       setData(res);
     } catch (err) {
-      setErrorMessage(normalizeApiError(err).message);
-      setData(null);
+      if (!silent) {
+        setErrorMessage(normalizeApiError(err).message);
+        setData(null);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [selectedDepartment, selectedYear, selectedMonth, fillFutureWorkdays]);
 
   useEffect(() => {
     void fetchTimesheet();
   }, [fetchTimesheet]);
+
+  useRealtimeRefresh(
+    ['timesheets', 'work_schedules', 'leave_requests', 'overtime', 'shift_rules', 'employees'],
+    () => fetchTimesheet(true),
+    { paused: batchMode || auditOpen },
+  );
 
   useEffect(() => {
     setSelectedCells(new Set());

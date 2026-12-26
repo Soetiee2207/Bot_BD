@@ -3,6 +3,7 @@ import { Outlet } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from '@/components/ui/sheet';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { RealtimeProvider } from '@/contexts/RealtimeContext';
 import { normalizeApiError } from '@/services/api.client';
 import { backupService, type PublicTunnelStatus } from '@/services/backup.service';
 import { Header } from './Header';
@@ -86,6 +87,7 @@ export function MainLayout() {
 
   return (
     <TooltipProvider>
+      <RealtimeProvider>
       <div className="flex min-h-screen w-full bg-background text-foreground">
         {/* Desktop Sidebar */}
         <Sidebar
@@ -131,6 +133,7 @@ export function MainLayout() {
           </main>
         </div>
       </div>
+      </RealtimeProvider>
     </TooltipProvider>
   );
 }

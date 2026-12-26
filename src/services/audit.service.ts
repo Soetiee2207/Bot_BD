@@ -92,10 +92,16 @@ export const AUDIT_ACTIONS = {
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
 
 export class AuditService {
+  private onRecordHook: ((action: AuditAction) => void) | null = null;
+
   constructor(
     private readonly repo: AuditLogRepository,
     private readonly clock: Clock,
   ) {}
+
+  setOnRecordHook(hook: ((action: AuditAction) => void) | null): void {
+    this.onRecordHook = hook;
+  }
 
   /** Writes an audit entry. Call inside the business transaction for atomicity. */
   async record(
@@ -115,6 +121,7 @@ export class AuditService {
       ipAddress: ctx.ipAddress,
       createdAt: this.clock.now().toISOString(),
     });
+    this.onRecordHook?.(action);
   }
 
   async list(filter: { action?: string; targetId?: string; limit?: number }) {

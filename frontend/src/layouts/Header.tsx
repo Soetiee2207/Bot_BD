@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { ChevronDown, Cloud, ExternalLink, KeyRound, LogOut, Menu, PanelLeft } from 'lucide-react';
+import { ChevronDown, Cloud, ExternalLink, KeyRound, LogOut, Menu, PanelLeft, RefreshCw } from 'lucide-react';
 import { ChangePasswordDialog } from '@/components/auth/change-password-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -13,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Separator } from '@/components/ui/separator';
+import { useRealtimeStatus } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
 
 export interface HeaderProps {
@@ -53,8 +54,13 @@ export function Header({
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout } = useAuth();
+  const { connected, lastSyncedAt, syncing, syncNow } = useRealtimeStatus();
   const [loggingOut, setLoggingOut] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+
+  const lastSyncLabel = lastSyncedAt
+    ? new Date(lastSyncedAt).toLocaleTimeString('vi-VN', { hour12: false })
+    : '—';
 
   const pageTitle = PAGE_TITLES[location.pathname] ?? 'Không tìm thấy trang';
   const displayName = user?.fullName || 'Quản trị viên';
@@ -116,6 +122,37 @@ export function Header({
       </div>
 
       <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void syncNow()}
+          title={
+            connected
+              ? `Đồng bộ trực tiếp (cập nhật lúc ${lastSyncLabel}). Bấm để làm mới ngay.`
+              : `Mất kết nối tạm thời (lần cuối: ${lastSyncLabel}). Bấm để thử lại.`
+          }
+          className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors cursor-pointer ${
+            connected
+              ? 'border-emerald-200 bg-emerald-50/80 text-emerald-700 hover:bg-emerald-100'
+              : 'border-amber-200 bg-amber-50/80 text-amber-700 hover:bg-amber-100'
+          }`}
+        >
+          {syncing ? (
+            <RefreshCw className="h-3 w-3 animate-spin" />
+          ) : (
+            <span className="relative flex h-2 w-2">
+              {connected && (
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+              )}
+              <span
+                className={`relative inline-flex h-2 w-2 rounded-full ${
+                  connected ? 'bg-emerald-500' : 'bg-amber-500'
+                }`}
+              />
+            </span>
+          )}
+          <span className="hidden sm:inline">{connected ? 'Trực tiếp' : 'Đang nối lại'}</span>
+        </button>
+
         {driveFolderUrl && (
           <Button variant="outline" size="sm" asChild className="h-8 gap-1.5 text-xs border-pink-200 bg-pink-50/70 hover:bg-pink-100 text-pink-700">
             <a

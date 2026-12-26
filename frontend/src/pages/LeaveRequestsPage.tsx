@@ -51,6 +51,7 @@ import {
   LEAVE_TYPE_OPTIONS,
   LeaveRequestStatusBadge,
 } from '@/components/leave-requests/leave-request-status-badge';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
 import { formatShortDateTimeVn as formatShortDateTime } from '@/lib/date-vn';
 import { adminUserService } from '@/services/admin-user.service';
@@ -190,10 +191,12 @@ export function LeaveRequestsPage() {
     };
   }, [isSuperAdmin, departmentFilter]);
 
-  const fetchRequests = useCallback(async () => {
+  const fetchRequests = useCallback(async (silent = false) => {
     const seq = ++fetchSeqRef.current;
-    setLoading(true);
-    setErrorMessage(null);
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const effectiveStatus: LeaveStatus =
         activeTab === 'pending'
@@ -231,16 +234,18 @@ export function LeaveRequestsPage() {
 
       setRequests(nextData);
       setTotal(nextTotal);
-      setSelectedIds([]);
+      if (!silent) setSelectedIds([]);
       if (res.meta?.counts) {
         setTabCounts(res.meta.counts);
       }
     } catch (error) {
       if (seq !== fetchSeqRef.current) return;
-      const normalized = normalizeApiError(error);
-      setErrorMessage(normalized.message);
+      if (!silent) {
+        const normalized = normalizeApiError(error);
+        setErrorMessage(normalized.message);
+      }
     } finally {
-      if (seq === fetchSeqRef.current) {
+      if (!silent && seq === fetchSeqRef.current) {
         setLoading(false);
       }
     }
@@ -260,6 +265,12 @@ export function LeaveRequestsPage() {
   useEffect(() => {
     void fetchRequests();
   }, [fetchRequests]);
+
+  useRealtimeRefresh(
+    ['leave_requests', 'work_schedules'],
+    () => fetchRequests(true),
+    { paused: detailOpen || formOpen || batchApproving || selectedIds.length > 0 },
+  );
 
   // Cross-check pending requests against actual Work Schedule cells to flag already-scheduled duplicates
   // Deduplicated by ISO weekKey so multiple requests in the same week only fetch once.

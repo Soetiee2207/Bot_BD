@@ -108,6 +108,7 @@ export interface ManualScheduleCellOverride {
   workDate: string; // YYYY-MM-DD
   shiftCode: string;
   cellNote?: string | null;
+  updatedAt?: string | null;
 }
 
 export interface BuildWeeklyCopyParams {
@@ -493,6 +494,7 @@ function parseLegendArea(
 
 export interface CellOverrideSummary {
   symbol: string;
+  latestDecisionAt?: string | null;
   leaves: Array<{
     id: string;
     leaveType: LeaveType;
@@ -772,8 +774,15 @@ export function buildLeaveOverridesMap(
       finalSymbol = [...new Set(entries.map((e) => e.symbol))].join(' / ');
     }
 
+    const latestDecisionAt = entries
+      .map((e) => e.request.decidedAt ?? e.request.updatedAt)
+      .filter((v): v is string => Boolean(v))
+      .sort()
+      .pop() ?? null;
+
     overridesByRowDay.set(key, {
       symbol: finalSymbol,
+      latestDecisionAt,
       leaves: entries.map((e) => ({
         id: e.request.id,
         leaveType: e.request.leaveType,
@@ -1398,6 +1407,16 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
         rowByName.get(normalizeEmployeeNameKey(ov.fullName));
       if (!row) continue;
 
+      const rowKey = `${row.rowNumber}:${dayIdx}`;
+      const leaveOverride = overridesByRowDay.get(rowKey);
+      if (
+        leaveOverride?.latestDecisionAt &&
+        ov.updatedAt &&
+        ov.updatedAt < leaveOverride.latestDecisionAt
+      ) {
+        continue;
+      }
+
       const colNum = layout.dayCols[dayIdx]!;
       const cell = ws.getCell(row.rowNumber, colNum);
       cell.value = ov.shiftCode;
@@ -1406,7 +1425,7 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
         pattern: 'solid',
         fgColor: { argb: getWorkScheduleFillArgb(ov.shiftCode) },
       });
-      manualOverridesByRowDay.set(`${row.rowNumber}:${dayIdx}`, ov);
+      manualOverridesByRowDay.set(rowKey, ov);
     }
   }
 

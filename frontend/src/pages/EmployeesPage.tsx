@@ -34,6 +34,7 @@ import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { EmployeeDetailDialog } from '@/components/employees/employee-detail-dialog';
 import { EmployeeFormDialog } from '@/components/employees/employee-form-dialog';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
 import { adminUserService } from '@/services/admin-user.service';
 import { normalizeApiError } from '@/services/api.client';
@@ -101,9 +102,11 @@ export function EmployeesPage() {
     };
   }, [isSuperAdmin, departmentFilter]);
 
-  const fetchEmployees = useCallback(async () => {
-    setLoading(true);
-    setErrorMessage(null);
+  const fetchEmployees = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const params: EmployeeListParams = {
         page,
@@ -125,16 +128,24 @@ export function EmployeesPage() {
       setEmployees(res.data);
       setTotal(res.meta.total);
     } catch (error) {
-      const normalized = normalizeApiError(error);
-      setErrorMessage(normalized.message);
+      if (!silent) {
+        const normalized = normalizeApiError(error);
+        setErrorMessage(normalized.message);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [page, debouncedSearch, isSuperAdmin, departmentFilter, positionFilter, statusFilter]);
 
   useEffect(() => {
     void fetchEmployees();
   }, [fetchEmployees]);
+
+  useRealtimeRefresh(
+    ['employees'],
+    () => fetchEmployees(true),
+    { paused: formOpen || detailOpen },
+  );
 
   const handleOpenCreate = () => {
     setEditingEmployee(null);

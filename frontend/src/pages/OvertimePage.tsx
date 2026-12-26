@@ -64,6 +64,7 @@ import {
   OVERTIME_PROCESSED_STATUS_OPTIONS,
   OvertimeStatusBadge,
 } from '@/components/overtime/overtime-status-badge';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import {
   addDaysIso,
   formatDdMmYyyy,
@@ -352,10 +353,12 @@ export function OvertimePage() {
     [employees, adjustEmpFilter],
   );
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (silent = false) => {
     const seq = ++loadSeqRef.current;
-    setLoading(true);
-    setErrorMessage(null);
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const params: OvertimeListParams = {
         status: activeTab === 'pending' ? 'PENDING' : processedStatusFilter,
@@ -390,12 +393,12 @@ export function OvertimePage() {
       setTotal(nextTotal);
       setSummary(otRes.meta?.summary ?? EMPTY_SUMMARY);
       setPendingTotal(otRes.meta?.pendingTotal ?? 0);
-      setSelectedIds([]);
+      if (!silent) setSelectedIds([]);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
-      setErrorMessage(normalizeApiError(err).message);
+      if (!silent) setErrorMessage(normalizeApiError(err).message);
     } finally {
-      if (seq === loadSeqRef.current) {
+      if (!silent && seq === loadSeqRef.current) {
         setLoading(false);
       }
     }
@@ -419,6 +422,12 @@ export function OvertimePage() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useRealtimeRefresh(
+    ['overtime'],
+    () => loadData(true),
+    { paused: detailOpen || rejectOpen || addOpen || adjustOpen || selectedIds.length > 0 },
+  );
 
   const hasActiveFilters =
     (activeTab === 'processed' && processedStatusFilter !== 'APPROVED') ||

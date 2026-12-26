@@ -39,7 +39,8 @@ export class LeaveApprovalService {
     private readonly audit: AuditService,
     private readonly clock: Clock,
     private readonly employees?: EmployeeRepository,
-    private readonly workSchedules?: Pick<WorkScheduleService, 'scheduleLeaveSync'>,
+    private readonly workSchedules?: Pick<WorkScheduleService, 'scheduleLeaveSync'> &
+      Partial<Pick<WorkScheduleService, 'clearOverridesForLeave'>>,
     private readonly overtime?: OvertimeService,
   ) {}
 
@@ -156,6 +157,7 @@ export class LeaveApprovalService {
       }
 
       const approved = (await this.requests.findById(current.id))!;
+      await this.workSchedules?.clearOverridesForLeave?.(approved);
       await this.audit.record(
         ctx,
         AUDIT_ACTIONS.LEAVE_REQUEST_APPROVED,

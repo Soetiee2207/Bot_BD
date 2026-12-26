@@ -62,6 +62,7 @@ import { LeaveBalanceService } from './services/leave-balance.service.js';
 import { LeaveLedgerService } from './services/leave-ledger.service.js';
 import { LeaveRequestService } from './services/leave-request.service.js';
 import { OvertimeService } from './services/overtime.service.js';
+import { RealtimeBus, topicsForAuditAction } from './services/realtime.service.js';
 import { ShiftRuleService } from './services/shift-rule.service.js';
 import { TimesheetService } from './services/timesheet.service.js';
 import { WeeklyMaintenanceService } from './services/weekly-maintenance.service.js';
@@ -106,6 +107,7 @@ export interface AppContainer {
     leaveRequests: LeaveRequestService;
     approvals: LeaveApprovalService;
     overtime: OvertimeService;
+    realtime: RealtimeBus;
     shiftRules: ShiftRuleService;
     timesheets: TimesheetService;
     weeklyMaintenance: WeeklyMaintenanceService;
@@ -179,6 +181,13 @@ export function createContainer(
   const shiftRulesRepo = new ShiftRuleRepository(db);
 
   const audit = new AuditService(auditLogsRepo, clock);
+  const realtime = new RealtimeBus();
+  audit.setOnRecordHook((action) => {
+    const topics = topicsForAuditAction(action);
+    if (topics.length > 0) {
+      realtime.publish(topics);
+    }
+  });
 
   const workReportStorageDir = config.workReport?.storageDir ?? './data/work-reports';
   const timesheetStorageDir = config.timesheet?.storageDir ?? './data/timesheets';
@@ -611,6 +620,7 @@ export function createContainer(
       leaveRequests,
       approvals,
       overtime,
+      realtime,
       shiftRules,
       timesheets,
       weeklyMaintenance: weeklyMaintenanceService,

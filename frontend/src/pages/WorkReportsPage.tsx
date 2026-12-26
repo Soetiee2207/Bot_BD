@@ -47,6 +47,7 @@ import {
 import { WeeklyMaintenanceTab } from '@/components/work-reports/WeeklyMaintenanceTab';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { getTodayVietnamDate } from '@/lib/date-vn';
 import { downloadBlob as triggerBlobDownload, fileToBase64 } from '@/lib/file-utils';
 import { normalizeApiError } from '@/services/api.client';
@@ -112,10 +113,12 @@ export function WorkReportsPage() {
   const [planNote, setPlanNote] = useState('');
   const [planSaving, setPlanSaving] = useState(false);
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (silent = false) => {
     const seq = ++fetchSeqRef.current;
-    setLoading(true);
-    setErrorMessage(null);
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const res = await workReportService.getDaily(effectiveDate);
       if (seq !== fetchSeqRef.current) return;
@@ -138,9 +141,9 @@ export function WorkReportsPage() {
       }
     } catch (err) {
       if (seq !== fetchSeqRef.current) return;
-      setErrorMessage(normalizeApiError(err).message);
+      if (!silent) setErrorMessage(normalizeApiError(err).message);
     } finally {
-      if (seq === fetchSeqRef.current) {
+      if (!silent && seq === fetchSeqRef.current) {
         setLoading(false);
       }
     }
@@ -149,6 +152,12 @@ export function WorkReportsPage() {
   useEffect(() => {
     void fetchData();
   }, [fetchData]);
+
+  useRealtimeRefresh(
+    ['work_reports'],
+    () => fetchData(true),
+    { paused: entryModalOpen || planModalOpen },
+  );
 
   const handleDownload = async (kind: WorkReportTemplateKind) => {
     setDownloading(kind);

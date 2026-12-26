@@ -47,6 +47,7 @@ import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { KitchenSummaryView } from '@/components/spreadsheet/KitchenSummaryView';
 import { ShiftCellEditor } from '@/components/spreadsheet/ShiftCellEditor';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
 import {
   addDaysIso,
@@ -165,9 +166,11 @@ export function WorkSchedulesPage() {
     };
   }, [isSuperAdmin, user?.department]);
 
-  const fetchWeekSchedule = useCallback(async () => {
-    setLoading(true);
-    setErrorMessage(null);
+  const fetchWeekSchedule = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const [res, rulesBundle] = await Promise.all([
         workScheduleService.getWeek({
@@ -186,16 +189,24 @@ export function WorkSchedulesPage() {
         setExtraDinnerPerDay(res.mealConfig.extraDinnerPerDay);
       }
     } catch (error) {
-      setErrorMessage(normalizeApiError(error).message);
-      setWeekData(null);
+      if (!silent) {
+        setErrorMessage(normalizeApiError(error).message);
+        setWeekData(null);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [selectedDepartment, selectedDate]);
 
   useEffect(() => {
     void fetchWeekSchedule();
   }, [fetchWeekSchedule]);
+
+  useRealtimeRefresh(
+    ['work_schedules', 'leave_requests', 'overtime', 'shift_rules', 'employees'],
+    () => fetchWeekSchedule(true),
+    { paused: batchMode || auditOpen },
+  );
 
   useEffect(() => {
     setSelectedCells(new Set());

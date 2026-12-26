@@ -368,9 +368,9 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
 
     expect(sentMessages[0]!.text).toContain('Nhóm Lịch Nghỉ không nhận báo cáo');
     expect(sentMessages[1]!.text).toContain('Nhóm Làm Việc chỉ nhận lệnh baocaongay');
-    expect(sentMessages[2]!.text).toContain('Đã ghi nhận Báo cáo ngày 18/11 — Tổ Máy');
+    expect(sentMessages[2]!.text).toContain('Đã ghi nhận Báo cáo ngày 18/11/2026 — Tổ Máy');
     expect(sentMessages[2]!.text).toContain('1. Bảo dưỡng xe cắt cỏ');
-    expect(sentMessages[3]!.text).toContain('Đã ghi nhận Kế hoạch ngày 18/11 — Tổ Máy');
+    expect(sentMessages[3]!.text).toContain('Đã ghi nhận Kế hoạch ngày 18/11/2026 — Tổ Máy');
     expect(sentMessages[3]!.text).toContain('2003 - Nguyễn Thị Kim Ngân');
 
     // Also test `@Bot bao duong baocaongay`, `baocaongaybs`, and `kehoachngay`
@@ -421,16 +421,16 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     });
     await zaloWorker.drainAvailable();
 
-    expect(sentMessages[4]!.text).toContain('Đã ghi nhận Báo cáo ngày 18/11 — Tổ Máy');
+    expect(sentMessages[4]!.text).toContain('Đã ghi nhận Báo cáo ngày 18/11/2026 — Tổ Máy');
     expect(sentMessages[4]!.text).toContain('Cắt green 18 hố');
     expect(sentMessages[4]!.text).toContain('4h30 - 9h30');
     expect(sentMessages[4]!.text).toContain('(100%)');
 
-    expect(sentMessages[5]!.text).toContain('Đã ghi nhận Báo cáo bổ sung ngày 18/11 — Tổ Máy');
+    expect(sentMessages[5]!.text).toContain('Đã ghi nhận Báo cáo bổ sung ngày 18/11/2026 — Tổ Máy');
     expect(sentMessages[5]!.text).toContain('Sửa máy phát điện');
     expect(sentMessages[5]!.text).toContain('(100%)');
 
-    expect(sentMessages[6]!.text).toContain('Đã ghi nhận Kế hoạch ngày 19/11 — Tổ Máy');
+    expect(sentMessages[6]!.text).toContain('Đã ghi nhận Kế hoạch ngày 19/11/2026 — Tổ Máy');
     expect(sentMessages[6]!.text).toContain('1. Tưới green 4h30');
     expect(sentMessages[6]!.text).toContain('2. Thay cát fairway');
 
@@ -589,7 +589,7 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
       nowIso: DEFAULT_TEST_NOW,
     });
     await zaloWorker.drainAvailable();
-    expect(sentMessages[9]!.text).toContain('Đã ghi nhận Báo cáo ngày 20/11 — Tổ Máy');
+    expect(sentMessages[9]!.text).toContain('Đã ghi nhận Báo cáo ngày 20/11/2026 — Tổ Máy');
     expect(sentMessages[9]!.text).toContain('Cắt cỏ khu vực sân tập 4h30 - 9h30 (100%)');
     expect((await container.services.workReports.getDailyView('2026-11-20')).entries.length).toBe(entriesBeforeTeamBc + 1);
 

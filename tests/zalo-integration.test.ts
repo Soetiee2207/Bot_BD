@@ -1464,7 +1464,7 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
     });
 
     expect(sentMessages).toHaveLength(1);
-    expect(sentMessages[0]!.text).toContain('11/12 (Chiều)');
-    expect(sentMessages[0]!.text).toContain('12/12 (Sáng)');
+    expect(sentMessages[0]!.text).toContain('11/12/2026 (Chiều)');
+    expect(sentMessages[0]!.text).toContain('12/12/2026 (Sáng)');
   });
 });
