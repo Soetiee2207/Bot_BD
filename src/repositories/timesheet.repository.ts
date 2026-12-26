@@ -1,6 +1,7 @@
 import type { AsyncDb } from '../database/async-db.js';
 import type {
   TimesheetCellOverride,
+  TimesheetPeriodLock,
   TimesheetPeriodRecord,
   TimesheetTemplate,
 } from '../domain/entities.js';
@@ -246,5 +247,57 @@ export class TimesheetRepository {
       [department, employeeId, workDate],
     );
     return res.rowCount > 0;
+  }
+
+  async findPeriodLock(department: string, periodKey: string): Promise<TimesheetPeriodLock | null> {
+    const row = await this.db.queryOne<{
+      id: string;
+      department: string;
+      period_key: string;
+      is_locked: number;
+      note: string | null;
+      updated_by: string | null;
+      created_at: string;
+      updated_at: string;
+    }>(
+      `SELECT * FROM timesheet_period_locks
+       WHERE lower(trim(department)) = lower(trim(?)) AND period_key = ?
+       LIMIT 1`,
+      [department, periodKey],
+    );
+    if (!row) return null;
+    return {
+      id: row.id,
+      department: row.department,
+      periodKey: row.period_key,
+      isLocked: Number(row.is_locked) === 1,
+      note: row.note ?? null,
+      updatedBy: row.updated_by ?? null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async upsertPeriodLock(lock: TimesheetPeriodLock): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO timesheet_period_locks (
+        id, department, period_key, is_locked, note, updated_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(department, period_key) DO UPDATE SET
+        is_locked = EXCLUDED.is_locked,
+        note = EXCLUDED.note,
+        updated_by = EXCLUDED.updated_by,
+        updated_at = EXCLUDED.updated_at`,
+      [
+        lock.id,
+        lock.department,
+        lock.periodKey,
+        lock.isLocked ? 1 : 0,
+        lock.note,
+        lock.updatedBy,
+        lock.createdAt,
+        lock.updatedAt,
+      ],
+    );
   }
 }

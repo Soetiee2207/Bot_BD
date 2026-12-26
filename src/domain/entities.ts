@@ -84,6 +84,9 @@ export interface LeaveRequest {
   decidedBy: string | null;
   decidedAt: string | null;
   rejectionReason: string | null;
+  cancelledBy?: string | null;
+  cancelledAt?: string | null;
+  cancelReason?: string | null;
   exportedAt?: string | null;
   exportedBy?: string | null;
   createdAt: string;
@@ -388,6 +391,55 @@ export interface TimesheetCellOverride {
   overrideValue: string;
   sourceCode: string | null;
   note: string | null;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkScheduleCellOverride {
+  id: string;
+  department: string;
+  employeeId: string;
+  workDate: string; // YYYY-MM-DD
+  shiftCode: string;
+  cellNote: string | null;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkScheduleWeekLock {
+  id: string;
+  department: string;
+  weekKey: string;
+  isLocked: boolean;
+  reason: string | null;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TimesheetPeriodLock {
+  id: string;
+  department: string;
+  periodKey: string;
+  isLocked: boolean;
+  note: string | null;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LeaveLedgerConfig {
+  id: string;
+  employeeId: string;
+  year: number;
+  contractDate: string | null;
+  annualEntitlementDays: number;
+  seniorityDaysOverride: number | null;
+  carryOverDays: number;
+  carryOverExpiryDate: string | null;
+  notes: string | null;
   updatedBy: string | null;
   createdAt: string;
   updatedAt: string;

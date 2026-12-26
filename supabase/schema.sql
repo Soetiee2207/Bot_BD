@@ -1,5 +1,5 @@
 -- ============================================================================
--- Bot_BaoDuong — Supabase PostgreSQL Schema (translated from SQLite 001 -> 028)
+-- Bot_BaoDuong — Supabase PostgreSQL Schema (translated from SQLite 001 -> 029)
 -- Run once in Supabase SQL Editor (Dashboard -> SQL Editor -> New query).
 -- Safe & idempotent: uses CREATE TABLE/INDEX IF NOT EXISTS and CREATE OR REPLACE VIEW.
 -- ============================================================================
@@ -190,10 +190,13 @@ CREATE TABLE IF NOT EXISTS leave_requests (
   duration_units    INTEGER NOT NULL CHECK (duration_units >= 1),
   week_key          TEXT,
   reason            TEXT,
-  status            TEXT NOT NULL CHECK (status IN ('SUBMITTED', 'PENDING', 'APPROVED', 'REJECTED')),
+  status            TEXT NOT NULL CHECK (status IN ('SUBMITTED', 'PENDING', 'APPROVED', 'REJECTED', 'CANCELLED')),
   decided_by        TEXT REFERENCES admin_users(id) ON DELETE RESTRICT,
   decided_at        TEXT,
   rejection_reason  TEXT,
+  cancelled_by      TEXT REFERENCES admin_users(id) ON DELETE SET NULL,
+  cancelled_at      TEXT,
+  cancel_reason     TEXT,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL,
   comp_hours        DOUBLE PRECISION CHECK (comp_hours IS NULL OR comp_hours > 0),
@@ -452,6 +455,62 @@ CREATE TABLE IF NOT EXISTS weekly_maintenance_reports (
 );
 
 -- ============================================================================
+-- 6. Interactive Grids (Migration 029)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS work_schedule_cell_overrides (
+  id             TEXT PRIMARY KEY,
+  department     TEXT NOT NULL CHECK (length(trim(department)) > 0),
+  employee_id    TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  work_date      TEXT NOT NULL,
+  shift_code     TEXT NOT NULL,
+  cell_note      TEXT,
+  updated_by     TEXT REFERENCES admin_users(id) ON DELETE SET NULL,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL,
+  UNIQUE (department, employee_id, work_date)
+);
+
+CREATE TABLE IF NOT EXISTS work_schedule_week_locks (
+  id          TEXT PRIMARY KEY,
+  department  TEXT NOT NULL CHECK (length(trim(department)) > 0),
+  week_key    TEXT NOT NULL CHECK (length(trim(week_key)) > 0),
+  is_locked   INTEGER NOT NULL DEFAULT 1 CHECK (is_locked IN (0, 1)),
+  reason      TEXT,
+  updated_by  TEXT REFERENCES admin_users(id) ON DELETE SET NULL,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  UNIQUE (department, week_key)
+);
+
+CREATE TABLE IF NOT EXISTS timesheet_period_locks (
+  id          TEXT PRIMARY KEY,
+  department  TEXT NOT NULL CHECK (length(trim(department)) > 0),
+  period_key  TEXT NOT NULL CHECK (length(trim(period_key)) = 7),
+  is_locked   INTEGER NOT NULL DEFAULT 1 CHECK (is_locked IN (0, 1)),
+  note        TEXT,
+  updated_by  TEXT REFERENCES admin_users(id) ON DELETE SET NULL,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  UNIQUE (department, period_key)
+);
+
+CREATE TABLE IF NOT EXISTS leave_ledger_configs (
+  id                      TEXT PRIMARY KEY,
+  employee_id             TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  year                    INTEGER NOT NULL,
+  contract_date           TEXT,
+  annual_entitlement_days DOUBLE PRECISION NOT NULL DEFAULT 12.0,
+  seniority_days_override DOUBLE PRECISION,
+  carry_over_days         DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+  carry_over_expiry_date  TEXT,
+  notes                   TEXT,
+  updated_by              TEXT REFERENCES admin_users(id) ON DELETE SET NULL,
+  created_at              TEXT NOT NULL,
+  updated_at              TEXT NOT NULL,
+  UNIQUE (employee_id, year)
+);
+
+-- ============================================================================
 -- Indexes
 -- ============================================================================
 CREATE INDEX IF NOT EXISTS idx_admin_users_role_dept ON admin_users(role, department);
@@ -501,6 +560,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_work_report_deadline_alerts_unique ON work
 CREATE INDEX IF NOT EXISTS idx_work_report_templates_kind_active ON work_report_templates(template_kind, is_active);
 CREATE INDEX IF NOT EXISTS idx_work_schedule_templates_dept_active ON work_schedule_templates(department, is_active);
 CREATE INDEX IF NOT EXISTS idx_work_schedule_weeks_dept_week ON work_schedule_weeks(department, week_key);
+CREATE INDEX IF NOT EXISTS idx_ws_cell_overrides_dept_date ON work_schedule_cell_overrides(department, work_date);
+CREATE INDEX IF NOT EXISTS idx_leave_ledger_configs_year ON leave_ledger_configs(year);
 CREATE INDEX IF NOT EXISTS idx_zalo_bots_active_mode ON zalo_bots(is_active, mode);
 CREATE INDEX IF NOT EXISTS idx_zalo_bots_department ON zalo_bots(department);
 CREATE INDEX IF NOT EXISTS idx_zalo_groups_bot_id ON zalo_groups(bot_id);

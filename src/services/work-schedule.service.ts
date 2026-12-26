@@ -9,6 +9,7 @@ import {
   buildLeaveOverridesMap,
   buildOvertimeByRowDayMap,
   buildWeeklyScheduleCopy,
+  extractWeeklyImportDates,
   getEffectiveBaseShiftsForWeek,
   isNewEmployeePlaceholder,
   mergeEmployeesIntoWorkSchedule,
@@ -17,6 +18,7 @@ import {
   parseWorkScheduleTemplate,
   type ApprovedLeaveWithEmployee,
   type ApprovedOvertimeWithEmployee,
+  type ManualScheduleCellOverride,
   type ParsedWorkScheduleTemplate,
 } from '../integrations/work-schedules/work-schedule.excel.js';
 import type { BackupService } from '../integrations/backup/backup.service.js';
@@ -36,7 +38,8 @@ import type { EmployeeRepository } from '../repositories/employee.repository.js'
 import type { LeaveRequestRepository } from '../repositories/leave-request.repository.js';
 import type { WorkScheduleRepository } from '../repositories/work-schedule.repository.js';
 import type { Clock } from '../shared/clock.js';
-import { NotFoundError, ValidationError } from '../shared/errors.js';
+import { addDaysIso } from '../domain/calendar.js';
+import { ForbiddenError, NotFoundError, ValidationError } from '../shared/errors.js';
 import { assertValidXlsxBuffer } from '../shared/excel.js';
 import { newId } from '../shared/ids.js';
 import { createLogger } from '../shared/logger.js';
@@ -75,6 +78,8 @@ export interface WorkScheduleDayCellView {
   defaultBold: boolean;
   effectiveValue: string;
   isOverridden: boolean;
+  isManualOverride?: boolean;
+  cellNote?: string | null;
   isWeeklySwapped?: boolean;
   isWeekendRotated?: boolean;
   swappedBgColor?: string | null;
@@ -100,6 +105,7 @@ export interface WorkScheduleDayCellView {
 export interface WorkScheduleRowView {
   rowNumber: number;
   stt: string;
+  employeeId?: string | null;
   fullName: string;
   employeeCode: string;
   position: string;
@@ -126,6 +132,12 @@ export interface WorkScheduleWeekViewResponse {
   positions: string[];
   legend: ParsedWorkScheduleTemplate['legend'] | null;
   lastSyncedAt: string | null;
+  weekLock?: {
+    isLocked: boolean;
+    reason: string | null;
+    updatedAt: string | null;
+    updatedBy: string | null;
+  };
 }
 
 function extractDistinctPositions(rows: ParsedWorkScheduleTemplate['rows']): string[] {
@@ -148,6 +160,7 @@ export class WorkScheduleService {
   private readonly parsedTemplateCache = new Map<string, ParsedWorkScheduleTemplate>();
   private onLeaveChangedHook: ((req: LeaveRequest) => void) | null = null;
   private onTemplateUploadedHook: ((department: string) => void) | null = null;
+  private onScheduleRangeChangedHook: ((department: string, startDate: string, endDate: string) => void) | null = null;
 
   private getParsedTemplate(tpl: WorkScheduleTemplate): ParsedWorkScheduleTemplate {
     const key = `${tpl.id}:${tpl.updatedAt}`;
@@ -199,6 +212,12 @@ export class WorkScheduleService {
 
   setOnTemplateUploadedHook(hook: (department: string) => void): void {
     this.onTemplateUploadedHook = hook;
+  }
+
+  setOnScheduleRangeChangedHook(
+    hook: (department: string, startDate: string, endDate: string) => void,
+  ): void {
+    this.onScheduleRangeChangedHook = hook;
   }
 
   resolveWeekRange(params?: { weekKey?: string; date?: string }): WorkScheduleWeekRange {
@@ -460,11 +479,22 @@ export class WorkScheduleService {
 
     const deptEmployees = await this.employees.listAllByDepartmentIncludingDeleted(tpl.department);
     const activeDeptEmployees = deptEmployees.filter((e) => !e.isDeleted);
-    const [{ merged: parsed }, approvedLeaves, overtimeRecords] = await Promise.all([
-      this.getMergedParsedTemplate(tpl, deptEmployees),
-      this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange, activeDeptEmployees),
-      this.getOvertimeForDepartmentWeek(tpl.department, weekRange, activeDeptEmployees),
-    ]);
+    const [{ merged: parsed }, approvedLeaves, overtimeRecords, manualOverrides, weekLock] =
+      await Promise.all([
+        this.getMergedParsedTemplate(tpl, deptEmployees),
+        this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange, activeDeptEmployees),
+        this.getOvertimeForDepartmentWeek(tpl.department, weekRange, activeDeptEmployees),
+        this.workSchedules.listCellOverridesForRange(
+          tpl.department,
+          weekRange.weekStart,
+          weekRange.weekEnd,
+        ),
+        this.workSchedules.findWeekLock(tpl.department, weekRange.weekKey),
+      ]);
+    const manualByEmpDate = new Map<string, (typeof manualOverrides)[number]>();
+    for (const ov of manualOverrides) {
+      manualByEmpDate.set(`${ov.employeeId}:${ov.workDate}`, ov);
+    }
     const { overridesByRowDay, totalsByRow, weeklySwapsByRowDay } = buildLeaveOverridesMap(
       parsed,
       weekRange,
@@ -472,12 +502,30 @@ export class WorkScheduleService {
     );
     const overtimeByRowDay = buildOvertimeByRowDayMap(parsed, weekRange, overtimeRecords);
 
+    const empByCode = new Map(
+      activeDeptEmployees.map((e) => [normalizeEmployeeCodeKey(e.employeeCode), e]),
+    );
+    const empByName = new Map(
+      activeDeptEmployees.map((e) => [normalizeEmployeeNameKey(e.fullName), e]),
+    );
+
     const rows: WorkScheduleRowView[] = parsed.rows.map((r) => {
       const totals = totalsByRow.get(r.rowNumber) ?? { totalNb: 0, totalNp: 0 };
+      const matchedEmp =
+        (r.employeeId ? activeDeptEmployees.find((e) => e.id === r.employeeId) : undefined) ??
+        (!isNewEmployeePlaceholder(r.employeeCode)
+          ? empByCode.get(normalizeEmployeeCodeKey(r.employeeCode))
+          : undefined) ??
+        empByName.get(normalizeEmployeeNameKey(r.fullName));
+      const resolvedEmpId = matchedEmp?.id ?? r.employeeId ?? null;
+
       const { shifts: effectiveBaseShifts, isWeekendRotated } = getEffectiveBaseShiftsForWeek(
         r,
         weekRange,
       );
+      let rowTotalNb = totals.totalNb;
+      let rowTotalNp = totals.totalNp;
+      let hasManualInRow = false;
       const cells: WorkScheduleDayCellView[] = weekRange.dates.map((date, dayIdx) => {
         const base = effectiveBaseShifts[dayIdx] ?? {
           value: '',
@@ -488,24 +536,30 @@ export class WorkScheduleService {
         const isCellRotated = isWeekendRotated && (dayIdx === 5 || dayIdx === 6);
         const cellKey = `${r.rowNumber}:${dayIdx}`;
         const override = overridesByRowDay.get(cellKey);
+        const manual = resolvedEmpId ? manualByEmpDate.get(`${resolvedEmpId}:${date}`) : undefined;
+        if (manual) hasManualInRow = true;
         const weeklySwap = weeklySwapsByRowDay.get(cellKey);
         const ot = overtimeByRowDay.get(cellKey);
         const baseIsNt = base.value.trim().toUpperCase() === 'NT';
         const resolvedBaseBg = baseIsNt ? WORK_SCHEDULE_COLORS.NT.hex : base.bgColor;
+        const effectiveValue = manual
+          ? manual.shiftCode
+          : override
+            ? override.symbol
+            : weeklySwap
+              ? weeklySwap.shift.value
+              : base.value;
         return {
           date,
           defaultValue: base.value,
           defaultBgColor: resolvedBaseBg,
           defaultTextColor: base.textColor,
           defaultBold: base.bold,
-          effectiveValue: override
-            ? override.symbol
-            : weeklySwap
-              ? weeklySwap.shift.value
-              : base.value,
-          isOverridden: Boolean(override),
+          effectiveValue,
+          isOverridden: Boolean(manual || override),
+          ...(manual ? { isManualOverride: true, cellNote: manual.cellNote } : {}),
           ...(isCellRotated ? { isWeekendRotated: true } : {}),
-          ...(weeklySwap
+          ...(weeklySwap && !manual
             ? {
                 isWeeklySwapped: true,
                 swappedBgColor: weeklySwap.shift.bgColor,
@@ -517,15 +571,31 @@ export class WorkScheduleService {
         };
       });
 
+      if (hasManualInRow) {
+        rowTotalNb = 0;
+        rowTotalNp = 0;
+        for (const c of cells) {
+          const up = c.effectiveValue.trim().toUpperCase();
+          if (up === 'NP') rowTotalNp += 1;
+          else if (up === '1/2NP' || up === '1/2P') rowTotalNp += 0.5;
+          else if (up.startsWith('NB-')) {
+            const hrs = Number(up.slice(3));
+            rowTotalNb += Number.isFinite(hrs) && hrs > 0 ? (hrs >= 8 ? 1 : 0.5) : 1;
+          } else if (up === 'NB') rowTotalNb += 1;
+          else if (up === '1/2NB') rowTotalNb += 0.5;
+        }
+      }
+
       return {
         rowNumber: r.rowNumber,
         stt: r.stt,
+        employeeId: resolvedEmpId,
         fullName: r.fullName,
         employeeCode: r.employeeCode,
         position: r.position,
         note: r.defaultNote,
-        totalNb: totals.totalNb,
-        totalNp: totals.totalNp,
+        totalNb: rowTotalNb,
+        totalNp: rowTotalNp,
         ...(r.isDynamicEmployee ? { isDynamicEmployee: true } : {}),
         cells,
       };
@@ -559,6 +629,12 @@ export class WorkScheduleService {
       positions: extractDistinctPositions(parsed.rows),
       legend: parsed.legend,
       lastSyncedAt: weekRecord?.lastSyncedAt ?? null,
+      weekLock: {
+        isLocked: weekLock?.isLocked ?? false,
+        reason: weekLock?.reason ?? null,
+        updatedAt: weekLock?.updatedAt ?? null,
+        updatedBy: weekLock?.updatedBy ?? null,
+      },
     };
   }
 
@@ -583,9 +659,35 @@ export class WorkScheduleService {
     }
 
     const weekRange = this.resolveWeekRange({ weekKey });
-    const { merged: parsed, hiddenTemplateRowNumbers } = await this.getMergedParsedTemplate(tpl);
-    const approvedLeaves = await this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange);
-    const overtimeRecords = await this.getOvertimeForDepartmentWeek(tpl.department, weekRange);
+    const deptEmployees = await this.employees.listAllByDepartmentIncludingDeleted(tpl.department);
+    const activeDeptEmployees = deptEmployees.filter((e) => !e.isDeleted);
+    const empById = new Map(activeDeptEmployees.map((e) => [e.id, e]));
+    const [{ merged: parsed, hiddenTemplateRowNumbers }, approvedLeaves, overtimeRecords, rawManual] =
+      await Promise.all([
+        this.getMergedParsedTemplate(tpl, deptEmployees),
+        this.getApprovedLeavesForDepartmentWeek(tpl.department, weekRange, activeDeptEmployees),
+        this.getOvertimeForDepartmentWeek(tpl.department, weekRange, activeDeptEmployees),
+        this.workSchedules.listCellOverridesForRange(
+          tpl.department,
+          weekRange.weekStart,
+          weekRange.weekEnd,
+        ),
+      ]);
+
+    const manualCellOverrides: ManualScheduleCellOverride[] = rawManual
+      .map((ov) => {
+        const emp = empById.get(ov.employeeId);
+        if (!emp) return null;
+        return {
+          employeeId: emp.id,
+          employeeCode: emp.employeeCode,
+          fullName: emp.fullName,
+          workDate: ov.workDate,
+          shiftCode: ov.shiftCode,
+          cellNote: ov.cellNote,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
 
     const buffer = await buildWeeklyScheduleCopy({
       templateFilePath,
@@ -594,6 +696,7 @@ export class WorkScheduleService {
       approvedLeaves,
       overtimeRecords,
       hiddenTemplateRowNumbers,
+      manualCellOverrides,
     });
 
     const safeDept = sanitizePathSegment(tpl.department);
@@ -861,5 +964,445 @@ export class WorkScheduleService {
     }
 
     return result;
+  }
+
+  // =========================================================
+  // Direct Interactive Spreadsheet Operations (HRM_System parity)
+  // =========================================================
+
+  private async assertWeekEditable(department: string, weekKey: string): Promise<void> {
+    const lock = await this.workSchedules.findWeekLock(department, weekKey);
+    if (lock?.isLocked) {
+      throw new ForbiddenError(
+        `Tuần ${weekKey} của phòng ${department} đã được chốt khóa.${lock.reason ? ` (${lock.reason})` : ''}`,
+        'WEEK_LOCKED',
+      );
+    }
+  }
+
+  async setCellOverride(
+    params: {
+      department: string;
+      employeeId: string;
+      workDate: string;
+      shiftCode: string;
+      cellNote?: string | null;
+      resetToTemplate?: boolean;
+    },
+    ctx: ActorContext,
+  ): Promise<{ deleted?: boolean; shiftCode: string; cellNote: string | null }> {
+    const dept = params.department.trim();
+    const weekRange = getWorkScheduleWeekRangeForDate(params.workDate);
+    await this.assertWeekEditable(dept, weekRange.weekKey);
+
+    const emp = await this.employees.findById(params.employeeId);
+    if (!emp) {
+      throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
+    }
+
+    const code = params.shiftCode.trim();
+    const note = params.cellNote?.trim() || null;
+    const now = this.clock.now().toISOString();
+
+    if (params.resetToTemplate || !code) {
+      await inAsyncTransaction(this.db, async () => {
+        await this.workSchedules.deleteCellOverride(dept, emp.id, params.workDate);
+        await this.audit.record(
+          ctx,
+          AUDIT_ACTIONS.WORK_SCHEDULE_CELL_UPDATED,
+          { type: 'work_schedule_cell', id: `${dept}:${weekRange.weekKey}:${emp.employeeCode}:${params.workDate}` },
+          {
+            department: dept,
+            weekKey: weekRange.weekKey,
+            employeeCode: emp.employeeCode,
+            fullName: emp.fullName,
+            workDate: params.workDate,
+            action: params.resetToTemplate ? 'RESET' : 'CLEAR',
+          },
+        );
+      });
+      this.onScheduleRangeChangedHook?.(dept, params.workDate, params.workDate);
+      return { deleted: true, shiftCode: '', cellNote: null };
+    }
+
+    await inAsyncTransaction(this.db, async () => {
+      await this.workSchedules.upsertCellOverride({
+        id: newId(),
+        department: dept,
+        employeeId: emp.id,
+        workDate: params.workDate,
+        shiftCode: code,
+        cellNote: note,
+        updatedBy: ctx.adminId,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WORK_SCHEDULE_CELL_UPDATED,
+        { type: 'work_schedule_cell', id: `${dept}:${weekRange.weekKey}:${emp.employeeCode}:${params.workDate}` },
+        {
+          department: dept,
+          weekKey: weekRange.weekKey,
+          employeeCode: emp.employeeCode,
+          fullName: emp.fullName,
+          workDate: params.workDate,
+          shiftCode: code,
+          cellNote: note,
+        },
+      );
+    });
+
+    this.onScheduleRangeChangedHook?.(dept, params.workDate, params.workDate);
+    return { shiftCode: code, cellNote: note };
+  }
+
+  async batchSetCells(
+    params: {
+      department: string;
+      items: Array<{ employeeId: string; workDate: string }>;
+      shiftCode: string;
+      cellNote?: string | null;
+      resetToTemplate?: boolean;
+    },
+    ctx: ActorContext,
+  ): Promise<{ updatedCount: number }> {
+    const dept = params.department.trim();
+    const weekKeys = new Set(params.items.map((it) => getWorkScheduleWeekRangeForDate(it.workDate).weekKey));
+    for (const wk of weekKeys) {
+      await this.assertWeekEditable(dept, wk);
+    }
+
+    const code = params.shiftCode.trim();
+    const note = params.cellNote?.trim() || null;
+    const now = this.clock.now().toISOString();
+    let updatedCount = 0;
+
+    await inAsyncTransaction(this.db, async () => {
+      for (const it of params.items) {
+        if (params.resetToTemplate || !code) {
+          await this.workSchedules.deleteCellOverride(dept, it.employeeId, it.workDate);
+        } else {
+          await this.workSchedules.upsertCellOverride({
+            id: newId(),
+            department: dept,
+            employeeId: it.employeeId,
+            workDate: it.workDate,
+            shiftCode: code,
+            cellNote: note,
+            updatedBy: ctx.adminId,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        updatedCount += 1;
+      }
+
+      await this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WORK_SCHEDULE_BATCH_UPDATED,
+        { type: 'work_schedule_batch', id: `${dept}:${[...weekKeys].join(',')}` },
+        {
+          department: dept,
+          weekKeys: [...weekKeys],
+          shiftCode: code || '(RESET)',
+          cellNote: note,
+          count: updatedCount,
+        },
+      );
+    });
+
+    const dates = params.items.map((i) => i.workDate).sort();
+    if (dates.length > 0) {
+      this.onScheduleRangeChangedHook?.(dept, dates[0]!, dates[dates.length - 1]!);
+    }
+    return { updatedCount };
+  }
+
+  async rowFill(
+    params: {
+      department: string;
+      employeeId: string;
+      weekKey: string;
+      mode: 'COPY_PREVIOUS_WEEK' | 'FILL_SHIFT_PATTERN' | 'CLEAR_ROW';
+      workShiftCode?: string;
+    },
+    ctx: ActorContext,
+  ): Promise<{ affected: number }> {
+    const dept = params.department.trim();
+    const weekRange = this.resolveWeekRange({ weekKey: params.weekKey });
+    await this.assertWeekEditable(dept, weekRange.weekKey);
+
+    const emp = await this.employees.findById(params.employeeId);
+    if (!emp) throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
+
+    const now = this.clock.now().toISOString();
+    let affected = 0;
+
+    if (params.mode === 'CLEAR_ROW') {
+      affected = await this.workSchedules.deleteCellOverridesForRange(
+        dept,
+        weekRange.weekStart,
+        weekRange.weekEnd,
+        emp.id,
+      );
+    } else if (params.mode === 'FILL_SHIFT_PATTERN') {
+      const shiftCode = (params.workShiftCode || 'HC').trim();
+      await inAsyncTransaction(this.db, async () => {
+        for (let i = 0; i < 7; i += 1) {
+          const d = weekRange.dates[i]!;
+          const code = i === 6 ? 'NT' : shiftCode;
+          await this.workSchedules.upsertCellOverride({
+            id: newId(),
+            department: dept,
+            employeeId: emp.id,
+            workDate: d,
+            shiftCode: code,
+            cellNote: null,
+            updatedBy: ctx.adminId,
+            createdAt: now,
+            updatedAt: now,
+          });
+          affected += 1;
+        }
+      });
+    } else if (params.mode === 'COPY_PREVIOUS_WEEK') {
+      const prevDate = addDaysIso(weekRange.weekStart, -7);
+      const prevWeek = this.getWeekView({ department: dept, date: prevDate });
+      const resolvedPrev = await prevWeek;
+      const prevRow = resolvedPrev.rows.find((r) => r.employeeId === emp.id);
+      if (prevRow) {
+        await inAsyncTransaction(this.db, async () => {
+          for (let i = 0; i < 7; i += 1) {
+            const code = prevRow.cells[i]?.effectiveValue?.trim() ?? '';
+            if (!code) continue;
+            await this.workSchedules.upsertCellOverride({
+              id: newId(),
+              department: dept,
+              employeeId: emp.id,
+              workDate: weekRange.dates[i]!,
+              shiftCode: code,
+              cellNote: null,
+              updatedBy: ctx.adminId,
+              createdAt: now,
+              updatedAt: now,
+            });
+            affected += 1;
+          }
+        });
+      }
+    }
+
+    await this.audit.record(
+      ctx,
+      AUDIT_ACTIONS.WORK_SCHEDULE_ROW_FILLED,
+      { type: 'work_schedule_row', id: `${dept}:${weekRange.weekKey}:${emp.employeeCode}` },
+      { department: dept, weekKey: weekRange.weekKey, mode: params.mode, affected },
+    );
+    this.onScheduleRangeChangedHook?.(dept, weekRange.weekStart, weekRange.weekEnd);
+    return { affected };
+  }
+
+  async bulkFill(
+    params: {
+      department: string;
+      weekKey: string;
+      mode: 'COPY_PREVIOUS_WEEK' | 'CLEAR_WEEK';
+    },
+    ctx: ActorContext,
+  ): Promise<{ affected: number }> {
+    const dept = params.department.trim();
+    const weekRange = this.resolveWeekRange({ weekKey: params.weekKey });
+    await this.assertWeekEditable(dept, weekRange.weekKey);
+
+    let affected = 0;
+    const now = this.clock.now().toISOString();
+
+    if (params.mode === 'CLEAR_WEEK') {
+      affected = await this.workSchedules.deleteCellOverridesForRange(
+        dept,
+        weekRange.weekStart,
+        weekRange.weekEnd,
+      );
+    } else if (params.mode === 'COPY_PREVIOUS_WEEK') {
+      const prevDate = addDaysIso(weekRange.weekStart, -7);
+      const prevView = await this.getWeekView({ department: dept, date: prevDate });
+      await inAsyncTransaction(this.db, async () => {
+        for (const r of prevView.rows) {
+          if (!r.employeeId) continue;
+          for (let i = 0; i < 7; i += 1) {
+            const cell = r.cells[i];
+            if (!cell || !cell.effectiveValue.trim()) continue;
+            await this.workSchedules.upsertCellOverride({
+              id: newId(),
+              department: dept,
+              employeeId: r.employeeId,
+              workDate: weekRange.dates[i]!,
+              shiftCode: cell.effectiveValue.trim(),
+              cellNote: cell.cellNote ?? null,
+              updatedBy: ctx.adminId,
+              createdAt: now,
+              updatedAt: now,
+            });
+            affected += 1;
+          }
+        }
+      });
+    }
+
+    await this.audit.record(
+      ctx,
+      AUDIT_ACTIONS.WORK_SCHEDULE_BULK_FILLED,
+      { type: 'work_schedule_week', id: `${dept}:${weekRange.weekKey}` },
+      { department: dept, weekKey: weekRange.weekKey, mode: params.mode, affected },
+    );
+    this.onScheduleRangeChangedHook?.(dept, weekRange.weekStart, weekRange.weekEnd);
+    return { affected };
+  }
+
+  async setWeekLock(
+    params: {
+      department: string;
+      weekKey: string;
+      isLocked: boolean;
+      reason?: string | null;
+    },
+    ctx: ActorContext,
+  ): Promise<{ isLocked: boolean; reason: string | null }> {
+    const dept = params.department.trim();
+    const weekRange = this.resolveWeekRange({ weekKey: params.weekKey });
+    const now = this.clock.now().toISOString();
+    const cleanReason = params.reason?.trim() || null;
+
+    await this.workSchedules.upsertWeekLock({
+      id: newId(),
+      department: dept,
+      weekKey: weekRange.weekKey,
+      isLocked: params.isLocked,
+      reason: cleanReason,
+      updatedBy: ctx.adminId,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await this.audit.record(
+      ctx,
+      AUDIT_ACTIONS.WORK_SCHEDULE_WEEK_LOCKED,
+      { type: 'work_schedule_week', id: `${dept}:${weekRange.weekKey}` },
+      { department: dept, weekKey: weekRange.weekKey, isLocked: params.isLocked, reason: cleanReason },
+    );
+
+    return { isLocked: params.isLocked, reason: cleanReason };
+  }
+
+  async listAuditLogs(department: string, weekKey?: string, limit = 100) {
+    const all = await this.audit.list({ limit: Math.min(300, Math.max(20, limit * 2)) });
+    return all
+      .filter((log) => {
+        if (!log.action.startsWith('WORK_SCHEDULE_')) return false;
+        const details = log.details as Record<string, unknown> | null;
+        if (department && details?.department && String(details.department).toLowerCase() !== department.toLowerCase()) {
+          return false;
+        }
+        if (weekKey) {
+          const wk = details?.weekKey;
+          const wks = Array.isArray(details?.weekKeys) ? details.weekKeys : [];
+          if (wk !== weekKey && !wks.includes(weekKey)) return false;
+        }
+        return true;
+      })
+      .slice(0, limit);
+  }
+
+  async importWeekFromExcel(
+    params: {
+      department: string;
+      weekKey?: string;
+      fileName: string;
+      buffer: Buffer;
+    },
+    ctx: ActorContext,
+  ): Promise<{ weekKey: string; updatedCells: number; matchedEmployees: number; unmatchedNames: string[] }> {
+    const dept = params.department.trim();
+    assertValidXlsxBuffer(params.buffer, { maxBytes: MAX_UPLOAD_BYTES, label: 'Excel' });
+
+    const { parsed, dates } = await extractWeeklyImportDates(params.buffer);
+    const validDates = dates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+    const weekRange = params.weekKey
+      ? this.resolveWeekRange({ weekKey: params.weekKey })
+      : validDates.length >= 1
+        ? getWorkScheduleWeekRangeForDate(validDates[0]!)
+        : null;
+
+    if (!weekRange) {
+      throw new ValidationError('Không xác định được tuần làm việc từ file Excel tải lên.');
+    }
+
+    const activeEmployees = (await this.employees.search({ department: dept, limit: 5000, offset: 0 })).items.filter(
+      (e) => e.isActive,
+    );
+    const empByCode = new Map(activeEmployees.map((e) => [normalizeEmployeeCodeKey(e.employeeCode), e]));
+    const empByName = new Map(activeEmployees.map((e) => [normalizeEmployeeNameKey(e.fullName), e]));
+
+    const now = this.clock.now().toISOString();
+    let updatedCells = 0;
+    let matchedEmployees = 0;
+    const unmatchedNames: string[] = [];
+
+    await inAsyncTransaction(this.db, async () => {
+      for (const row of parsed.rows) {
+        const emp =
+          (!isNewEmployeePlaceholder(row.employeeCode)
+            ? empByCode.get(normalizeEmployeeCodeKey(row.employeeCode))
+            : undefined) ?? empByName.get(normalizeEmployeeNameKey(row.fullName));
+
+        if (!emp) {
+          unmatchedNames.push(row.fullName);
+          continue;
+        }
+        matchedEmployees += 1;
+
+        for (let i = 0; i < 7; i += 1) {
+          const dateIso = (dates[i] && /^\d{4}-\d{2}-\d{2}$/.test(dates[i]!))
+            ? dates[i]!
+            : weekRange.dates[i]!;
+          const code = (row.defaultShifts[i]?.value ?? '').trim();
+          if (!code) continue;
+          await this.workSchedules.upsertCellOverride({
+            id: newId(),
+            department: dept,
+            employeeId: emp.id,
+            workDate: dateIso,
+            shiftCode: code,
+            cellNote: row.defaultNote || null,
+            updatedBy: ctx.adminId,
+            createdAt: now,
+            updatedAt: now,
+          });
+          updatedCells += 1;
+        }
+      }
+
+      await this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.WORK_SCHEDULE_WEEK_IMPORTED,
+        { type: 'work_schedule_week', id: `${dept}:${weekRange.weekKey}` },
+        {
+          department: dept,
+          weekKey: weekRange.weekKey,
+          fileName: params.fileName,
+          matchedEmployees,
+          updatedCells,
+          unmatchedCount: unmatchedNames.length,
+        },
+      );
+    });
+
+    await this.syncWeekCopy(dept, weekRange.weekKey, ctx).catch((err) => {
+      workScheduleLogger.warn({ err, weekKey: weekRange.weekKey }, 'Failed to regenerate week copy after import');
+    });
+    this.onScheduleRangeChangedHook?.(dept, weekRange.weekStart, weekRange.weekEnd);
+
+    return { weekKey: weekRange.weekKey, updatedCells, matchedEmployees, unmatchedNames };
   }
 }

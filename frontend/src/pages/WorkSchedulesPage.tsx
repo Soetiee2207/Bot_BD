@@ -1,19 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
-  ChevronDown,
+  CalendarDays,
+  CalendarRange,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
+  Copy,
   Download,
   FileSpreadsheet,
+  History,
   Loader2,
+  Lock,
+  MoreHorizontal,
   RefreshCw,
   Search,
+  Trash2,
+  Undo2,
+  Unlock,
   Upload,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -22,84 +39,108 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
+import { ShiftCellEditor } from '@/components/spreadsheet/ShiftCellEditor';
 import { useAuth } from '@/hooks/use-auth';
 import {
   addDaysIso,
-  formatDdMm as formatShortDdMm,
-  formatDdMmYyyy as formatFullDdMmYyyy,
+  formatDdMm,
+  formatDdMmYyyy,
   formatShortDateTimeVn,
   getTodayVietnamDate,
 } from '@/lib/date-vn';
 import { fileToBase64 } from '@/lib/file-utils';
+import {
+  BD_LEAVE_SHIFT_CODES,
+  BD_WORK_SHIFT_CODES,
+  isScheduleWorkingCode,
+} from '@/lib/grid-colors';
 import { adminUserService } from '@/services/admin-user.service';
 import { normalizeApiError } from '@/services/api.client';
 import { workScheduleService } from '@/services/work-schedule.service';
 import { cn } from '@/lib/utils';
 import type { WorkScheduleWeekResponse } from '@/types/work-schedule.types';
 
-const WEEKDAY_HEADERS = [
-  'THỨ 2',
-  'THỨ 3',
-  'THỨ 4',
-  'THỨ 5',
-  'THỨ 6',
-  'THỨ 7',
-  'CHỦ NHẬT',
-] as const;
+const WEEKDAY_HEADERS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'] as const;
 
-const STANDARD_LEAVE_CODES = [
-  { code: 'NP', label: 'Nghỉ phép (1/2NP = nửa buổi)' },
-  { code: 'NT', label: 'Nghỉ tuần' },
-  { code: 'OL', label: 'Nghỉ không lương (1/2OL = nửa buổi)' },
-  { code: 'NB', label: 'Nghỉ bù (1/2NB = nửa buổi)' },
-  { code: 'BL', label: 'Nghỉ bù lễ (1/2BL = nửa buổi)' },
-  { code: 'BT', label: 'Bù tuần (1/2BT = nửa buổi)' },
-  { code: 'BH', label: 'Nghỉ bảo hiểm (1/2BH = nửa buổi)' },
-  { code: 'TS', label: 'Nghỉ thai sản (1/2TS = nửa buổi)' },
-  { code: 'CT', label: 'Công tác (1/2CT = nửa buổi)' },
-  { code: 'L', label: 'Nghỉ lễ (1/2L = nửa buổi)' },
-] as const;
-
-function formatDateTimeVn(iso: string | null): string {
-  return formatShortDateTimeVn(iso, 'Chưa đồng bộ');
+interface UndoItem {
+  employeeId: string;
+  employeeName: string;
+  workDate: string;
+  prevShiftCode: string;
+  prevNote: string | null;
 }
 
 export function WorkSchedulesPage() {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const [searchParams, setSearchParams] = useSearchParams();
   const todayVn = useMemo(() => getTodayVietnamDate(), []);
 
   const [departments, setDepartments] = useState<string[]>([]);
   const [selectedDepartment, setSelectedDepartment] = useState<string>(
-    isSuperAdmin ? '' : user?.department ?? ''
+    isSuperAdmin ? searchParams.get('dept') || 'BD' : user?.department ?? 'BD'
   );
-  const [selectedDate, setSelectedDate] = useState<string>(todayVn);
+  const [selectedDate, setSelectedDate] = useState<string>(
+    searchParams.get('date') || todayVn
+  );
   const [viewMode, setViewMode] = useState<'actual' | 'template'>('actual');
   const [positionFilter, setPositionFilter] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [legendExpanded, setLegendExpanded] = useState(true);
+  const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || '');
 
   const [weekData, setWeekData] = useState<WorkScheduleWeekResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [uploading, setUploading] = useState(false);
+  const [importingWeek, setImportingWeek] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [busyAction, setBusyAction] = useState(false);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Batch edit mode
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedCells, setSelectedCells] = useState<Set<string>>(() => new Set());
+  const [batchCode, setBatchCode] = useState('L');
+  const [batchNote, setBatchNote] = useState('');
+  const batchAnchorRef = useRef<{ row: number; col: number } | null>(null);
+
+  // Audit drawer
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditLogs, setAuditLogs] = useState<Array<{
+    id: string;
+    action: string;
+    adminName: string;
+    targetId: string | null;
+    details: Record<string, unknown> | null;
+    createdAt: string;
+  }>>([]);
+
+  // Clipboard & Undo (Ctrl+C / Ctrl+V / Ctrl+Z)
+  const clipboardRef = useRef<{ shiftCode: string; cellNote: string | null } | null>(null);
+  const [undoStack, setUndoStack] = useState<UndoItem[]>([]);
+  const activeCoordRef = useRef<{ row: number; col: number } | null>(null);
+
+  const templateFileRef = useRef<HTMLInputElement | null>(null);
+  const weekImportFileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (selectedDepartment) next.set('dept', selectedDepartment);
+    if (selectedDate !== todayVn) next.set('date', selectedDate);
+    if (searchQuery.trim()) next.set('q', searchQuery.trim());
+    setSearchParams(next, { replace: true });
+  }, [selectedDepartment, selectedDate, searchQuery, todayVn, setSearchParams]);
 
   useEffect(() => {
     if (!isSuperAdmin) {
-      setSelectedDepartment(user?.department ?? '');
+      setSelectedDepartment(user?.department ?? 'BD');
       return;
     }
-
     let cancelled = false;
     void Promise.all([
       adminUserService.listDepartments().catch(() => [] as string[]),
@@ -107,26 +148,16 @@ export function WorkSchedulesPage() {
     ]).then(([depts, templates]) => {
       if (cancelled) return;
       const merged = Array.from(
-        new Set([
-          ...depts,
-          ...templates.map((t) => t.department),
-        ])
+        new Set(['BD', ...depts, ...templates.map((t) => t.department)])
       ).sort((a, b) => a.localeCompare(b, 'vi'));
-
       setDepartments(merged);
-      setSelectedDepartment((prev) => {
-        if (prev) return prev;
-        return templates[0]?.department ?? merged[0] ?? '';
-      });
     });
-
     return () => {
       cancelled = true;
     };
   }, [isSuperAdmin, user?.department]);
 
   const fetchWeekSchedule = useCallback(async () => {
-    if (!selectedDepartment && !isSuperAdmin) return;
     setLoading(true);
     setErrorMessage(null);
     try {
@@ -135,117 +166,25 @@ export function WorkSchedulesPage() {
         date: selectedDate,
       });
       setWeekData(res);
-      if (isSuperAdmin && !selectedDepartment && res.department) {
-        setSelectedDepartment(res.department);
-      }
     } catch (error) {
-      const normalized = normalizeApiError(error);
-      setErrorMessage(normalized.message);
+      setErrorMessage(normalizeApiError(error).message);
       setWeekData(null);
     } finally {
       setLoading(false);
     }
-  }, [selectedDepartment, selectedDate, isSuperAdmin]);
+  }, [selectedDepartment, selectedDate]);
 
   useEffect(() => {
     void fetchWeekSchedule();
   }, [fetchWeekSchedule]);
 
-  const handleShiftWeek = (deltaDays: number) => {
-    setSelectedDate((prev) => addDaysIso(prev, deltaDays));
-  };
+  useEffect(() => {
+    setSelectedCells(new Set());
+    batchAnchorRef.current = null;
+  }, [selectedDate, selectedDepartment, batchMode]);
 
-  const handleJumpToday = () => {
-    setSelectedDate(todayVn);
-  };
-
-  const handleTriggerUpload = () => {
-    fileInputRef.current?.click();
-  };
-
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    if (!file.name.toLowerCase().endsWith('.xlsx')) {
-      toast.error('Vui lòng chọn file Excel định dạng .xlsx.');
-      return;
-    }
-    const targetDept = isSuperAdmin ? selectedDepartment : user?.department ?? '';
-    if (!targetDept) {
-      toast.error('Vui lòng chọn phòng ban trước khi import mẫu.');
-      return;
-    }
-
-    setUploading(true);
-    try {
-      const contentBase64 = await fileToBase64(file);
-      const summary = await workScheduleService.uploadTemplate({
-        department: targetDept,
-        fileName: file.name,
-        contentBase64,
-      });
-      toast.success(
-        `Đã import mẫu "${summary.originalFileName}" cho phòng ${summary.department} (${summary.employeeCount} nhân viên).`
-      );
-      setPositionFilter('all');
-      await fetchWeekSchedule();
-    } catch (error) {
-      toast.error(normalizeApiError(error).message);
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleSync = async () => {
-    if (!weekData?.hasTemplate || !weekData.weekRange.weekKey) return;
-    setSyncing(true);
-    try {
-      const res = await workScheduleService.syncWeek({
-        department: weekData.department,
-        weekKey: weekData.weekRange.weekKey,
-      });
-      toast.success(`Đã đồng bộ bản sao lịch tuần ${res.weekKey}.`);
-      await fetchWeekSchedule();
-    } catch (error) {
-      toast.error(normalizeApiError(error).message);
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  const handleExport = async () => {
-    if (!weekData?.hasTemplate || !weekData.weekRange.weekKey) return;
-    setExporting(true);
-    try {
-      await workScheduleService.downloadWeekExcel({
-        department: weekData.department,
-        weekKey: weekData.weekRange.weekKey,
-      });
-    } catch (error) {
-      toast.error(normalizeApiError(error).message);
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const positionOptions = useMemo(() => {
-    const rows = weekData?.rows ?? [];
-    const counts = new Map<string, number>();
-    for (const r of rows) {
-      const pos = r.position.trim();
-      if (!pos) continue;
-      counts.set(pos, (counts.get(pos) ?? 0) + 1);
-    }
-    const baseOrder = weekData?.positions ?? [];
-    const extras = Array.from(counts.keys())
-      .filter((pos) => !baseOrder.includes(pos))
-      .sort((a, b) => a.localeCompare(b, 'vi'));
-    return [...baseOrder, ...extras]
-      .filter((name) => counts.has(name) || baseOrder.includes(name))
-      .map((name) => ({ name, count: counts.get(name) ?? 0 }));
-  }, [weekData?.rows, weekData?.positions]);
+  const isLocked = Boolean(weekData?.weekLock?.isLocked);
+  const canEdit = viewMode === 'actual' && !isLocked;
 
   const filteredRows = useMemo(() => {
     let rows = weekData?.rows ?? [];
@@ -262,689 +201,840 @@ export function WorkSchedulesPage() {
     );
   }, [weekData?.rows, positionFilter, searchQuery]);
 
-  const effectiveWeekRange = weekData?.weekRange;
-  const weekMonthLabel = effectiveWeekRange
-    ? `Lịch tháng ${effectiveWeekRange.weekStart.slice(5, 7)}/${effectiveWeekRange.weekStart.slice(0, 4)}`
-    : '';
-
-  const dynamicTitleLines = useMemo(() => {
-    if (!weekData?.header || !effectiveWeekRange) return [];
-    const raw = weekData.header.scheduleTitle || `LỊCH LÀM VIỆC PHÒNG ${weekData.department}`;
-    const newWeekLine = `TUẦN ${effectiveWeekRange.isoWeekNumber}. Từ ngày ${formatShortDdMm(
-      effectiveWeekRange.weekStart
-    )} - ${formatFullDdMmYyyy(effectiveWeekRange.weekEnd)}`;
-    const lines = raw.split('\n');
-    const idx = lines.findIndex((l) => /tu[ầa]n\s*\d+/i.test(l));
-    if (idx >= 0) {
-      lines[idx] = newWeekLine;
-      return lines;
-    }
-    return [lines[0] ?? raw, newWeekLine];
-  }, [weekData?.header, weekData?.department, effectiveWeekRange]);
-
-  const overrideCount = useMemo(() => {
-    if (!weekData?.rows) return 0;
-    let count = 0;
-    for (const r of weekData.rows) {
-      for (const c of r.cells) {
-        if (c.isOverridden) count += 1;
+  // Daily summary stats (Đi làm / Nghỉ / Nghỉ lễ / Phép / NB) computed live (0ms optimistic!)
+  const dailyTotals = useMemo(() => {
+    const working = [0, 0, 0, 0, 0, 0, 0];
+    const off = [0, 0, 0, 0, 0, 0, 0];
+    const holiday = [0, 0, 0, 0, 0, 0, 0];
+    let sumNb = 0;
+    let sumNp = 0;
+    for (const r of filteredRows) {
+      sumNb += r.totalNb;
+      sumNp += r.totalNp;
+      for (let i = 0; i < 7; i += 1) {
+        const val = (viewMode === 'template' ? r.cells[i]?.defaultValue : r.cells[i]?.effectiveValue) ?? '';
+        const up = val.trim().toUpperCase();
+        if (!up) continue;
+        if (up === 'L' || up === 'NL') holiday[i] += 1;
+        if (isScheduleWorkingCode(val)) working[i] += 1;
+        else off[i] += 1;
       }
     }
-    return count;
+    return { working, off, holiday, sumNb, sumNp };
+  }, [filteredRows, viewMode]);
+
+  const positionOptions = useMemo(() => {
+    const rows = weekData?.rows ?? [];
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      const pos = r.position.trim();
+      if (!pos) continue;
+      counts.set(pos, (counts.get(pos) ?? 0) + 1);
+    }
+    return Array.from(counts.entries()).map(([name, count]) => ({ name, count }));
   }, [weekData?.rows]);
 
+  const handleSaveCell = useCallback(
+    async (
+      employeeId: string,
+      employeeName: string,
+      workDate: string,
+      payload: { shiftCode: string; cellNote?: string | null; resetToTemplate?: boolean },
+      skipUndo = false
+    ) => {
+      if (!weekData) return;
+      const prevRow = weekData.rows.find((r) => r.employeeId === employeeId);
+      const prevCell = prevRow?.cells.find((c) => c.date === workDate);
+      const prevSnapshot = weekData;
+
+      // 0ms Optimistic UI update
+      setWeekData((curr) => {
+        if (!curr) return curr;
+        return {
+          ...curr,
+          rows: curr.rows.map((r) => {
+            if (r.employeeId !== employeeId) return r;
+            const nextCells = r.cells.map((c) => {
+              if (c.date !== workDate) return c;
+              if (payload.resetToTemplate) {
+                return {
+                  ...c,
+                  effectiveValue: c.defaultValue,
+                  isManualOverride: false,
+                  isOverridden: c.leaves.length > 0,
+                  cellNote: null,
+                };
+              }
+              return {
+                ...c,
+                effectiveValue: payload.shiftCode,
+                isManualOverride: true,
+                isOverridden: true,
+                cellNote: payload.cellNote ?? null,
+              };
+            });
+            let totalNb = 0;
+            let totalNp = 0;
+            for (const c of nextCells) {
+              const up = c.effectiveValue.trim().toUpperCase();
+              if (up === 'NP') totalNp += 1;
+              else if (up === '1/2NP' || up === '1/2P') totalNp += 0.5;
+              else if (up.startsWith('NB-')) {
+                const hrs = Number(up.slice(3));
+                totalNb += Number.isFinite(hrs) && hrs > 0 ? (hrs >= 8 ? 1 : 0.5) : 1;
+              } else if (up === 'NB') totalNb += 1;
+              else if (up === '1/2NB') totalNb += 0.5;
+            }
+            return { ...r, cells: nextCells, totalNb, totalNp };
+          }),
+        };
+      });
+
+      if (!skipUndo && prevCell) {
+        setUndoStack((prev) => [
+          {
+            employeeId,
+            employeeName,
+            workDate,
+            prevShiftCode: prevCell.effectiveValue,
+            prevNote: prevCell.cellNote ?? null,
+          },
+          ...prev.slice(0, 19),
+        ]);
+      }
+
+      try {
+        await workScheduleService.setCell({
+          department: weekData.department,
+          employeeId,
+          workDate,
+          shiftCode: payload.shiftCode,
+          cellNote: payload.cellNote ?? null,
+          resetToTemplate: payload.resetToTemplate,
+        });
+      } catch (err) {
+        setWeekData(prevSnapshot);
+        toast.error(normalizeApiError(err).message);
+      }
+    },
+    [weekData]
+  );
+
+  const handleUndo = useCallback(async () => {
+    const top = undoStack[0];
+    if (!top || !canEdit) return;
+    setUndoStack((s) => s.slice(1));
+    await handleSaveCell(
+      top.employeeId,
+      top.employeeName,
+      top.workDate,
+      { shiftCode: top.prevShiftCode, cellNote: top.prevNote },
+      true
+    );
+    toast.info(`Đã hoàn tác: ${top.employeeName} (${formatDdMm(top.workDate)}) → ${top.prevShiftCode || 'trống'}`);
+  }, [undoStack, canEdit, handleSaveCell]);
+
+  // Global keyboard shortcuts: Ctrl+Z / Ctrl+C / Ctrl+V
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        void handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && activeCoordRef.current) {
+        const { row, col } = activeCoordRef.current;
+        const r = filteredRows[row];
+        const c = r?.cells[col];
+        if (c) {
+          clipboardRef.current = { shiftCode: c.effectiveValue, cellNote: c.cellNote ?? null };
+          toast.success(`Đã copy ca "${c.effectiveValue}"`, { duration: 1200 });
+        }
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === 'v' &&
+        clipboardRef.current &&
+        activeCoordRef.current &&
+        canEdit
+      ) {
+        const { row, col } = activeCoordRef.current;
+        const r = filteredRows[row];
+        const c = r?.cells[col];
+        if (r?.employeeId && c) {
+          e.preventDefault();
+          void handleSaveCell(r.employeeId, r.fullName, c.date, {
+            shiftCode: clipboardRef.current.shiftCode,
+            cellNote: clipboardRef.current.cellNote,
+          });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [filteredRows, canEdit, handleUndo, handleSaveCell]);
+
+  const navigateCell = useCallback(
+    (fromRow: number, fromCol: number, dRow: number, dCol: number) => {
+      let nextRow = fromRow + dRow;
+      let nextCol = fromCol + dCol;
+      if (nextCol >= 7) {
+        nextCol = 0;
+        nextRow += 1;
+      } else if (nextCol < 0) {
+        nextCol = 6;
+        nextRow -= 1;
+      }
+      if (nextRow < 0 || nextRow >= filteredRows.length) return;
+      activeCoordRef.current = { row: nextRow, col: nextCol };
+      const el = document.querySelector<HTMLButtonElement>(`[data-ws-coord="${nextRow}-${nextCol}"]`);
+      el?.focus();
+    },
+    [filteredRows.length]
+  );
+
+  const toggleBatchCell = (employeeId: string, workDate: string, rowIdx: number, colIdx: number, shiftKey: boolean) => {
+    setSelectedCells((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && batchAnchorRef.current && weekData) {
+        const r1 = Math.min(batchAnchorRef.current.row, rowIdx);
+        const r2 = Math.max(batchAnchorRef.current.row, rowIdx);
+        const c1 = Math.min(batchAnchorRef.current.col, colIdx);
+        const c2 = Math.max(batchAnchorRef.current.col, colIdx);
+        for (let r = r1; r <= r2; r += 1) {
+          const empId = filteredRows[r]?.employeeId;
+          if (!empId) continue;
+          for (let c = c1; c <= c2; c += 1) {
+            const d = weekData.weekRange.dates[c];
+            if (d) next.add(`${empId}|${d}`);
+          }
+        }
+        return next;
+      }
+      const key = `${employeeId}|${workDate}`;
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      batchAnchorRef.current = { row: rowIdx, col: colIdx };
+      return next;
+    });
+  };
+
+  const toggleBatchColumn = (dateIso: string) => {
+    const keys = filteredRows
+      .filter((r) => r.employeeId)
+      .map((r) => `${r.employeeId}|${dateIso}`);
+    setSelectedCells((prev) => {
+      const next = new Set(prev);
+      const all = keys.length > 0 && keys.every((k) => next.has(k));
+      for (const k of keys) {
+        if (all) next.delete(k);
+        else next.add(k);
+      }
+      return next;
+    });
+  };
+
+  const toggleBatchRow = (employeeId: string) => {
+    if (!weekData) return;
+    const keys = weekData.weekRange.dates.map((d) => `${employeeId}|${d}`);
+    setSelectedCells((prev) => {
+      const next = new Set(prev);
+      const all = keys.every((k) => next.has(k));
+      for (const k of keys) {
+        if (all) next.delete(k);
+        else next.add(k);
+      }
+      return next;
+    });
+  };
+
+  const handleApplyBatch = async (resetToTemplate = false) => {
+    if (!weekData || selectedCells.size === 0) return;
+    const items = Array.from(selectedCells).map((k) => {
+      const [employeeId, workDate] = k.split('|');
+      return { employeeId: employeeId!, workDate: workDate! };
+    });
+    setBusyAction(true);
+    try {
+      const res = await workScheduleService.batchCells({
+        department: weekData.department,
+        items,
+        shiftCode: resetToTemplate ? '' : batchCode.trim(),
+        cellNote: batchNote.trim() || null,
+        resetToTemplate,
+      });
+      toast.success(
+        resetToTemplate
+          ? `Đã khôi phục mẫu gốc cho ${res.updatedCount} ô.`
+          : `Đã áp dụng "${batchCode.trim()}" cho ${res.updatedCount} ô.`
+      );
+      setSelectedCells(new Set());
+      setBatchNote('');
+      await fetchWeekSchedule();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleRowFill = async (
+    employeeId: string,
+    mode: 'COPY_PREVIOUS_WEEK' | 'FILL_SHIFT_PATTERN' | 'CLEAR_ROW',
+    workShiftCode?: string
+  ) => {
+    if (!weekData) return;
+    setBusyAction(true);
+    try {
+      await workScheduleService.rowFill({
+        department: weekData.department,
+        employeeId,
+        weekKey: weekData.weekRange.weekKey,
+        mode,
+        workShiftCode,
+      });
+      toast.success('Đã cập nhật cả tuần cho nhân sự.');
+      await fetchWeekSchedule();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleBulkCopyPrev = async () => {
+    if (!weekData) return;
+    if (!window.confirm(`Sao chép toàn bộ lịch từ tuần trước sang ${weekData.weekRange.weekKey}?`)) return;
+    setBusyAction(true);
+    try {
+      const res = await workScheduleService.bulkFill({
+        department: weekData.department,
+        weekKey: weekData.weekRange.weekKey,
+        mode: 'COPY_PREVIOUS_WEEK',
+      });
+      toast.success(`Đã sao chép ${res.affected} ô lịch từ tuần trước.`);
+      await fetchWeekSchedule();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleToggleLock = async () => {
+    if (!weekData) return;
+    const nextLocked = !isLocked;
+    const reason = nextLocked ? window.prompt('Lý do khóa tuần (tùy chọn):', 'Chốt sổ tuần') : null;
+    if (nextLocked && reason === null) return;
+    try {
+      await workScheduleService.setWeekLock({
+        department: weekData.department,
+        weekKey: weekData.weekRange.weekKey,
+        isLocked: nextLocked,
+        reason,
+      });
+      toast.success(nextLocked ? `Đã khóa tuần ${weekData.weekRange.weekKey}.` : `Đã mở khóa tuần ${weekData.weekRange.weekKey}.`);
+      await fetchWeekSchedule();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    }
+  };
+
+  const handleOpenAudit = async () => {
+    setAuditOpen(true);
+    if (!weekData) return;
+    try {
+      const logs = await workScheduleService.listAuditLogs({
+        department: weekData.department,
+        weekKey: weekData.weekRange.weekKey,
+        limit: 100,
+      });
+      setAuditLogs(logs);
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    }
+  };
+
+  const handleTemplateUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploading(true);
+    try {
+      const contentBase64 = await fileToBase64(file);
+      const summary = await workScheduleService.uploadTemplate({
+        department: selectedDepartment || 'BD',
+        fileName: file.name,
+        contentBase64,
+      });
+      toast.success(`Đã import mẫu "${summary.originalFileName}" (${summary.employeeCount} NV).`);
+      await fetchWeekSchedule();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleWeekImport = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportingWeek(true);
+    try {
+      const contentBase64 = await fileToBase64(file);
+      const res = await workScheduleService.importWeek({
+        department: selectedDepartment || 'BD',
+        fileName: file.name,
+        contentBase64,
+      });
+      toast.success(
+        `Đã nạp ${res.updatedCells} ô lịch cho ${res.matchedEmployees} NV vào tuần ${res.weekKey} và đồng bộ sang Chấm công!`
+      );
+      await fetchWeekSchedule();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setImportingWeek(false);
+    }
+  };
+
+  const handleSync = async () => {
+    if (!weekData?.weekRange.weekKey) return;
+    setSyncing(true);
+    try {
+      await workScheduleService.syncWeek({
+        department: weekData.department,
+        weekKey: weekData.weekRange.weekKey,
+      });
+      toast.success(`Đã đồng bộ file Excel tuần ${weekData.weekRange.weekKey}.`);
+      await fetchWeekSchedule();
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleExport = async () => {
+    if (!weekData?.weekRange.weekKey) return;
+    setExporting(true);
+    try {
+      await workScheduleService.downloadWeekExcel({
+        department: weekData.department,
+        weekKey: weekData.weekRange.weekKey,
+      });
+    } catch (err) {
+      toast.error(normalizeApiError(err).message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const weekRange = weekData?.weekRange;
+
   return (
-    <div className="space-y-4">
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".xlsx"
-        className="hidden"
-        onChange={(e) => void handleFileChange(e)}
-      />
+    <div className="flex h-[calc(100vh-5.5rem)] flex-col overflow-hidden rounded-lg border bg-white shadow-xs">
+      <input ref={templateFileRef} type="file" accept=".xlsx" className="hidden" onChange={(e) => void handleTemplateUpload(e)} />
+      <input ref={weekImportFileRef} type="file" accept=".xlsx" className="hidden" onChange={(e) => void handleWeekImport(e)} />
 
-      {/* Toolbar */}
-      <div className="flex flex-col gap-3 rounded-lg border bg-background p-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            {isSuperAdmin && departments.length > 1 ? (
-              <Select
-                value={selectedDepartment}
-                onValueChange={(val) => {
-                  setSelectedDepartment(val);
-                  setPositionFilter('all');
-                }}
-              >
-                <SelectTrigger className="w-44 bg-background" aria-label="Chọn phòng ban">
-                  <SelectValue placeholder="Chọn phòng ban" />
-                </SelectTrigger>
-                <SelectContent>
-                  {departments.map((d) => (
-                    <SelectItem key={d} value={d}>
-                      Phòng {d}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : (
-              (user?.department || departments[0]) && (
-                <Badge variant="secondary" className="h-9 px-3 text-xs">
-                  Phòng ban: {user?.department ?? departments[0]}
-                </Badge>
-              )
-            )}
+      {/* Compact Top Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-white px-3 py-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isSuperAdmin && departments.length > 1 ? (
+            <Select value={selectedDepartment} onValueChange={setSelectedDepartment}>
+              <SelectTrigger className="h-8 w-32 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {departments.map((d) => (
+                  <SelectItem key={d} value={d}>Phòng {d}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            <Badge variant="secondary" className="h-8 px-2.5 text-xs">BP. {selectedDepartment}</Badge>
+          )}
 
-            {/* Week switcher */}
-            <div className="flex items-center gap-1">
-              <Button
-                variant="outline"
-                size="icon"
-                className="h-9 w-9"
-                onClick={() => handleShiftWeek(-7)}
-                aria-label="Tuần trước"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </Button>
-              <Input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => {
-                  if (e.target.value) setSelectedDate(e.target.value);
-                }}
-                className="h-9 w-36 bg-background text-xs"
-                aria-label="Chọn ngày trong tuần"
-              />
-              <Button
-                variant="outline"
-                size="icon"
-                className="h-9 w-9"
-                onClick={() => handleShiftWeek(7)}
-                aria-label="Tuần sau"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </Button>
-              <Button variant="ghost" size="sm" onClick={handleJumpToday}>
-                Tuần này
-              </Button>
-            </div>
-
-            {effectiveWeekRange && (
-              <Badge variant="outline" className="h-9 px-3 text-xs font-medium">
-                Tuần {effectiveWeekRange.isoWeekNumber} ({formatShortDdMm(effectiveWeekRange.weekStart)} –{' '}
-                {formatFullDdMmYyyy(effectiveWeekRange.weekEnd)})
-              </Badge>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={uploading || (!selectedDepartment && isSuperAdmin)}
-              onClick={handleTriggerUpload}
+          <div className="flex items-center rounded-md border bg-white">
+            <button
+              type="button"
+              onClick={() => setSelectedDate((p) => addDaysIso(p, -7))}
+              className="flex h-8 w-7 items-center justify-center border-r hover:bg-slate-50 cursor-pointer"
+              title="Tuần trước"
             >
-              {uploading ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Upload className="h-3.5 w-3.5" />
-              )}
-              Import mẫu Excel (.xlsx)
-            </Button>
-
-            {weekData?.hasTemplate && (
-              <>
-                <Tooltip delayDuration={150}>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={syncing}
-                      onClick={() => void handleSync()}
-                    >
-                      {syncing ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      )}
-                      Đồng bộ
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent className="max-w-xs text-xs">
-                    Tái tạo lại file Excel (.xlsx) bản sao của tuần đang chọn từ mẫu cố định và toàn bộ đơn nghỉ đã duyệt mới nhất.
-                  </TooltipContent>
-                </Tooltip>
-                <Button
-                  size="sm"
-                  disabled={exporting}
-                  onClick={() => void handleExport()}
-                >
-                  {exporting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Download className="h-3.5 w-3.5" />
-                  )}
-                  Xuất Excel (.xlsx)
-                </Button>
-              </>
-            )}
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <Input
+              type="date"
+              value={selectedDate}
+              onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
+              className="h-8 w-34 border-0 text-xs focus-visible:ring-0"
+            />
+            <button
+              type="button"
+              onClick={() => setSelectedDate((p) => addDaysIso(p, 7))}
+              className="flex h-8 w-7 items-center justify-center border-l hover:bg-slate-50 cursor-pointer"
+              title="Tuần sau"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
           </div>
+
+          <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setSelectedDate(todayVn)}>
+            Tuần này
+          </Button>
+
+          {weekRange && (
+            <Badge variant="outline" className="h-8 px-2 text-xs font-semibold tabular-nums">
+              T{weekRange.isoWeekNumber} ({formatDdMm(weekRange.weekStart)}–{formatDdMmYyyy(weekRange.weekEnd)})
+            </Badge>
+          )}
+
+          {isLocked && (
+            <Badge variant="outline" className="h-8 gap-1 border-amber-300 bg-amber-50 px-2 text-xs text-amber-900">
+              <Lock className="h-3 w-3" /> Đã khóa
+            </Badge>
+          )}
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-slate-400" />
+            <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Tìm tên, mã NV..."
+              className="h-8 w-40 pl-7 text-xs"
+            />
+          </div>
+
+          <Select value={positionFilter} onValueChange={setPositionFilter}>
+            <SelectTrigger className="h-8 w-36 text-xs">
+              <SelectValue placeholder="Tất cả chức vụ" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tất cả chức vụ ({weekData?.rows.length ?? 0})</SelectItem>
+              {positionOptions.map((p) => (
+                <SelectItem key={p.name} value={p.name}>{p.name} ({p.count})</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
 
-        {weekData?.hasTemplate && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5">
-            <Tabs
-              value={viewMode}
-              onValueChange={(v) => setViewMode(v === 'template' ? 'template' : 'actual')}
+        <div className="flex flex-wrap items-center gap-1">
+          <Tabs value={viewMode} onValueChange={(v) => setViewMode(v === 'template' ? 'template' : 'actual')}>
+            <TabsList className="h-8">
+              <TabsTrigger value="actual" className="h-6 px-2 text-[11px]">Thực tế</TabsTrigger>
+              <TabsTrigger value="template" className="h-6 px-2 text-[11px]">Mẫu gốc</TabsTrigger>
+            </TabsList>
+          </Tabs>
+
+          {undoStack.length > 0 && canEdit && (
+            <Button variant="outline" size="sm" className="h-8 px-2 text-xs" onClick={() => void handleUndo()} title="Hoàn tác (Ctrl+Z)">
+              <Undo2 className="h-3.5 w-3.5" /> Hoàn tác ({undoStack.length})
+            </Button>
+          )}
+
+          {canEdit && (
+            <Button
+              variant={batchMode ? 'default' : 'outline'}
+              size="sm"
+              className={cn('h-8 px-2 text-xs', batchMode && 'bg-indigo-600 hover:bg-indigo-700 text-white')}
+              onClick={() => setBatchMode((b) => !b)}
             >
-              <TabsList>
-                <TabsTrigger value="actual">
-                  Lịch tuần thực tế{overrideCount > 0 ? ` (${overrideCount} ô nghỉ đã duyệt)` : ''}
-                </TabsTrigger>
-                <TabsTrigger value="template">Mẫu cố định (Bản gốc)</TabsTrigger>
-              </TabsList>
-            </Tabs>
+              <CheckSquare className="h-3.5 w-3.5" />
+              {batchMode ? 'Thoát loạt' : 'Sửa loạt'}
+            </Button>
+          )}
 
-            <div className="flex flex-wrap items-center gap-2">
-              <Select
-                value={positionFilter}
-                onValueChange={(val) => setPositionFilter(val)}
-              >
-                <SelectTrigger className="h-8 w-52 text-xs" aria-label="Lọc theo chức vụ">
-                  <SelectValue placeholder="Tất cả chức vụ" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">
-                    Tất cả chức vụ ({weekData.rows.length})
-                  </SelectItem>
-                  {positionOptions.map((pos) => (
-                    <SelectItem key={pos.name} value={pos.name}>
-                      {pos.name} ({pos.count})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+          {canEdit && (
+            <Button variant="outline" size="sm" className="h-8 px-2 text-xs" disabled={busyAction} onClick={() => void handleBulkCopyPrev()}>
+              <Copy className="h-3.5 w-3.5" /> Copy tuần trước
+            </Button>
+          )}
 
-              <div className="relative w-full sm:w-64">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Lọc mã NV, họ tên, chức vụ..."
-                  className="h-8 pl-8 text-xs"
-                  aria-label="Lọc nhân viên trong lịch"
-                />
-              </div>
-            </div>
+          <Button variant="outline" size="sm" className="h-8 px-2 text-xs" onClick={() => void handleToggleLock()}>
+            {isLocked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+            {isLocked ? 'Mở khóa' : 'Khóa tuần'}
+          </Button>
+
+          <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={() => void handleOpenAudit()}>
+            <History className="h-3.5 w-3.5" />
+          </Button>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" className="h-8 px-2 text-xs">
+                <Upload className="h-3.5 w-3.5" /> Excel
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem disabled={importingWeek} onClick={() => weekImportFileRef.current?.click()}>
+                <Upload className="h-3.5 w-3.5 mr-2" /> Nạp file lịch tuần (.xlsx)
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={uploading} onClick={() => templateFileRef.current?.click()}>
+                <FileSpreadsheet className="h-3.5 w-3.5 mr-2" /> Đổi file mẫu cố định
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem disabled={syncing} onClick={() => void handleSync()}>
+                <RefreshCw className="h-3.5 w-3.5 mr-2" /> Đồng bộ bản sao Excel
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <Button size="sm" className="h-8 px-2.5 text-xs" disabled={exporting || !weekData?.hasTemplate} onClick={() => void handleExport()}>
+            {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+            Xuất Excel
+          </Button>
+        </div>
+      </div>
+
+      {/* Batch Mode Action Bar */}
+      {batchMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-indigo-900">
+              Đã chọn {selectedCells.size} ô
+            </span>
+            <span className="text-[11px] text-indigo-700">(Click ô, bấm tiêu đề T2–CN/tên NV, hoặc giữ Shift+Click quét vùng)</span>
           </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              value={batchCode}
+              onChange={(e) => setBatchCode(e.target.value)}
+              className="h-7 rounded border border-indigo-300 bg-white px-2 text-xs font-medium"
+            >
+              {[...BD_WORK_SHIFT_CODES, ...BD_LEAVE_SHIFT_CODES].map((s) => (
+                <option key={s.code} value={s.code}>{s.code} — {s.desc}</option>
+              ))}
+            </select>
+            <Input
+              value={batchNote}
+              onChange={(e) => setBatchNote(e.target.value)}
+              placeholder="Ghi chú (tùy chọn)"
+              className="h-7 w-36 bg-white text-xs"
+            />
+            <Button size="sm" className="h-7 bg-indigo-600 text-xs hover:bg-indigo-700" disabled={selectedCells.size === 0 || busyAction} onClick={() => void handleApplyBatch(false)}>
+              Áp dụng
+            </Button>
+            <Button variant="outline" size="sm" className="h-7 text-xs" disabled={selectedCells.size === 0 || busyAction} onClick={() => void handleApplyBatch(true)}>
+              Khôi phục mẫu
+            </Button>
+            <Button variant="ghost" size="sm" className="h-7 px-1.5" onClick={() => setSelectedCells(new Set())}>
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Dense Spreadsheet Grid */}
+      <div className="flex-1 overflow-auto">
+        {loading ? (
+          <div className="p-6"><LoadingState rows={10} /></div>
+        ) : errorMessage ? (
+          <div className="p-6"><ErrorState title="Không tải được lịch làm việc" message={errorMessage} onRetry={() => void fetchWeekSchedule()} /></div>
+        ) : !weekData?.hasTemplate ? (
+          <div className="p-6">
+            <EmptyState
+              icon={<FileSpreadsheet className="h-5 w-5" />}
+              title="Chưa có mẫu lịch làm việc"
+              description="Tải lên file Excel mẫu để bắt đầu xếp lịch trực tiếp trên Web."
+            />
+          </div>
+        ) : (
+          <table className="w-full border-collapse text-[11px]">
+            <thead className="sticky top-0 z-20 bg-emerald-50 text-[10px] font-bold uppercase text-slate-700 shadow-[0_1px_0_#cbd5e1]">
+              <tr>
+                <th className="sticky left-0 z-30 w-9 border-r border-b border-slate-200 bg-emerald-50 px-1 py-1.5 text-center">TT</th>
+                <th className="sticky left-9 z-30 min-w-[175px] border-r border-b border-slate-200 bg-emerald-50 px-2 py-1.5 text-left">Họ và tên</th>
+                <th className="min-w-[66px] border-r border-b border-slate-200 px-1.5 py-1.5 text-center">Mã NV</th>
+                <th className="min-w-[115px] border-r border-b border-slate-200 px-2 py-1.5 text-left">Chức vụ</th>
+                {weekRange?.dates.map((dateIso, idx) => (
+                  <th
+                    key={dateIso}
+                    onClick={() => batchMode && toggleBatchColumn(dateIso)}
+                    className={cn(
+                      'min-w-[78px] border-r border-b border-slate-200 px-1 py-1 text-center tabular-nums',
+                      idx === 6 && 'bg-rose-50 text-rose-800',
+                      batchMode && 'cursor-pointer hover:bg-indigo-100'
+                    )}
+                  >
+                    <div>{WEEKDAY_HEADERS[idx]}</div>
+                    <div className="text-[10px] font-medium text-slate-500">{formatDdMm(dateIso)}</div>
+                  </th>
+                ))}
+                <th className="w-12 border-r border-b border-slate-200 bg-amber-50 px-1 py-1.5 text-center text-amber-900">NB</th>
+                <th className="w-12 border-r border-b border-slate-200 bg-green-50 px-1 py-1.5 text-center text-green-900">NP</th>
+                <th className="w-10 border-b border-slate-200 px-1 py-1.5 text-center" title="Thao tác nhanh">...</th>
+              </tr>
+              {/* Live Summary Row */}
+              <tr className="bg-slate-50 text-[10px] font-semibold text-slate-700 normal-case">
+                <td colSpan={4} className="sticky left-0 z-30 border-r border-b border-slate-300 bg-slate-100 px-2 py-1 text-left">
+                  Tổng: <strong>{filteredRows.length}</strong> NV · <span className="text-emerald-700">Đi làm</span> / <span className="text-rose-700">Nghỉ</span> / <span className="text-sky-700">Lễ</span>
+                </td>
+                {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+                  <td key={i} className="border-r border-b border-slate-300 px-1 py-1 text-center tabular-nums">
+                    <span className="text-emerald-700">{dailyTotals.working[i]}</span>
+                    <span className="text-slate-300"> / </span>
+                    <span className="text-rose-600">{dailyTotals.off[i]}</span>
+                    {dailyTotals.holiday[i] > 0 && (
+                      <>
+                        <span className="text-slate-300"> / </span>
+                        <span className="text-sky-700 font-bold">{dailyTotals.holiday[i]}L</span>
+                      </>
+                    )}
+                  </td>
+                ))}
+                <td className="border-r border-b border-slate-300 bg-amber-50/70 px-1 py-1 text-center text-amber-900 tabular-nums">
+                  {dailyTotals.sumNb || ''}
+                </td>
+                <td className="border-r border-b border-slate-300 bg-green-50/70 px-1 py-1 text-center text-green-900 tabular-nums">
+                  {dailyTotals.sumNp || ''}
+                </td>
+                <td className="border-b border-slate-300" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {filteredRows.map((row, rowIdx) => (
+                <tr key={`${row.rowNumber}-${row.employeeCode}`} className="hover:bg-slate-50/70">
+                  <td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-1 text-center text-[10px] text-slate-500 tabular-nums">
+                    {rowIdx + 1}
+                  </td>
+                  <td
+                    onClick={() => batchMode && row.employeeId && toggleBatchRow(row.employeeId)}
+                    className={cn(
+                      'sticky left-9 z-10 border-r border-slate-200 bg-white px-2 py-0.5 font-medium text-slate-900 whitespace-nowrap',
+                      batchMode && 'cursor-pointer hover:bg-indigo-50'
+                    )}
+                  >
+                    {row.fullName}
+                  </td>
+                  <td className="border-r border-slate-200 px-1.5 text-center font-mono text-[10px] text-slate-500 tabular-nums">
+                    {row.employeeCode}
+                  </td>
+                  <td className="border-r border-slate-200 px-2 text-[10px] text-slate-600 whitespace-nowrap">
+                    {row.position}
+                  </td>
+                  {row.cells.map((cell, colIdx) => {
+                    const key = row.employeeId ? `${row.employeeId}|${cell.date}` : '';
+                    const isSelected = Boolean(key && selectedCells.has(key));
+                    return (
+                      <td key={cell.date} className="border-r border-slate-200 p-0">
+                        <ShiftCellEditor
+                          value={viewMode === 'template' ? cell.defaultValue : cell.effectiveValue}
+                          defaultValue={cell.defaultValue}
+                          cellNote={cell.cellNote}
+                          isManualOverride={viewMode === 'actual' && cell.isManualOverride}
+                          isLeaveOverride={viewMode === 'actual' && cell.leaves.length > 0}
+                          overtimeHours={viewMode === 'actual' ? cell.overtimeHours : 0}
+                          canEdit={canEdit && Boolean(row.employeeId)}
+                          batchMode={batchMode}
+                          isSelected={isSelected}
+                          rowIndex={rowIdx}
+                          colIndex={colIdx}
+                          onNavigate={(dr, dc) => navigateCell(rowIdx, colIdx, dr, dc)}
+                          onBatchToggle={(shiftKey) => {
+                            if (row.employeeId) toggleBatchCell(row.employeeId, cell.date, rowIdx, colIdx, shiftKey);
+                          }}
+                          onSave={(payload) => {
+                            if (row.employeeId) {
+                              activeCoordRef.current = { row: rowIdx, col: colIdx };
+                              void handleSaveCell(row.employeeId, row.fullName, cell.date, payload);
+                            }
+                          }}
+                        />
+                      </td>
+                    );
+                  })}
+                  <td className="border-r border-slate-200 bg-amber-50/40 px-1 text-center font-semibold text-amber-900 tabular-nums">
+                    {row.totalNb > 0 ? row.totalNb : ''}
+                  </td>
+                  <td className="border-r border-slate-200 bg-green-50/40 px-1 text-center font-semibold text-green-900 tabular-nums">
+                    {row.totalNp > 0 ? row.totalNp : ''}
+                  </td>
+                  <td className="px-0.5 text-center">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-slate-200 cursor-pointer">
+                          <MoreHorizontal className="h-3.5 w-3.5 text-slate-500" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-52 text-xs">
+                        {row.employeeId && canEdit && (
+                          <>
+                            <DropdownMenuItem onClick={() => void handleRowFill(row.employeeId!, 'COPY_PREVIOUS_WEEK')}>
+                              <Copy className="h-3.5 w-3.5 mr-2" /> Copy tuần trước
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => void handleRowFill(row.employeeId!, 'FILL_SHIFT_PATTERN', 'G4.5')}>
+                              Điền nhanh G4.5 + CN NT
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => void handleRowFill(row.employeeId!, 'FILL_SHIFT_PATTERN', 'HC')}>
+                              Điền nhanh HC + CN NT
+                            </DropdownMenuItem>
+                            <DropdownMenuItem className="text-rose-600" onClick={() => void handleRowFill(row.employeeId!, 'CLEAR_ROW')}>
+                              <Trash2 className="h-3.5 w-3.5 mr-2" /> Xóa chỉnh tay tuần này
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                          </>
+                        )}
+                        <DropdownMenuItem asChild>
+                          <Link to={`/timesheets?dept=${encodeURIComponent(weekData.department)}&q=${encodeURIComponent(row.employeeCode)}`}>
+                            <CalendarDays className="h-3.5 w-3.5 mr-2" /> Xem Bảng chấm công
+                          </Link>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem asChild>
+                          <Link to={`/leave-ledger?dept=${encodeURIComponent(weekData.department)}&q=${encodeURIComponent(row.employeeCode)}`}>
+                            <CalendarRange className="h-3.5 w-3.5 mr-2" /> Xem Bảng phép năm
+                          </Link>
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
       </div>
 
-      {/* Content */}
-      {loading && !weekData && (
-        <div className="rounded-lg border bg-background p-4">
-          <LoadingState rows={8} />
+      {/* Compact Footer Status Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-slate-50 px-3 py-1 text-[10px] text-slate-600 shrink-0">
+        <div className="flex flex-wrap items-center gap-3">
+          <span><strong>Phím tắt:</strong> Mũi tên/Tab chuyển ô · Enter/gõ thẳng sửa ca · Del khôi phục · Ctrl+C/V dán · Ctrl+Z hoàn tác</span>
+          <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-violet-600" /> Đã sửa trực tiếp</span>
         </div>
-      )}
+        <span>Đồng bộ file Excel gần nhất: {formatShortDateTimeVn(weekData?.lastSyncedAt ?? null, 'Chưa đồng bộ')}</span>
+      </div>
 
-      {!loading && errorMessage && (
-        <div className="rounded-lg border bg-background p-4">
-          <ErrorState
-            title="Không thể tải lịch làm việc"
-            message={errorMessage}
-            onRetry={() => void fetchWeekSchedule()}
-          />
-        </div>
-      )}
-
-      {!errorMessage && weekData && !weekData.hasTemplate && (
-        <div className="rounded-lg border bg-background p-6">
-          <EmptyState
-            className="border-0 py-10"
-            icon={<FileSpreadsheet className="h-6 w-6" />}
-            title={
-              weekData.department
-                ? `Phòng ${weekData.department} chưa có mẫu lịch làm việc cố định`
-                : 'Chưa có phòng ban nào được cấu hình'
-            }
-            description="Import file .xlsx mẫu lịch làm việc mặc định của phòng ban (gồm sẵn ca làm việc và ngày nghỉ tuần NT). Hệ thống sẽ giữ nguyên 100% định dạng gốc khi tạo bản sao theo tuần và chỉ cập nhật các đơn nghỉ đã được duyệt (APPROVED)."
-            action={
-              weekData.department ? (
-                <Button onClick={handleTriggerUpload} disabled={uploading}>
-                  {uploading ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Upload className="h-4 w-4" />
-                  )}
-                  Import mẫu Excel (.xlsx)
-                </Button>
-              ) : undefined
-            }
-          />
-        </div>
-      )}
-
-      {!errorMessage && weekData && weekData.hasTemplate && effectiveWeekRange && (
-        <>
-          {/* Spreadsheet Card */}
-          <div
-            className={cn(
-              'rounded-lg border bg-white text-slate-900 shadow-xs transition-opacity duration-150',
-              loading && 'opacity-60 pointer-events-none'
-            )}
-          >
-            {/* Sheet Title Header (mirrors Excel top block) */}
-            <div className="flex flex-wrap items-start justify-between gap-2 border-b bg-slate-50/70 px-4 py-3">
-              <div>
-                {weekData.header?.companyName && (
-                  <div className="text-xs font-semibold text-slate-700">
-                    {weekData.header.companyName}
+      {/* Audit Log Drawer */}
+      <Sheet open={auditOpen} onOpenChange={setAuditOpen}>
+        <SheetContent side="right" className="w-[420px] sm:max-w-[420px] p-5 overflow-y-auto">
+          <SheetHeader>
+            <SheetTitle>Lịch sử chỉnh sửa Lịch tuần</SheetTitle>
+            <SheetDescription>
+              Phòng {weekData?.department} · Tuần {weekRange?.weekKey}
+            </SheetDescription>
+          </SheetHeader>
+          <div className="mt-4 space-y-2 text-xs">
+            {auditLogs.length === 0 ? (
+              <div className="py-8 text-center text-slate-500">Chưa có thao tác chỉnh sửa nào trong tuần này.</div>
+            ) : (
+              auditLogs.map((log) => (
+                <div key={log.id} className="rounded-md border p-2.5 space-y-0.5">
+                  <div className="flex items-center justify-between font-medium">
+                    <span>{log.adminName}</span>
+                    <span className="text-[10px] text-slate-400">{formatShortDateTimeVn(log.createdAt)}</span>
                   </div>
-                )}
-                <div className="mt-0.5 space-y-0.5">
-                  {dynamicTitleLines.map((line, i) => (
-                    <div key={i} className="text-sm font-bold tracking-tight text-slate-900">
-                      {line}
-                    </div>
-                  ))}
-                </div>
-              </div>
-              <div className="text-right text-[11px] text-slate-500">
-                <div>
-                  File mẫu: <span className="font-medium text-slate-700">{weekData.template?.originalFileName}</span> ({weekData.rows.length} NV)
-                </div>
-                <div>Đồng bộ bản sao: {formatDateTimeVn(weekData.lastSyncedAt)}</div>
-              </div>
-            </div>
-
-            {/* Excel-like scrollable grid */}
-            <div className="max-h-[68vh] overflow-auto">
-              <table className="w-full border-separate border-spacing-0 text-xs">
-                <thead className="sticky top-0 z-20 bg-[#FFFF00]">
-                  {/* Row 1 of yellow Excel header */}
-                  <tr className="bg-[#FFFF00] font-bold text-slate-950">
-                    <th
-                      rowSpan={3}
-                      className="sticky left-0 z-30 w-10 min-w-10 border-t border-b border-l border-r border-slate-400 bg-[#FFFF00] px-1.5 py-1.5 text-center"
-                    >
-                      TT
-                    </th>
-                    <th
-                      rowSpan={3}
-                      className="sticky left-10 z-30 w-44 min-w-44 border-t border-b border-r border-slate-400 bg-[#FFFF00] px-2 py-1.5 text-left"
-                    >
-                      HỌ VÀ TÊN
-                    </th>
-                    <th
-                      rowSpan={3}
-                      className="sticky left-[216px] z-30 w-24 min-w-24 border-t border-b border-r border-slate-400 bg-[#FFFF00] px-2 py-1.5 text-center"
-                    >
-                      MÃ NV
-                    </th>
-                    <th
-                      rowSpan={3}
-                      className="sticky left-[312px] z-30 w-40 min-w-40 border-t border-b border-r border-slate-400 bg-[#FFFF00] px-2 py-1.5 text-left shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]"
-                    >
-                      CHỨC VỤ
-                    </th>
-                    <th
-                      colSpan={7}
-                      className="border-t border-b border-r border-slate-400 bg-[#FFFF00] px-2 py-1 text-center"
-                    >
-                      {weekMonthLabel}
-                    </th>
-                    {weekData.header?.hasTotalNb && (
-                      <th
-                        rowSpan={3}
-                        className="w-20 min-w-20 border-t border-b border-r border-slate-400 bg-[#FFFF00] px-1.5 py-1 text-center leading-tight"
-                      >
-                        Tổng ngày/h NB
-                      </th>
-                    )}
-                    {weekData.header?.hasTotalNp && (
-                      <th
-                        rowSpan={3}
-                        className="w-20 min-w-20 border-t border-b border-r border-slate-400 bg-[#FFFF00] px-1.5 py-1 text-center leading-tight"
-                      >
-                        Tổng ngày NP
-                      </th>
-                    )}
-                    {weekData.header?.hasNote && (
-                      <th
-                        rowSpan={3}
-                        className="min-w-48 border-t border-b border-r border-slate-400 bg-[#FFFF00] px-2 py-1 text-center"
-                      >
-                        GHI CHÚ
-                      </th>
-                    )}
-                  </tr>
-
-                  {/* Row 2: Weekdays */}
-                  <tr className="bg-[#FFFF00] font-bold text-slate-950">
-                    {WEEKDAY_HEADERS.map((label) => (
-                      <th
-                        key={label}
-                        className="min-w-20 border-b border-r border-slate-400 bg-[#FFFF00] px-1.5 py-1 text-center"
-                      >
-                        {label}
-                      </th>
-                    ))}
-                  </tr>
-
-                  {/* Row 3: Dates */}
-                  <tr className="bg-[#FFFF00] font-bold text-slate-950">
-                    {effectiveWeekRange.dates.map((iso) => (
-                      <th
-                        key={iso}
-                        className="min-w-20 border-b border-r border-slate-400 bg-[#FFFF00] px-1.5 py-1 text-center text-[11px]"
-                      >
-                        {formatShortDdMm(iso)}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {filteredRows.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={
-                          11 +
-                          (weekData.header?.hasTotalNb ? 1 : 0) +
-                          (weekData.header?.hasTotalNp ? 1 : 0) +
-                          (weekData.header?.hasNote ? 1 : 0)
-                        }
-                        className="border-b border-l border-r border-slate-300 py-8 text-center text-slate-500"
-                      >
-                        Không tìm thấy nhân viên phù hợp với bộ lọc hiện tại.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredRows.map((row) => (
-                      <tr key={row.rowNumber} className="group hover:bg-sky-50/60">
-                        <td className="sticky left-0 z-10 border-b border-l border-r border-slate-300 bg-white px-1.5 py-1.5 text-center group-hover:bg-sky-50/80">
-                          {row.stt}
-                        </td>
-                        <td className="sticky left-10 z-10 border-b border-r border-slate-300 bg-white px-2 py-1.5 font-medium whitespace-nowrap group-hover:bg-sky-50/80">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span>{row.fullName}</span>
-                            {row.isDynamicEmployee && (
-                              <Badge
-                                variant="secondary"
-                                className="border-pink-300 bg-pink-100 px-1.5 py-0 text-[10px] font-semibold text-pink-700"
-                                title="Nhân viên mới thêm từ mục Nhân viên — tự động đồng bộ vào lịch với ca mặc định theo chức vụ/tổ"
-                              >
-                                Mới
-                              </Badge>
-                            )}
-                          </span>
-                        </td>
-                        <td className="sticky left-[216px] z-10 border-b border-r border-slate-300 bg-white px-2 py-1.5 text-center group-hover:bg-sky-50/80">
-                          {row.employeeCode || '—'}
-                        </td>
-                        <td className="sticky left-[312px] z-10 border-b border-r border-slate-300 bg-white px-2 py-1.5 text-slate-700 whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] group-hover:bg-sky-50/80">
-                          {row.position || '—'}
-                        </td>
-
-                        {row.cells.map((cell) => {
-                          const showOverride = viewMode === 'actual' && cell.isOverridden;
-                          const showWeeklySwapped =
-                            viewMode === 'actual' &&
-                            !showOverride &&
-                            Boolean(cell.isWeeklySwapped);
-                          const showWeekendRotated =
-                            viewMode === 'actual' &&
-                            !showOverride &&
-                            !showWeeklySwapped &&
-                            Boolean(cell.isWeekendRotated);
-                          const displayVal =
-                            viewMode === 'template' ? cell.defaultValue : cell.effectiveValue;
-                          const isWeeklyOverride =
-                            showOverride && cell.leaves.every((l) => l.leaveType === 'WEEKLY');
-                          const isCompensatoryOverride =
-                            showOverride &&
-                            cell.leaves.every((l) => l.leaveType === 'COMPENSATORY');
-                          const isNtDisplay = displayVal.trim().toUpperCase() === 'NT';
-
-                          const bgColor = showOverride
-                            ? isWeeklyOverride
-                              ? '#A8DFBA'
-                              : isCompensatoryOverride
-                                ? '#FFF2CC'
-                                : '#F5B7C0'
-                            : showWeeklySwapped
-                              ? isNtDisplay
-                                ? '#A8DFBA'
-                                : cell.swappedBgColor ?? '#FFF2CC'
-                              : isNtDisplay
-                                ? '#A8DFBA'
-                                : cell.defaultBgColor ?? '#FFF2CC';
-
-                          const showOvertime =
-                            viewMode === 'actual' && (cell.overtimeHours ?? 0) > 0;
-
-                          const cellNode = (
-                            <td
-                              key={cell.date}
-                              style={{ backgroundColor: bgColor }}
-                              className={cn(
-                                'relative border-b border-r border-slate-300 px-1.5 py-1.5 text-center whitespace-nowrap',
-                                (cell.defaultBold ||
-                                  showOverride ||
-                                  showWeeklySwapped ||
-                                  showWeekendRotated) &&
-                                  'font-bold',
-                                showOverride &&
-                                  (isWeeklyOverride
-                                    ? 'ring-1 ring-inset ring-emerald-500/60'
-                                    : isCompensatoryOverride
-                                      ? 'ring-1 ring-inset ring-amber-500/60'
-                                      : 'ring-1 ring-inset ring-rose-400/70'),
-                                showWeeklySwapped && 'ring-1 ring-inset ring-sky-500/60',
-                                showWeekendRotated && 'ring-1 ring-inset ring-teal-500/45'
-                              )}
-                            >
-                              <span>{displayVal}</span>
-                              {showOvertime && (
-                                <span className="ml-1 inline-block rounded bg-teal-600 px-1 py-0.5 text-[10px] font-bold leading-none text-white">
-                                  +{cell.overtimeHours}h
-                                </span>
-                              )}
-                              {(showOverride || showWeeklySwapped || showWeekendRotated) && (
-                                <span
-                                  className={cn(
-                                    'absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full',
-                                    showOverride
-                                      ? 'bg-pink-600'
-                                      : showWeeklySwapped
-                                        ? 'bg-sky-600'
-                                        : 'bg-teal-600'
-                                  )}
-                                  aria-hidden="true"
-                                />
-                              )}
-                            </td>
-                          );
-
-                          if (
-                            (!showOverride || cell.leaves.length === 0) &&
-                            !showWeeklySwapped &&
-                            !showWeekendRotated &&
-                            !showOvertime
-                          ) {
-                            return cellNode;
-                          }
-
-                          return (
-                            <Tooltip key={cell.date} delayDuration={120}>
-                              <TooltipTrigger asChild>{cellNode}</TooltipTrigger>
-                              <TooltipContent className="max-w-xs space-y-1 text-xs">
-                                <div className="font-semibold">
-                                  {row.fullName} • {formatFullDdMmYyyy(cell.date)}
-                                </div>
-                                <div>
-                                  Ca mặc định:{' '}
-                                  <span className="font-medium">
-                                    {cell.defaultValue || 'Trống'}
-                                  </span>
-                                </div>
-                                {showWeekendRotated && (
-                                  <div className="border-t border-border/50 pt-1 text-teal-700">
-                                    Tự động đảo lịch nghỉ tuần T7 ↔ CN luân phiên theo tuần chẵn/lẻ (mốc chuẩn 21/12–27/12/2026).
-                                  </div>
-                                )}
-                                {showWeeklySwapped ? (
-                                  <div className="border-t border-border/50 pt-1">
-                                    Đổi sang ca làm bù cuối tuần:{' '}
-                                    <span className="font-semibold">{cell.effectiveValue}</span>{' '}
-                                    (do nhân viên đã chọn ngày Nghỉ tuần NT khác trong tuần)
-                                  </div>
-                                ) : (
-                                  cell.leaves.map((lv) => (
-                                    <div key={lv.id} className="border-t border-border/50 pt-1">
-                                      <div>
-                                        Đã duyệt: <span className="font-semibold">{lv.symbol}</span> ({lv.leaveTypeLabel} – {lv.sessionLabel})
-                                      </div>
-                                      {lv.reason && (
-                                        <div className="text-muted-foreground">Lý do: {lv.reason}</div>
-                                      )}
-                                    </div>
-                                  ))
-                                )}
-                                {showOvertime &&
-                                  (cell.overtimeEntries ?? []).map((ot) => (
-                                    <div key={ot.id} className="border-t border-border/50 pt-1">
-                                      Tăng ca:{' '}
-                                      <span className="font-semibold text-teal-600">
-                                        +{ot.hours}h
-                                      </span>
-                                      {ot.startTime && ot.endTime ? ` (${ot.startTime}-${ot.endTime})` : ''}{' '}
-                                      – {ot.workDescription}
-                                    </div>
-                                  ))}
-                              </TooltipContent>
-                            </Tooltip>
-                          );
-                        })}
-
-                        {weekData.header?.hasTotalNb && (
-                          <td className="border-b border-r border-slate-300 px-1.5 py-1.5 text-center font-bold">
-                            {viewMode === 'actual' && row.totalNb > 0 ? row.totalNb : ''}
-                          </td>
-                        )}
-                        {weekData.header?.hasTotalNp && (
-                          <td className="border-b border-r border-slate-300 px-1.5 py-1.5 text-center font-bold">
-                            {viewMode === 'actual' && row.totalNp > 0 ? row.totalNp : ''}
-                          </td>
-                        )}
-                        {weekData.header?.hasNote && (
-                          <td className="border-b border-r border-slate-300 px-2 py-1.5 text-[11px] text-slate-700">
-                            {row.note}
-                          </td>
-                        )}
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Legend & Notes Panel */}
-          <div className="rounded-lg border bg-background">
-            <button
-              type="button"
-              onClick={() => setLegendExpanded((prev) => !prev)}
-              className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-muted/40"
-            >
-              <span>Bảng Ký hiệu & Lưu ý của mẫu lịch</span>
-              {legendExpanded ? (
-                <ChevronUp className="h-4 w-4 text-muted-foreground" />
-              ) : (
-                <ChevronDown className="h-4 w-4 text-muted-foreground" />
-              )}
-            </button>
-
-            {legendExpanded && (
-              <div className="space-y-4 border-t p-4 text-xs">
-                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                  {/* Parsed legend from uploaded Excel */}
-                  {weekData.legend && weekData.legend.items.length > 0 && (
-                    <div className="space-y-2">
-                      <div className="font-semibold text-foreground">Ký hiệu từ file mẫu</div>
-                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                        {weekData.legend.items.map((item, idx) => (
-                          <div
-                            key={`${item.code}-${idx}`}
-                            className="flex items-center justify-between gap-2 rounded border px-2.5 py-1.5"
-                          >
-                            <span className="text-muted-foreground">{item.description}</span>
-                            <span
-                              style={
-                                item.bgColor ? { backgroundColor: item.bgColor } : undefined
-                              }
-                              className="shrink-0 rounded border px-1.5 py-0.5 font-bold text-slate-900"
-                            >
-                              {item.code}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
+                  <div className="font-mono text-[10px] text-emerald-700">{log.action}</div>
+                  {log.details && (
+                    <div className="text-[11px] text-slate-600 break-words">
+                      {JSON.stringify(log.details)}
                     </div>
                   )}
-
-                  {/* Standard leave codes */}
-                  <div className="space-y-2">
-                    <div className="font-semibold text-foreground">
-                      Ký hiệu nghỉ phép chuẩn tự động đồng bộ (APPROVED)
-                    </div>
-                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                      {STANDARD_LEAVE_CODES.map((item) => {
-                        const swatchBg =
-                          item.code === 'NT'
-                            ? '#A8DFBA'
-                            : item.code === 'NB'
-                              ? '#FFF2CC'
-                              : '#F5B7C0';
-                        return (
-                          <div
-                            key={item.code}
-                            className="flex items-center justify-between gap-2 rounded border px-2.5 py-1.5"
-                          >
-                            <span className="text-muted-foreground">{item.label}</span>
-                            <span
-                              style={{ backgroundColor: swatchBg }}
-                              className="shrink-0 rounded border border-slate-300 px-1.5 py-0.5 font-bold text-slate-900"
-                            >
-                              {item.code}
-                            </span>
-                          </div>
-                        );
-                      })}
-                      <div className="flex items-center justify-between gap-2 rounded border px-2.5 py-1.5">
-                        <span className="text-muted-foreground">Ca làm việc thường</span>
-                        <span
-                          style={{ backgroundColor: '#FFF2CC' }}
-                          className="shrink-0 rounded border border-slate-300 px-1.5 py-0.5 font-bold text-slate-900"
-                        >
-                          HC / G5
-                        </span>
-                      </div>
-                    </div>
-                  </div>
                 </div>
-
-                {weekData.legend && weekData.legend.notes.length > 0 && (
-                  <div className="rounded-md bg-muted/50 p-3 space-y-1 text-muted-foreground">
-                    {weekData.legend.notes.map((n, i) => (
-                      <div key={i}>{n}</div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              ))
             )}
           </div>
-        </>
-      )}
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }

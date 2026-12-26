@@ -39,6 +39,8 @@ export interface WorkScheduleDayCell {
   defaultBold: boolean;
   effectiveValue: string;
   isOverridden: boolean;
+  isManualOverride?: boolean;
+  cellNote?: string | null;
   isWeeklySwapped?: boolean;
   isWeekendRotated?: boolean;
   swappedBgColor?: string | null;
@@ -56,6 +58,7 @@ export interface WorkScheduleDayCell {
 export interface WorkScheduleRow {
   rowNumber: number;
   stt: string;
+  employeeId?: string | null;
   fullName: string;
   employeeCode: string;
   position: string;
@@ -93,4 +96,10 @@ export interface WorkScheduleWeekResponse {
   positions?: string[];
   legend: WorkScheduleLegend | null;
   lastSyncedAt: string | null;
+  weekLock?: {
+    isLocked: boolean;
+    reason: string | null;
+    updatedAt: string | null;
+    updatedBy: string | null;
+  };
 }

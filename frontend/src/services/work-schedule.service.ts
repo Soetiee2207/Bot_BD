@@ -75,4 +75,118 @@ export const workScheduleService = {
     );
     downloadBlob(response.data, fileName);
   },
+
+  async setCell(payload: {
+    department?: string;
+    employeeId: string;
+    workDate: string;
+    shiftCode: string;
+    cellNote?: string | null;
+    resetToTemplate?: boolean;
+  }): Promise<{ deleted?: boolean; shiftCode: string; cellNote: string | null }> {
+    const res = await apiClient.put<{
+      data: { deleted?: boolean; shiftCode: string; cellNote: string | null };
+    }>('/work-schedules/cell', payload);
+    return res.data.data;
+  },
+
+  async batchCells(payload: {
+    department?: string;
+    items: Array<{ employeeId: string; workDate: string }>;
+    shiftCode: string;
+    cellNote?: string | null;
+    resetToTemplate?: boolean;
+  }): Promise<{ updatedCount: number }> {
+    const res = await apiClient.post<{ data: { updatedCount: number } }>(
+      '/work-schedules/batch-cells',
+      payload
+    );
+    return res.data.data;
+  },
+
+  async rowFill(payload: {
+    department?: string;
+    employeeId: string;
+    weekKey: string;
+    mode: 'COPY_PREVIOUS_WEEK' | 'FILL_SHIFT_PATTERN' | 'CLEAR_ROW';
+    workShiftCode?: string;
+  }): Promise<{ affected: number }> {
+    const res = await apiClient.post<{ data: { affected: number } }>(
+      '/work-schedules/row-fill',
+      payload
+    );
+    return res.data.data;
+  },
+
+  async bulkFill(payload: {
+    department?: string;
+    weekKey: string;
+    mode: 'COPY_PREVIOUS_WEEK' | 'CLEAR_WEEK';
+  }): Promise<{ affected: number }> {
+    const res = await apiClient.post<{ data: { affected: number } }>(
+      '/work-schedules/bulk-fill',
+      payload
+    );
+    return res.data.data;
+  },
+
+  async setWeekLock(payload: {
+    department?: string;
+    weekKey: string;
+    isLocked: boolean;
+    reason?: string | null;
+  }): Promise<{ isLocked: boolean; reason: string | null }> {
+    const res = await apiClient.put<{ data: { isLocked: boolean; reason: string | null } }>(
+      '/work-schedules/week-lock',
+      payload
+    );
+    return res.data.data;
+  },
+
+  async listAuditLogs(params: {
+    department?: string;
+    weekKey?: string;
+    limit?: number;
+  }): Promise<Array<{
+    id: string;
+    action: string;
+    adminName: string;
+    targetId: string | null;
+    details: Record<string, unknown> | null;
+    createdAt: string;
+  }>> {
+    const res = await apiClient.get<{
+      data: Array<{
+        id: string;
+        action: string;
+        adminName: string;
+        targetId: string | null;
+        details: Record<string, unknown> | null;
+        createdAt: string;
+      }>;
+    }>('/work-schedules/audit-logs', { params });
+    return res.data.data;
+  },
+
+  async importWeek(payload: {
+    department?: string;
+    weekKey?: string;
+    fileName: string;
+    contentBase64: string;
+  }): Promise<{
+    weekKey: string;
+    updatedCells: number;
+    matchedEmployees: number;
+    unmatchedNames: string[];
+  }> {
+    const res = await apiClient.post<{
+      data: {
+        weekKey: string;
+        updatedCells: number;
+        matchedEmployees: number;
+        unmatchedNames: string[];
+      };
+    }>('/work-schedules/import-week', payload);
+    return res.data.data;
+  },
 };

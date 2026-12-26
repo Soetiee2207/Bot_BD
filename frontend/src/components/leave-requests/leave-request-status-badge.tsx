@@ -26,6 +26,11 @@ const STATUS_CONFIG: Record<
     variant: 'destructive',
     className: 'bg-gradient-to-r from-rose-500 to-pink-600 text-white border-0',
   },
+  CANCELLED: {
+    label: 'Đã hủy',
+    variant: 'outline',
+    className: 'bg-slate-100 text-slate-700 border-slate-300',
+  },
 };
 
 export function LeaveRequestStatusBadge({ status }: { status: LeaveStatus }) {
@@ -55,6 +60,7 @@ export const LEAVE_STATUS_OPTIONS: Array<{ value: LeaveStatus; label: string }> 
   { value: 'PENDING', label: 'Đang chờ xử lý' },
   { value: 'APPROVED', label: 'Được chấp thuận' },
   { value: 'REJECTED', label: 'Bị từ chối' },
+  { value: 'CANCELLED', label: 'Đã hủy' },
 ];
 
 export function formatLeaveDuration(

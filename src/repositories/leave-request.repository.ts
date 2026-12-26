@@ -23,6 +23,9 @@ interface LeaveRequestRow {
   decided_by: string | null;
   decided_at: string | null;
   rejection_reason: string | null;
+  cancelled_by: string | null;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
   exported_at: string | null;
   exported_by: string | null;
   created_at: string;
@@ -51,6 +54,9 @@ function map(r: LeaveRequestRow): LeaveRequest {
     decidedBy: r.decided_by,
     decidedAt: r.decided_at,
     rejectionReason: r.rejection_reason,
+    cancelledBy: r.cancelled_by ?? null,
+    cancelledAt: r.cancelled_at ?? null,
+    cancelReason: r.cancel_reason ?? null,
     exportedAt: r.exported_at ?? null,
     exportedBy: r.exported_by ?? null,
     createdAt: r.created_at,
@@ -342,15 +348,78 @@ export class LeaveRequestRepository {
     decidedBy: string | null;
     decidedAt: string;
     rejectionReason: string | null;
+    cancelledBy?: string | null;
+    cancelledAt?: string | null;
+    cancelReason?: string | null;
   }): Promise<boolean> {
     const res = await this.db.execute(
       `UPDATE leave_requests
-       SET status = @newStatus, decided_by = @decidedBy, decided_at = @decidedAt,
-           rejection_reason = @rejectionReason, updated_at = @decidedAt
+       SET status = @newStatus,
+           decided_by = @decidedBy,
+           decided_at = @decidedAt,
+           rejection_reason = @rejectionReason,
+           cancelled_by = COALESCE(@cancelledBy, cancelled_by),
+           cancelled_at = COALESCE(@cancelledAt, cancelled_at),
+           cancel_reason = COALESCE(@cancelReason, cancel_reason),
+           updated_at = @decidedAt
        WHERE id = @id AND status = @expectedStatus`,
-      { ...params },
+      {
+        ...params,
+        cancelledBy: params.cancelledBy ?? null,
+        cancelledAt: params.cancelledAt ?? null,
+        cancelReason: params.cancelReason ?? null,
+      },
     );
     return res.rowCount === 1;
+  }
+
+  async countByStatus(f: Omit<LeaveRequestFilter, 'status' | 'limit' | 'offset' | 'exportStatus'>): Promise<{
+    pending: number;
+    approved: number;
+    rejected: number;
+    cancelled: number;
+  }> {
+    const where: string[] = ['lr.is_deleted = 0'];
+    const params: Record<string, unknown> = {};
+    if (f.leaveType) {
+      where.push('lr.leave_type = @leaveType');
+      params.leaveType = f.leaveType;
+    }
+    if (f.employeeId) {
+      where.push('lr.employee_id = @employeeId');
+      params.employeeId = f.employeeId;
+    }
+    if (f.department) {
+      where.push("lower(trim(COALESCE(e.department, ''))) = @department");
+      params.department = f.department.trim().replace(/\s+/g, ' ').toLowerCase();
+    }
+    if (f.position) {
+      where.push("lower(trim(COALESCE(e.position, ''))) = @position");
+      params.position = f.position.trim().replace(/\s+/g, ' ').toLowerCase();
+    }
+    if (f.from) {
+      where.push('lr.end_date >= @from');
+      params.from = f.from;
+    }
+    if (f.to) {
+      where.push('lr.start_date <= @to');
+      params.to = f.to;
+    }
+    const joinSql = f.department || f.position ? 'JOIN employees e ON e.id = lr.employee_id' : '';
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const rows = await this.db.query<{ status: string; c: string }>(
+      `SELECT lr.status, COUNT(*)::text AS c FROM leave_requests lr ${joinSql} ${whereSql} GROUP BY lr.status`,
+      params,
+    );
+    const counts = { pending: 0, approved: 0, rejected: 0, cancelled: 0 };
+    for (const row of rows) {
+      const n = Number(row.c ?? 0);
+      if (row.status === 'PENDING' || row.status === 'SUBMITTED') counts.pending += n;
+      else if (row.status === 'APPROVED') counts.approved += n;
+      else if (row.status === 'REJECTED') counts.rejected += n;
+      else if (row.status === 'CANCELLED') counts.cancelled += n;
+    }
+    return counts;
   }
 
   async list(f: LeaveRequestFilter): Promise<{ items: LeaveRequest[]; total: number }> {

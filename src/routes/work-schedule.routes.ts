@@ -19,5 +19,16 @@ export function registerWorkScheduleRoutes(app: FastifyInstance, container: AppC
     scope.get('/api/work-schedules/week', controller.getWeek);
     scope.post('/api/work-schedules/week/sync', controller.syncWeek);
     scope.get('/api/work-schedules/week/export', controller.exportWeek);
+    scope.put('/api/work-schedules/cell', controller.setCell);
+    scope.post('/api/work-schedules/batch-cells', controller.batchCells);
+    scope.post('/api/work-schedules/row-fill', controller.rowFill);
+    scope.post('/api/work-schedules/bulk-fill', controller.bulkFill);
+    scope.put('/api/work-schedules/week-lock', controller.setWeekLock);
+    scope.get('/api/work-schedules/audit-logs', controller.listAuditLogs);
+    scope.post(
+      '/api/work-schedules/import-week',
+      { bodyLimit: 15 * 1024 * 1024 },
+      controller.importWeek,
+    );
   });
 }

@@ -225,7 +225,7 @@ export class LeaveApprovalService {
   }
 
   private assertDecidable(request: LeaveRequest): void {
-    if (request.status === 'APPROVED' || request.status === 'REJECTED') {
+    if (request.status === 'APPROVED' || request.status === 'REJECTED' || request.status === 'CANCELLED') {
       throw new ConflictError(
         `Đơn nghỉ đã ở trạng thái kết thúc (${request.status}), không thể xử lý lại.`,
         'LEAVE_REQUEST_ALREADY_DECIDED',

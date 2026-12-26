@@ -1379,9 +1379,9 @@ describe('Task 04.2B – Zalo Integration (Group API, Mapping, Inbox, Router, We
 
     // Weekly 21/11 was accepted (PENDING) because 20/11 was cancelled
     const allItems = ((await container.services.leaveRequests.list({ employeeId: emp1.id, page: 1, limit: 20 }))).items;
-    expect(allItems.find((r) => r.sourceMessageId === 'msg-huy-w1')?.status).toBe('REJECTED');
+    expect(allItems.find((r) => r.sourceMessageId === 'msg-huy-w1')?.status).toBe('CANCELLED');
     expect(allItems.find((r) => r.sourceMessageId === 'msg-huy-w2')?.status).toBe('PENDING');
-    expect(allItems.find((r) => r.sourceMessageId === 'msg-huy-a1')?.status).toBe('REJECTED');
+    expect(allItems.find((r) => r.sourceMessageId === 'msg-huy-a1')?.status).toBe('CANCELLED');
 
     // Annual balance restored back to 10 units
     expect((await container.services.balances.getSummary(emp1.id, 2026))!.remainingAnnualUnits).toBe(10);

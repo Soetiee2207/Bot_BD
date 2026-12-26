@@ -1,5 +1,10 @@
 import type { AsyncDb } from '../database/async-db.js';
-import type { WorkScheduleTemplate, WorkScheduleWeek } from '../domain/entities.js';
+import type {
+  WorkScheduleCellOverride,
+  WorkScheduleTemplate,
+  WorkScheduleWeek,
+  WorkScheduleWeekLock,
+} from '../domain/entities.js';
 import { newId } from '../shared/ids.js';
 
 interface WorkScheduleTemplateRow {
@@ -251,5 +256,191 @@ export class WorkScheduleRepository {
       }
     }
     return result;
+  }
+
+  // ---- Direct Cell Overrides ----
+  async listCellOverridesForRange(
+    department: string,
+    startDate: string,
+    endDate: string,
+  ): Promise<WorkScheduleCellOverride[]> {
+    const rows = await this.db.query<{
+      id: string;
+      department: string;
+      employee_id: string;
+      work_date: string;
+      shift_code: string;
+      cell_note: string | null;
+      updated_by: string | null;
+      created_at: string;
+      updated_at: string;
+    }>(
+      `SELECT * FROM work_schedule_cell_overrides
+       WHERE lower(trim(department)) = lower(trim(?))
+         AND work_date >= ? AND work_date <= ?
+       ORDER BY work_date ASC`,
+      [department, startDate, endDate],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      department: r.department,
+      employeeId: r.employee_id,
+      workDate: r.work_date,
+      shiftCode: r.shift_code,
+      cellNote: r.cell_note ?? null,
+      updatedBy: r.updated_by ?? null,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  async listCellOverridesForEmployeeRange(
+    employeeId: string,
+    startDate: string,
+    endDate: string,
+  ): Promise<WorkScheduleCellOverride[]> {
+    const rows = await this.db.query<{
+      id: string;
+      department: string;
+      employee_id: string;
+      work_date: string;
+      shift_code: string;
+      cell_note: string | null;
+      updated_by: string | null;
+      created_at: string;
+      updated_at: string;
+    }>(
+      `SELECT * FROM work_schedule_cell_overrides
+       WHERE employee_id = ? AND work_date >= ? AND work_date <= ?
+       ORDER BY work_date ASC`,
+      [employeeId, startDate, endDate],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      department: r.department,
+      employeeId: r.employee_id,
+      workDate: r.work_date,
+      shiftCode: r.shift_code,
+      cellNote: r.cell_note ?? null,
+      updatedBy: r.updated_by ?? null,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  async upsertCellOverride(o: WorkScheduleCellOverride): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO work_schedule_cell_overrides (
+         id, department, employee_id, work_date, shift_code, cell_note, updated_by, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (department, employee_id, work_date) DO UPDATE SET
+         shift_code = EXCLUDED.shift_code,
+         cell_note = EXCLUDED.cell_note,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        o.id,
+        o.department,
+        o.employeeId,
+        o.workDate,
+        o.shiftCode,
+        o.cellNote,
+        o.updatedBy,
+        o.createdAt,
+        o.updatedAt,
+      ],
+    );
+  }
+
+  async deleteCellOverride(
+    department: string,
+    employeeId: string,
+    workDate: string,
+  ): Promise<boolean> {
+    const res = await this.db.execute(
+      `DELETE FROM work_schedule_cell_overrides
+       WHERE lower(trim(department)) = lower(trim(?))
+         AND employee_id = ? AND work_date = ?`,
+      [department, employeeId, workDate],
+    );
+    return res.rowCount > 0;
+  }
+
+  async deleteCellOverridesForRange(
+    department: string,
+    startDate: string,
+    endDate: string,
+    employeeId?: string,
+  ): Promise<number> {
+    if (employeeId) {
+      const res = await this.db.execute(
+        `DELETE FROM work_schedule_cell_overrides
+         WHERE lower(trim(department)) = lower(trim(?))
+           AND employee_id = ?
+           AND work_date >= ? AND work_date <= ?`,
+        [department, employeeId, startDate, endDate],
+      );
+      return res.rowCount;
+    }
+    const res = await this.db.execute(
+      `DELETE FROM work_schedule_cell_overrides
+       WHERE lower(trim(department)) = lower(trim(?))
+         AND work_date >= ? AND work_date <= ?`,
+      [department, startDate, endDate],
+    );
+    return res.rowCount;
+  }
+
+  // ---- Week Locks ----
+  async findWeekLock(department: string, weekKey: string): Promise<WorkScheduleWeekLock | null> {
+    const r = await this.db.queryOne<{
+      id: string;
+      department: string;
+      week_key: string;
+      is_locked: number;
+      reason: string | null;
+      updated_by: string | null;
+      created_at: string;
+      updated_at: string;
+    }>(
+      `SELECT * FROM work_schedule_week_locks
+       WHERE lower(trim(department)) = lower(trim(?)) AND week_key = ?
+       LIMIT 1`,
+      [department, weekKey],
+    );
+    if (!r) return null;
+    return {
+      id: r.id,
+      department: r.department,
+      weekKey: r.week_key,
+      isLocked: Number(r.is_locked) === 1,
+      reason: r.reason ?? null,
+      updatedBy: r.updated_by ?? null,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  async upsertWeekLock(lock: WorkScheduleWeekLock): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO work_schedule_week_locks (
+         id, department, week_key, is_locked, reason, updated_by, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (department, week_key) DO UPDATE SET
+         is_locked = EXCLUDED.is_locked,
+         reason = EXCLUDED.reason,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        lock.id,
+        lock.department,
+        lock.weekKey,
+        lock.isLocked ? 1 : 0,
+        lock.reason,
+        lock.updatedBy,
+        lock.createdAt,
+        lock.updatedAt,
+      ],
+    );
   }
 }

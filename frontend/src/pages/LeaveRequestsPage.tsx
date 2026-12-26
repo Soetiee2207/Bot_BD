@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  Ban,
   CheckCircle2,
   CheckSquare,
   ChevronDown,
@@ -47,7 +48,6 @@ import { LeaveRequestDetailDialog } from '@/components/leave-requests/leave-requ
 import { LeaveRequestFormDialog } from '@/components/leave-requests/leave-request-form-dialog';
 import {
   formatLeaveDuration,
-  LEAVE_STATUS_OPTIONS,
   LEAVE_TYPE_OPTIONS,
   LeaveRequestStatusBadge,
 } from '@/components/leave-requests/leave-request-status-badge';
@@ -64,31 +64,39 @@ import type {
   LeaveRequestListParams,
 } from '@/types/leave-request.types';
 
-const PAGE_LIMIT = 20;
+const PAGE_LIMIT = 50;
 
-const PROCESSED_STATUS_OPTIONS = LEAVE_STATUS_OPTIONS.filter(
-  (opt) => opt.value !== 'PENDING'
-);
+type LeaveTabKey = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+function parseLeaveTab(raw: string | null): LeaveTabKey {
+  if (raw === 'approved') return 'approved';
+  if (raw === 'rejected') return 'rejected';
+  if (raw === 'cancelled') return 'cancelled';
+  return 'pending';
+}
 
 export function LeaveRequestsPage() {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [activeTab, setActiveTab] = useState<'pending' | 'approved'>(() =>
-    searchParams.get('tab') === 'approved' ? 'approved' : 'pending',
-  );
+  const [activeTab, setActiveTab] = useState<LeaveTabKey>(() => {
+    const t = searchParams.get('tab');
+    if (t === 'approved' && searchParams.get('status') === 'REJECTED') return 'rejected';
+    return parseLeaveTab(t);
+  });
   const [requests, setRequests] = useState<LeaveRequest[]>([]);
   const [departments, setDepartments] = useState<string[]>([]);
   const [positions, setPositions] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
-  const [pendingTotal, setPendingTotal] = useState<number | null>(null);
+  const [tabCounts, setTabCounts] = useState<{
+    pending: number;
+    approved: number;
+    rejected: number;
+    cancelled: number;
+  } | null>(null);
   const [page, setPage] = useState(1);
 
-  const [processedStatusFilter, setProcessedStatusFilter] = useState<LeaveStatus>(() => {
-    const s = searchParams.get('status');
-    return s === 'REJECTED' || s === 'APPROVED' ? s : 'APPROVED';
-  });
   const [exportStatusFilter, setExportStatusFilter] = useState<'all' | 'unexported' | 'exported'>(() => {
     const e = searchParams.get('exportStatus');
     return e === 'unexported' || e === 'exported' ? e : 'all';
@@ -112,9 +120,6 @@ export function LeaveRequestsPage() {
   useEffect(() => {
     const next = new URLSearchParams();
     if (activeTab !== 'pending') next.set('tab', activeTab);
-    if (activeTab === 'approved' && processedStatusFilter !== 'APPROVED') {
-      next.set('status', processedStatusFilter);
-    }
     if (exportStatusFilter !== 'all') next.set('exportStatus', exportStatusFilter);
     if (typeFilter !== 'all') next.set('type', typeFilter);
     if (departmentFilter !== 'all') next.set('department', departmentFilter);
@@ -125,7 +130,6 @@ export function LeaveRequestsPage() {
     setSearchParams(next, { replace: true });
   }, [
     activeTab,
-    processedStatusFilter,
     exportStatusFilter,
     typeFilter,
     departmentFilter,
@@ -190,7 +194,13 @@ export function LeaveRequestsPage() {
     setErrorMessage(null);
     try {
       const effectiveStatus: LeaveStatus =
-        activeTab === 'pending' ? 'PENDING' : processedStatusFilter;
+        activeTab === 'pending'
+          ? 'PENDING'
+          : activeTab === 'approved'
+            ? 'APPROVED'
+            : activeTab === 'rejected'
+              ? 'REJECTED'
+              : 'CANCELLED';
       const params: LeaveRequestListParams = {
         page,
         limit: PAGE_LIMIT,
@@ -220,16 +230,8 @@ export function LeaveRequestsPage() {
       setRequests(nextData);
       setTotal(nextTotal);
       setSelectedIds([]);
-      if (
-        activeTab === 'pending' &&
-        typeFilter === 'all' &&
-        departmentFilter === 'all' &&
-        positionFilter === 'all' &&
-        employeeFilter === 'all' &&
-        !fromDate &&
-        !toDate
-      ) {
-        setPendingTotal(nextTotal);
+      if (res.meta?.counts) {
+        setTabCounts(res.meta.counts);
       }
     } catch (error) {
       if (seq !== fetchSeqRef.current) return;
@@ -243,7 +245,6 @@ export function LeaveRequestsPage() {
   }, [
     activeTab,
     page,
-    processedStatusFilter,
     typeFilter,
     isSuperAdmin,
     departmentFilter,
@@ -259,7 +260,6 @@ export function LeaveRequestsPage() {
   }, [fetchRequests]);
 
   const hasActiveFilters =
-    (activeTab === 'approved' && processedStatusFilter !== 'APPROVED') ||
     (activeTab === 'approved' && exportStatusFilter !== 'all') ||
     typeFilter !== 'all' ||
     departmentFilter !== 'all' ||
@@ -269,7 +269,6 @@ export function LeaveRequestsPage() {
     toDate !== '';
 
   const handleClearFilters = () => {
-    setProcessedStatusFilter('APPROVED');
     setExportStatusFilter('all');
     setTypeFilter('all');
     setDepartmentFilter('all');
@@ -281,7 +280,7 @@ export function LeaveRequestsPage() {
   };
 
   const handleTabChange = (val: string) => {
-    const next = val === 'approved' ? 'approved' : 'pending';
+    const next = parseLeaveTab(val);
     setActiveTab(next);
     setSelectedIds([]);
     setPage(1);
@@ -300,6 +299,24 @@ export function LeaveRequestsPage() {
   const handleOpenEdit = (req: LeaveRequest) => {
     setEditingRequest(req);
     setFormOpen(true);
+  };
+
+  const handleCancelRequest = async (req: LeaveRequest) => {
+    const label = req.employee
+      ? `${req.employee.employeeCode} - ${req.employee.fullName}`
+      : req.employeeId;
+    const reason = window.prompt(
+      `Nhập lý do hủy đơn nghỉ của "${label}" (${req.startDate}):`,
+      'Quản trị viên hủy đơn',
+    );
+    if (reason === null) return;
+    try {
+      await leaveRequestService.cancel(req.id, reason.trim() || 'Quản trị viên hủy đơn');
+      toast.success('Đã hủy đơn và chuyển sang tab "Đã hủy".');
+      await fetchRequests();
+    } catch (error) {
+      toast.error(normalizeApiError(error).message);
+    }
   };
 
   const handleDeleteRequest = async (req: LeaveRequest) => {
@@ -412,9 +429,17 @@ export function LeaveRequestsPage() {
         <Tabs value={activeTab} onValueChange={handleTabChange}>
           <TabsList>
             <TabsTrigger value="pending">
-              Chưa được duyệt{pendingTotal !== null ? ` (${pendingTotal})` : ''}
+              Chờ duyệt{tabCounts ? ` (${tabCounts.pending})` : ''}
             </TabsTrigger>
-            <TabsTrigger value="approved">Đã được duyệt</TabsTrigger>
+            <TabsTrigger value="approved">
+              Đã duyệt{tabCounts ? ` (${tabCounts.approved})` : ''}
+            </TabsTrigger>
+            <TabsTrigger value="rejected">
+              Bị từ chối{tabCounts ? ` (${tabCounts.rejected})` : ''}
+            </TabsTrigger>
+            <TabsTrigger value="cancelled">
+              Đã hủy{tabCounts ? ` (${tabCounts.cancelled})` : ''}
+            </TabsTrigger>
           </TabsList>
         </Tabs>
 
@@ -497,43 +522,22 @@ export function LeaveRequestsPage() {
       {/* Filters Bar */}
       <div className="flex flex-wrap items-center gap-2">
         {activeTab === 'approved' && (
-          <>
-            <Select
-              value={processedStatusFilter}
-              onValueChange={(val: LeaveStatus) => {
-                setProcessedStatusFilter(val);
-                setPage(1);
-              }}
-            >
-              <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo trạng thái">
-                <SelectValue placeholder="Trạng thái" />
-              </SelectTrigger>
-              <SelectContent>
-                {PROCESSED_STATUS_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={exportStatusFilter}
-              onValueChange={(val: 'all' | 'unexported' | 'exported') => {
-                setExportStatusFilter(val);
-                setPage(1);
-              }}
-            >
-              <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo trạng thái xuất Excel">
-                <SelectValue placeholder="Trạng thái xuất" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">Tất cả trạng thái xuất</SelectItem>
-                <SelectItem value="unexported">Chưa xuất Excel</SelectItem>
-                <SelectItem value="exported">Đã xuất Excel</SelectItem>
-              </SelectContent>
-            </Select>
-          </>
+          <Select
+            value={exportStatusFilter}
+            onValueChange={(val: 'all' | 'unexported' | 'exported') => {
+              setExportStatusFilter(val);
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="w-44 bg-background" aria-label="Lọc theo trạng thái xuất Excel">
+              <SelectValue placeholder="Trạng thái xuất" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tất cả trạng thái xuất</SelectItem>
+              <SelectItem value="unexported">Chưa xuất Excel</SelectItem>
+              <SelectItem value="exported">Đã xuất Excel</SelectItem>
+            </SelectContent>
+          </Select>
         )}
 
         <Select
@@ -782,17 +786,22 @@ export function LeaveRequestsPage() {
                   <TableHead>Loại nghỉ</TableHead>
                   <TableHead>Thời gian nghỉ</TableHead>
                   <TableHead>Số lượng</TableHead>
-                  <TableHead>Lý do</TableHead>
-                  <TableHead>Ngày gửi</TableHead>
-                  <TableHead>Trạng thái</TableHead>
-                  <TableHead className="text-right">Thao tác</TableHead>
+                  <TableHead className="h-9 text-xs">Lý do</TableHead>
+                  {(activeTab === 'rejected' || activeTab === 'cancelled') && (
+                    <TableHead className="h-9 text-xs">
+                      {activeTab === 'rejected' ? 'Lý do từ chối / Người xử lý' : 'Lý do hủy / Người hủy'}
+                    </TableHead>
+                  )}
+                  <TableHead className="h-9 text-xs">Ngày gửi</TableHead>
+                  <TableHead className="h-9 text-xs">Trạng thái</TableHead>
+                  <TableHead className="h-9 text-xs text-right">Thao tác</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {requests.map((req) => (
-                  <TableRow key={req.id}>
+                  <TableRow key={req.id} className="text-xs">
                     {activeTab === 'pending' && (
-                      <TableCell>
+                      <TableCell className="py-1.5">
                         <input
                           type="checkbox"
                           className="h-4 w-4 cursor-pointer rounded border-input accent-primary"
@@ -802,41 +811,63 @@ export function LeaveRequestsPage() {
                         />
                       </TableCell>
                     )}
-                    <TableCell className="font-medium">
+                    <TableCell className="py-1.5 font-medium tabular-nums">
                       {req.employee?.employeeCode ?? '—'}
                     </TableCell>
-                    <TableCell>{req.employee?.fullName ?? req.employeeId}</TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
+                    <TableCell className="py-1.5 font-medium whitespace-nowrap">
+                      {req.employee?.fullName ?? req.employeeId}
+                    </TableCell>
+                    <TableCell className="py-1.5 text-[11px] text-muted-foreground whitespace-nowrap">
                       {req.employee?.position || '—'}
                     </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-1.5">
+                    <TableCell className="py-1.5">
+                      <div className="flex flex-wrap items-center gap-1">
                         <span className="font-medium">{req.leaveTypeLabel}</span>
                         {req.excelSymbol && (
-                          <Badge variant="outline" className="font-mono text-[11px] px-1.5 py-0">
+                          <Badge variant="outline" className="font-mono text-[10px] px-1 py-0">
                             {req.excelSymbol}
                           </Badge>
                         )}
                       </div>
                     </TableCell>
-                    <TableCell>
-                      <div className="text-sm">
+                    <TableCell className="py-1.5 tabular-nums whitespace-nowrap">
+                      <div>
                         {req.startDate === req.endDate
                           ? req.startDate
                           : `${req.startDate} → ${req.endDate}`}
                       </div>
-                      <div className="text-xs text-muted-foreground">{req.sessionLabel}</div>
+                      <div className="text-[10px] text-muted-foreground">{req.sessionLabel}</div>
                     </TableCell>
-                    <TableCell>{formatLeaveDuration(req)}</TableCell>
-                    <TableCell className="max-w-xs text-sm text-muted-foreground">
+                    <TableCell className="py-1.5 tabular-nums whitespace-nowrap">{formatLeaveDuration(req)}</TableCell>
+                    <TableCell className="py-1.5 max-w-[180px] text-muted-foreground">
                       <span className="line-clamp-2" title={req.reason ?? undefined}>
                         {req.reason?.trim() ? req.reason : '—'}
                       </span>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                    {activeTab === 'rejected' && (
+                      <TableCell className="py-1.5 max-w-[200px]">
+                        <div className="font-medium text-rose-700 line-clamp-2" title={req.rejectionReason ?? undefined}>
+                          {req.rejectionReason || '—'}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground">
+                          {req.decidedByName || 'Hệ thống'} · {formatShortDateTime(req.decidedAt)}
+                        </div>
+                      </TableCell>
+                    )}
+                    {activeTab === 'cancelled' && (
+                      <TableCell className="py-1.5 max-w-[200px]">
+                        <div className="font-medium text-slate-700 line-clamp-2" title={req.cancelReason ?? undefined}>
+                          {req.cancelReason || '—'}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground">
+                          {req.cancelledByName || 'Nhân viên (Zalo)'} · {formatShortDateTime(req.cancelledAt || req.updatedAt)}
+                        </div>
+                      </TableCell>
+                    )}
+                    <TableCell className="py-1.5 whitespace-nowrap text-[11px] text-muted-foreground tabular-nums">
                       {formatShortDateTime(req.createdAt)}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="py-1.5">
                       <div className="flex flex-col items-start gap-1">
                         <LeaveRequestStatusBadge status={req.status} />
                         {req.status === 'APPROVED' && (
@@ -875,35 +906,51 @@ export function LeaveRequestsPage() {
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="text-right">
-                      <div className="inline-flex items-center gap-1">
+                    <TableCell className="py-1.5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-0.5">
                         <Button
                           variant="ghost"
                           size="sm"
+                          className="h-7 px-2 text-xs"
                           onClick={() => handleOpenDetail(req.id)}
                           aria-label={`Xem chi tiết đơn ${req.id}`}
                         >
                           <Eye className="h-3.5 w-3.5" />
                           Xem
                         </Button>
+                        {activeTab !== 'cancelled' && activeTab !== 'rejected' && (
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 px-2 text-xs"
+                              onClick={() => handleOpenEdit(req)}
+                              aria-label={`Chỉnh sửa đơn ${req.id}`}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              Sửa
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-50 hover:text-amber-800"
+                              onClick={() => void handleCancelRequest(req)}
+                              aria-label={`Hủy đơn ${req.id}`}
+                              title="Hủy đơn (lưu lại ở tab Đã hủy và hoàn phép nếu đã duyệt)"
+                            >
+                              <Ban className="h-3.5 w-3.5" />
+                              Hủy
+                            </Button>
+                          </>
+                        )}
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => handleOpenEdit(req)}
-                          aria-label={`Chỉnh sửa đơn ${req.id}`}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          Sửa
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          className="h-7 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
                           onClick={() => void handleDeleteRequest(req)}
                           aria-label={`Xóa đơn ${req.id}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          Xóa
                         </Button>
                       </div>
                     </TableCell>

@@ -6,9 +6,15 @@ import { ForbiddenError, ValidationError } from '../shared/errors.js';
 import { parseOrThrow } from '../validators/common.js';
 import {
   uploadTemplateBodySchema,
+  workScheduleBatchCellsBodySchema,
+  workScheduleBulkFillBodySchema,
+  workScheduleCellBodySchema,
   workScheduleExportQuerySchema,
+  workScheduleImportWeekBodySchema,
+  workScheduleRowFillBodySchema,
   workScheduleSyncBodySchema,
   workScheduleTemplatesQuerySchema,
+  workScheduleWeekLockBodySchema,
   workScheduleWeekQuerySchema,
 } from '../validators/work-schedule.validators.js';
 
@@ -152,5 +158,149 @@ export class WorkScheduleController {
       .header('Content-Disposition', `attachment; filename="${file.fileName}"`)
       .header('Content-Length', String(file.buffer.length))
       .send(file.buffer);
+  };
+
+  setCell = async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = parseOrThrow(workScheduleCellBodySchema, request.body);
+    const fallbackDept = (await this.container.services.workSchedules.listTemplates())[0]?.department ?? 'BD';
+    const department = resolveDepartmentForAction(request, body.department, {
+      allowFallbackForSuperAdmin: true,
+      fallbackDepartment: fallbackDept,
+    });
+    const res = await this.container.services.workSchedules.setCellOverride(
+      {
+        department,
+        employeeId: body.employeeId,
+        workDate: body.workDate,
+        shiftCode: body.shiftCode,
+        cellNote: body.cellNote ?? null,
+        resetToTemplate: body.resetToTemplate,
+      },
+      request.actor!,
+    );
+    return reply.code(200).send({ data: res });
+  };
+
+  batchCells = async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = parseOrThrow(workScheduleBatchCellsBodySchema, request.body);
+    const fallbackDept = (await this.container.services.workSchedules.listTemplates())[0]?.department ?? 'BD';
+    const department = resolveDepartmentForAction(request, body.department, {
+      allowFallbackForSuperAdmin: true,
+      fallbackDepartment: fallbackDept,
+    });
+    const res = await this.container.services.workSchedules.batchSetCells(
+      {
+        department,
+        items: body.items,
+        shiftCode: body.shiftCode,
+        cellNote: body.cellNote ?? null,
+        resetToTemplate: body.resetToTemplate,
+      },
+      request.actor!,
+    );
+    return reply.code(200).send({ data: res });
+  };
+
+  rowFill = async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = parseOrThrow(workScheduleRowFillBodySchema, request.body);
+    const fallbackDept = (await this.container.services.workSchedules.listTemplates())[0]?.department ?? 'BD';
+    const department = resolveDepartmentForAction(request, body.department, {
+      allowFallbackForSuperAdmin: true,
+      fallbackDepartment: fallbackDept,
+    });
+    const res = await this.container.services.workSchedules.rowFill(
+      {
+        department,
+        employeeId: body.employeeId,
+        weekKey: body.weekKey,
+        mode: body.mode,
+        workShiftCode: body.workShiftCode,
+      },
+      request.actor!,
+    );
+    return reply.code(200).send({ data: res });
+  };
+
+  bulkFill = async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = parseOrThrow(workScheduleBulkFillBodySchema, request.body);
+    const fallbackDept = (await this.container.services.workSchedules.listTemplates())[0]?.department ?? 'BD';
+    const department = resolveDepartmentForAction(request, body.department, {
+      allowFallbackForSuperAdmin: true,
+      fallbackDepartment: fallbackDept,
+    });
+    const res = await this.container.services.workSchedules.bulkFill(
+      {
+        department,
+        weekKey: body.weekKey,
+        mode: body.mode,
+      },
+      request.actor!,
+    );
+    return reply.code(200).send({ data: res });
+  };
+
+  setWeekLock = async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = parseOrThrow(workScheduleWeekLockBodySchema, request.body);
+    const fallbackDept = (await this.container.services.workSchedules.listTemplates())[0]?.department ?? 'BD';
+    const department = resolveDepartmentForAction(request, body.department, {
+      allowFallbackForSuperAdmin: true,
+      fallbackDepartment: fallbackDept,
+    });
+    const res = await this.container.services.workSchedules.setWeekLock(
+      {
+        department,
+        weekKey: body.weekKey,
+        isLocked: body.isLocked,
+        reason: body.reason ?? null,
+      },
+      request.actor!,
+    );
+    return reply.code(200).send({ data: res });
+  };
+
+  listAuditLogs = async (request: FastifyRequest, reply: FastifyReply) => {
+    const q = request.query as Record<string, string | undefined>;
+    const fallbackDept = (await this.container.services.workSchedules.listTemplates())[0]?.department ?? 'BD';
+    const department = resolveDepartmentForAction(request, q.department, {
+      allowFallbackForSuperAdmin: true,
+      fallbackDepartment: fallbackDept,
+    });
+    const limit = q.limit ? Math.min(200, Math.max(10, Number(q.limit) || 100)) : 100;
+    const logs = await this.container.services.workSchedules.listAuditLogs(
+      department,
+      q.weekKey || undefined,
+      limit,
+    );
+    const admins = await this.container.repositories.admins.list();
+    const adminMap = new Map(admins.map((a) => [a.id, a.fullName]));
+    return reply.code(200).send({
+      data: logs.map((l) => ({
+        ...l,
+        adminName: l.adminId ? (adminMap.get(l.adminId) ?? l.adminId) : 'Hệ thống',
+      })),
+    });
+  };
+
+  importWeek = async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = parseOrThrow(workScheduleImportWeekBodySchema, request.body);
+    const fallbackDept = (await this.container.services.workSchedules.listTemplates())[0]?.department ?? 'BD';
+    const department = resolveDepartmentForAction(request, body.department, {
+      allowFallbackForSuperAdmin: true,
+      fallbackDepartment: fallbackDept,
+    });
+    const base64Clean = body.contentBase64.includes(',')
+      ? body.contentBase64.split(',').pop()!.trim()
+      : body.contentBase64.trim();
+    const buffer = Buffer.from(base64Clean, 'base64');
+    const res = await this.container.services.workSchedules.importWeekFromExcel(
+      {
+        department,
+        weekKey: body.weekKey,
+        fileName: body.fileName,
+        buffer,
+      },
+      request.actor!,
+    );
+    return reply.code(200).send({ data: res });
   };
 }

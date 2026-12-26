@@ -8,6 +8,7 @@ import { registerAdminUserRoutes } from './routes/admin-user.routes.js';
 import { registerAuthRoutes } from './routes/auth.routes.js';
 import { registerEmployeeRoutes } from './routes/employee.routes.js';
 import { registerHealthRoutes } from './routes/health.routes.js';
+import { registerLeaveLedgerRoutes } from './routes/leave-ledger.routes.js';
 import { registerLeaveRequestRoutes } from './routes/leave-request.routes.js';
 import { registerOvertimeRoutes } from './routes/overtime.routes.js';
 import { registerReportsRoutes } from './routes/reports.routes.js';
@@ -182,6 +183,7 @@ export async function buildApp(container: AppContainer): Promise<FastifyInstance
   registerAuthRoutes(app, container);
   registerAdminUserRoutes(app, container);
   registerEmployeeRoutes(app, container);
+  registerLeaveLedgerRoutes(app, container);
   registerLeaveRequestRoutes(app, container);
   registerOvertimeRoutes(app, container);
   registerReportsRoutes(app, container);

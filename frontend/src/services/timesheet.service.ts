@@ -76,6 +76,58 @@ export const timesheetService = {
     await apiClient.delete('/timesheets/cells', { params });
   },
 
+  async batchCells(payload: {
+    department?: string;
+    items: Array<{ employeeId: string; workDate: string }>;
+    overrideValue?: string;
+    sourceCode?: string | null;
+    note?: string | null;
+    resetToSchedule?: boolean;
+  }): Promise<{ updatedCount: number }> {
+    const res = await apiClient.post<{ data: { updatedCount: number } }>(
+      '/timesheets/batch-cells',
+      payload
+    );
+    return res.data.data;
+  },
+
+  async setLock(payload: {
+    department?: string;
+    periodKey: string;
+    isLocked: boolean;
+    note?: string | null;
+  }): Promise<{ isLocked: boolean; note: string | null }> {
+    const res = await apiClient.put<{ data: { isLocked: boolean; note: string | null } }>(
+      '/timesheets/lock',
+      payload
+    );
+    return res.data.data;
+  },
+
+  async listAuditLogs(params: {
+    department?: string;
+    limit?: number;
+  }): Promise<Array<{
+    id: string;
+    action: string;
+    adminName: string;
+    targetId: string | null;
+    details: Record<string, unknown> | null;
+    createdAt: string;
+  }>> {
+    const res = await apiClient.get<{
+      data: Array<{
+        id: string;
+        action: string;
+        adminName: string;
+        targetId: string | null;
+        details: Record<string, unknown> | null;
+        createdAt: string;
+      }>;
+    }>('/timesheets/audit-logs', { params });
+    return res.data.data;
+  },
+
   async downloadExcel(params: {
     department?: string;
     periodKey?: string;

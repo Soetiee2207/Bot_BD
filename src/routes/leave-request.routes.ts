@@ -25,5 +25,7 @@ export function registerLeaveRequestRoutes(app: FastifyInstance, container: AppC
     scope.patch('/api/leave-requests/:id/approve', controller.approve);
     scope.post('/api/leave-requests/:id/reject', controller.reject);
     scope.patch('/api/leave-requests/:id/reject', controller.reject);
+    scope.post('/api/leave-requests/:id/cancel', controller.cancel);
+    scope.patch('/api/leave-requests/:id/cancel', controller.cancel);
   });
 }

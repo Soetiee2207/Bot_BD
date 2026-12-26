@@ -61,6 +61,30 @@ const cellResetQuerySchema = z.object({
   workDate: isoDateSchema,
 });
 
+const batchCellsBodySchema = z.object({
+  department: z.string().trim().max(100).optional(),
+  items: z
+    .array(
+      z.object({
+        employeeId: z.string().trim().min(1).max(64),
+        workDate: isoDateSchema,
+      }),
+    )
+    .min(1, 'Vui lòng chọn ít nhất 1 ô.')
+    .max(500),
+  overrideValue: z.string().trim().max(20).optional(),
+  sourceCode: z.string().trim().max(40).nullish(),
+  note: z.string().trim().max(255).nullish(),
+  resetToSchedule: z.boolean().optional(),
+});
+
+const lockPeriodBodySchema = z.object({
+  department: z.string().trim().max(100).optional(),
+  periodKey: periodKeySchema,
+  isLocked: z.boolean(),
+  note: z.string().trim().max(255).nullish(),
+});
+
 function resolveDepartmentForTimesheet(
   request: FastifyRequest,
   requestedDepartment: string | undefined,
@@ -223,5 +247,66 @@ export class TimesheetController {
       .header('Content-Disposition', `attachment; filename="${file.fileName}"`)
       .header('Content-Length', String(file.buffer.length))
       .send(file.buffer);
+  };
+
+  batchCells = async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = parseOrThrow(batchCellsBodySchema, request.body);
+    const department = resolveDepartmentForTimesheet(
+      request,
+      body.department,
+      await this.pickDefaultDepartment(),
+    );
+    const res = await this.container.services.timesheets.batchSetCells(
+      {
+        department,
+        items: body.items,
+        overrideValue: body.overrideValue,
+        sourceCode: body.sourceCode ?? null,
+        note: body.note ?? null,
+        resetToSchedule: body.resetToSchedule,
+      },
+      request.actor!,
+    );
+    return reply.code(200).send({ data: res });
+  };
+
+  setLock = async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = parseOrThrow(lockPeriodBodySchema, request.body);
+    const department = resolveDepartmentForTimesheet(
+      request,
+      body.department,
+      await this.pickDefaultDepartment(),
+    );
+    const res = await this.container.services.timesheets.setPeriodLock(
+      {
+        department,
+        periodKey: body.periodKey,
+        isLocked: body.isLocked,
+        note: body.note ?? null,
+      },
+      request.actor!,
+    );
+    return reply.code(200).send({ data: res });
+  };
+
+  listAuditLogs = async (request: FastifyRequest, reply: FastifyReply) => {
+    const q = request.query as Record<string, string | undefined>;
+    const department = resolveDepartmentForTimesheet(
+      request,
+      q.department,
+      await this.pickDefaultDepartment(),
+    );
+    const logs = await this.container.services.timesheets.listAuditLogs(
+      department,
+      q.limit ? Math.min(200, Math.max(10, Number(q.limit) || 100)) : 100,
+    );
+    const admins = await this.container.repositories.admins.list();
+    const adminMap = new Map(admins.map((a) => [a.id, a.fullName]));
+    return reply.code(200).send({
+      data: logs.map((l) => ({
+        ...l,
+        adminName: l.adminId ? (adminMap.get(l.adminId) ?? l.adminId) : 'Hệ thống',
+      })),
+    });
   };
 }

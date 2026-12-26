@@ -39,10 +39,11 @@ export function LeaveRequestDetailDialog({
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const [confirmMode, setConfirmMode] = useState<'approve' | 'reject' | null>(null);
+  const [confirmMode, setConfirmMode] = useState<'approve' | 'reject' | 'cancel' | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
+  const [cancelReason, setCancelReason] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
-  const [processingAction, setProcessingAction] = useState<'approve' | 'reject' | null>(null);
+  const [processingAction, setProcessingAction] = useState<'approve' | 'reject' | 'cancel' | null>(null);
   const inFlightRef = useRef(false);
 
   const loadDetail = useCallback(async (id: string) => {
@@ -64,6 +65,7 @@ export function LeaveRequestDetailDialog({
     if (open && requestId) {
       setConfirmMode(null);
       setRejectionReason('');
+      setCancelReason('');
       setActionError(null);
       void loadDetail(requestId);
     }
@@ -71,6 +73,8 @@ export function LeaveRequestDetailDialog({
 
   const canDecide =
     detail !== null && (detail.status === 'PENDING' || detail.status === 'SUBMITTED');
+  const canCancel =
+    detail !== null && (detail.status === 'APPROVED' || detail.status === 'PENDING' || detail.status === 'SUBMITTED');
 
   const handleApprove = async () => {
     if (!detail || inFlightRef.current) return;
@@ -127,6 +131,29 @@ export function LeaveRequestDetailDialog({
         await loadDetail(detail.id);
         onUpdated?.();
       }
+    } finally {
+      inFlightRef.current = false;
+      setProcessingAction(null);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!detail || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setProcessingAction('cancel');
+    setActionError(null);
+
+    try {
+      await leaveRequestService.cancel(detail.id, cancelReason.trim() || undefined);
+      toast.success('Đã hủy đơn xin nghỉ và lưu vào tab "Đã hủy".');
+      setConfirmMode(null);
+      setCancelReason('');
+      await loadDetail(detail.id);
+      onUpdated?.();
+    } catch (error) {
+      const normalized = normalizeApiError(error);
+      setActionError(normalized.message);
+      toast.error(normalized.message);
     } finally {
       inFlightRef.current = false;
       setProcessingAction(null);
@@ -234,25 +261,47 @@ export function LeaveRequestDetailDialog({
               </>
             )}
 
-            {(detail.decidedAt || detail.decidedBy || detail.rejectionReason) && (
+            {(detail.decidedAt || detail.decidedBy || detail.rejectionReason || detail.cancelledAt || detail.cancelReason) && (
               <>
                 <Separator />
                 <div className="space-y-2 rounded-md border p-3">
                   <div className="text-xs font-medium text-foreground">Thông tin xử lý</div>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">Thời điểm xử lý</span>
-                    <span>{formatDateTime(detail.decidedAt)}</span>
-                  </div>
-                  {detail.decidedBy && (
+                  {detail.decidedAt && (
                     <div className="flex items-center justify-between text-xs">
-                      <span className="text-muted-foreground">Mã người xử lý</span>
-                      <span className="font-mono">{detail.decidedBy}</span>
+                      <span className="text-muted-foreground">Thời điểm xử lý</span>
+                      <span>{formatDateTime(detail.decidedAt)}</span>
+                    </div>
+                  )}
+                  {(detail.decidedByName || detail.decidedBy) && (
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-muted-foreground">Người xử lý</span>
+                      <span className="font-medium">{detail.decidedByName || detail.decidedBy}</span>
                     </div>
                   )}
                   {detail.rejectionReason && (
                     <div className="space-y-1 text-xs">
                       <span className="text-muted-foreground">Lý do từ chối</span>
                       <p className="text-destructive">{detail.rejectionReason}</p>
+                    </div>
+                  )}
+                  {detail.status === 'CANCELLED' && (
+                    <div className="space-y-1.5 border-t pt-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted-foreground">Thời điểm hủy</span>
+                        <span>{formatDateTime(detail.cancelledAt)}</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted-foreground">Người hủy</span>
+                        <span className="font-medium">
+                          {detail.cancelledByName || detail.cancelledBy || 'Nhân viên (Zalo)'}
+                        </span>
+                      </div>
+                      {detail.cancelReason && (
+                        <div>
+                          <span className="text-muted-foreground">Lý do hủy</span>
+                          <p className="mt-0.5 text-slate-700">{detail.cancelReason}</p>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -370,6 +419,48 @@ export function LeaveRequestDetailDialog({
                 </div>
               </div>
             )}
+            {canCancel && confirmMode === 'cancel' && (
+              <div className="rounded-md border border-slate-300 bg-slate-50 p-3 space-y-2">
+                <label
+                  htmlFor="cancelReason"
+                  className="block text-xs font-medium text-foreground"
+                >
+                  Lý do hủy đơn (tùy chọn)
+                </label>
+                <Input
+                  id="cancelReason"
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder="Nhập lý do hủy đơn (sẽ hoàn phép/giờ bù nếu đã duyệt)..."
+                  maxLength={500}
+                  disabled={processingAction !== null}
+                />
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={processingAction !== null}
+                    onClick={() => {
+                      setConfirmMode(null);
+                      setActionError(null);
+                    }}
+                  >
+                    Đóng
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={processingAction !== null}
+                    onClick={() => void handleCancel()}
+                  >
+                    {processingAction === 'cancel' && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    {processingAction === 'cancel' ? 'Đang hủy...' : 'Xác nhận hủy đơn'}
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -381,6 +472,20 @@ export function LeaveRequestDetailDialog({
           >
             Đóng
           </Button>
+          {!loading && !errorMessage && canCancel && detail?.status === 'APPROVED' && confirmMode === null && (
+            <Button
+              variant="outline"
+              className="text-rose-600 hover:text-rose-700"
+              disabled={processingAction !== null}
+              onClick={() => {
+                setActionError(null);
+                setConfirmMode('cancel');
+              }}
+            >
+              <X className="h-4 w-4" />
+              Hủy đơn
+            </Button>
+          )}
           {!loading && !errorMessage && canDecide && confirmMode === null && (
             <>
               <Button

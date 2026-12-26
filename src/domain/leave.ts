@@ -24,8 +24,8 @@ export type LeaveType = (typeof LEAVE_TYPES)[number];
 export const LEAVE_SESSIONS = ['MORNING', 'AFTERNOON', 'FULL_DAY'] as const;
 export type LeaveSession = (typeof LEAVE_SESSIONS)[number];
 
-/** The only four statuses allowed (confirmed business rule #10). */
-export const LEAVE_STATUSES = ['SUBMITTED', 'PENDING', 'APPROVED', 'REJECTED'] as const;
+/** Statuses allowed for leave requests (including CANCELLED for self-cancelled/admin-cancelled). */
+export const LEAVE_STATUSES = ['SUBMITTED', 'PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'] as const;
 export type LeaveStatus = (typeof LEAVE_STATUSES)[number];
 
 export const LEAVE_STATUS_LABELS: Record<LeaveStatus, string> = {
@@ -33,6 +33,7 @@ export const LEAVE_STATUS_LABELS: Record<LeaveStatus, string> = {
   PENDING: 'Đang chờ xử lý',
   APPROVED: 'Được chấp thuận',
   REJECTED: 'Bị từ chối',
+  CANCELLED: 'Đã hủy',
 };
 
 export const LEAVE_TYPE_LABELS: Record<LeaveType, string> = {

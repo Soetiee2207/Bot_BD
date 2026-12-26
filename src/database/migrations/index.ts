@@ -28,6 +28,7 @@ import { MIGRATION_025_SQL } from './025_export_tracking.js';
 import { MIGRATION_026_SQL } from './026_timesheet_override_source_code.js';
 import { MIGRATION_027_SQL } from './027_weekly_maintenance_reports.js';
 import { MIGRATION_028_SQL } from './028_relax_leave_reason_check.js';
+import { MIGRATION_029_SQL } from './029_cancelled_status_and_interactive_grids.js';
 
 export interface Migration {
   version: number;
@@ -66,6 +67,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 26, name: 'timesheet_override_source_code', sql: MIGRATION_026_SQL },
   { version: 27, name: 'weekly_maintenance_reports', sql: MIGRATION_027_SQL },
   { version: 28, name: 'relax_leave_reason_check', sql: MIGRATION_028_SQL, disableForeignKeys: true },
+  { version: 29, name: 'cancelled_status_and_interactive_grids', sql: MIGRATION_029_SQL, disableForeignKeys: true },
 ];
 
 export interface MigrationResult {

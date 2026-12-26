@@ -39,8 +39,13 @@ export interface LeaveRequest {
   status: LeaveStatus;
   statusLabel: string;
   decidedBy: string | null;
+  decidedByName?: string | null;
   decidedAt: string | null;
   rejectionReason: string | null;
+  cancelledBy?: string | null;
+  cancelledByName?: string | null;
+  cancelledAt?: string | null;
+  cancelReason?: string | null;
   exportedAt?: string | null;
   exportedBy?: string | null;
   exportedByName?: string | null;
@@ -71,5 +76,11 @@ export interface LeaveRequestListResponse {
     total: number;
     page: number;
     limit: number;
+    counts?: {
+      pending: number;
+      approved: number;
+      rejected: number;
+      cancelled: number;
+    };
   };
 }

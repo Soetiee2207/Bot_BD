@@ -17,6 +17,9 @@ const AttendancePage = lazy(() =>
 const EmployeesPage = lazy(() =>
   import('../pages/EmployeesPage').then((m) => ({ default: m.EmployeesPage })),
 );
+const LeaveLedgerPage = lazy(() =>
+  import('../pages/LeaveLedgerPage').then((m) => ({ default: m.LeaveLedgerPage })),
+);
 const LeaveRequestsPage = lazy(() =>
   import('../pages/LeaveRequestsPage').then((m) => ({ default: m.LeaveRequestsPage })),
 );
@@ -98,6 +101,10 @@ export const router = createBrowserRouter([
           {
             path: 'work-schedules',
             element: withSuspense(<WorkSchedulesPage />, 8),
+          },
+          {
+            path: 'leave-ledger',
+            element: withSuspense(<LeaveLedgerPage />, 8),
           },
           {
             path: 'timesheets',

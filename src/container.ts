@@ -58,6 +58,7 @@ import { AuthService } from './services/auth.service.js';
 import { EmployeeService } from './services/employee.service.js';
 import { LeaveApprovalService } from './services/leave-approval.service.js';
 import { LeaveBalanceService } from './services/leave-balance.service.js';
+import { LeaveLedgerService } from './services/leave-ledger.service.js';
 import { LeaveRequestService } from './services/leave-request.service.js';
 import { OvertimeService } from './services/overtime.service.js';
 import { TimesheetService } from './services/timesheet.service.js';
@@ -97,6 +98,7 @@ export interface AppContainer {
     auth: AuthService;
     adminUsers: AdminUserService;
     balances: LeaveBalanceService;
+    leaveLedger: LeaveLedgerService;
     employees: EmployeeService;
     leaveRequests: LeaveRequestService;
     approvals: LeaveApprovalService;
@@ -279,6 +281,15 @@ export function createContainer(
     backupService,
     templateStorage,
   );
+  const leaveLedger = new LeaveLedgerService(
+    db,
+    employeesRepo,
+    leaveRequestsRepo,
+    workSchedulesRepo,
+    workSchedules,
+    audit,
+    clock,
+  );
   const overtime = new OvertimeService(db, overtimeRepo, employeesRepo, audit, clock);
   const timesheets = new TimesheetService(
     db,
@@ -365,6 +376,11 @@ export function createContainer(
     const todayIso = todayIn(config.businessTimezone, clock.now());
     const currentWeek = getWorkScheduleWeekRangeForDate(todayIso);
     workReportsService.scheduleSyncForDateRange(currentWeek.weekStart, currentWeek.weekEnd);
+  });
+  // 3b) WorkSchedule direct cell edits -> auto-sync Timesheet + Daily Reports / Plans
+  workSchedules.setOnScheduleRangeChangedHook((department, startDate, endDate) => {
+    timesheets.scheduleDateRangeSync(department, startDate, endDate);
+    workReportsService.scheduleSyncForDateRange(startDate, endDate);
   });
   // 4) Employee created/updated/deleted -> sync WorkSchedule, Timesheet, and Daily Work Report / Plan
   employees.setOnEmployeeChangedHook((evt) => {
@@ -580,6 +596,7 @@ export function createContainer(
       auth,
       adminUsers,
       balances,
+      leaveLedger,
       employees,
       leaveRequests,
       approvals,

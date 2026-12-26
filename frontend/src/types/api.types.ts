@@ -11,7 +11,7 @@ export interface ApiErrorResponse {
   };
 }
 
-export type LeaveStatus = 'SUBMITTED' | 'PENDING' | 'APPROVED' | 'REJECTED';
+export type LeaveStatus = 'SUBMITTED' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
 export type LeaveType =
   | 'WEEKLY'
   | 'ANNUAL'

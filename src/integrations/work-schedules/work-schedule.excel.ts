@@ -101,6 +101,15 @@ export interface OvertimeCellSummary {
   }>;
 }
 
+export interface ManualScheduleCellOverride {
+  employeeId?: string | null;
+  employeeCode: string;
+  fullName: string;
+  workDate: string; // YYYY-MM-DD
+  shiftCode: string;
+  cellNote?: string | null;
+}
+
 export interface BuildWeeklyCopyParams {
   templateFilePath: string;
   parsedTemplate: ParsedWorkScheduleTemplate;
@@ -108,6 +117,7 @@ export interface BuildWeeklyCopyParams {
   approvedLeaves: ApprovedLeaveWithEmployee[];
   overtimeRecords?: ApprovedOvertimeWithEmployee[];
   hiddenTemplateRowNumbers?: number[];
+  manualCellOverrides?: ManualScheduleCellOverride[];
 }
 
 const OFFICE_THEME_COLORS: Record<number, string> = {
@@ -468,9 +478,66 @@ export const WORK_SCHEDULE_COLORS = {
   NT: { argb: 'FFA8DFBA', hex: '#A8DFBA' }, // xanh lá bạc hà dịu đúng ảnh chuẩn
   NP: { argb: 'FFF5B7C0', hex: '#F5B7C0' }, // hồng phấn đúng ảnh chuẩn
   NB: { argb: 'FFFFF2CC', hex: '#FFF2CC' }, // vàng kem đúng ảnh chuẩn
-  WORK: { argb: 'FFFFF2CC', hex: '#FFF2CC' }, // vàng kem cho ca làm việc thường (fallback)
+  L: { argb: 'FF92D050', hex: '#92D050' }, // xanh lá tươi cho nghỉ lễ L / 1/2L
+  HALF_A: { argb: 'FFF8CBAD', hex: '#F8CBAD' }, // cam đào nhạt cho 1/2A
+  WORK: { argb: 'FFFFFFFF', hex: '#FFFFFF' }, // trắng cho ca thường
+  WORK_G5: { argb: 'FFC5E0B4', hex: '#C5E0B4' }, // xanh nhạt cho G5-9
+  WORK_WARM: { argb: 'FFFFF2CC', hex: '#FFF2CC' }, // vàng kem cho G5
   OTHER_LEAVE: { argb: 'FFF5B7C0', hex: '#F5B7C0' }, // hồng phấn cho các loại nghỉ khác
 } as const;
+
+export function getWorkScheduleFillArgb(shiftCode: string): string {
+  const up = shiftCode.trim().toUpperCase().replace(/\s+/g, '');
+  if (!up) return 'FFFFFFFF';
+  if (up === 'NT' || up === '1/2NT') return WORK_SCHEDULE_COLORS.NT.argb;
+  if (up === 'L' || up === 'NL' || up === '1/2L' || up === '1/2L-C' || up === '1/2NL' || up === 'BL' || up === 'NBL') {
+    return WORK_SCHEDULE_COLORS.L.argb;
+  }
+  if (up === 'NP' || up === '1/2NP' || up === '1/2P' || up === 'P') return WORK_SCHEDULE_COLORS.NP.argb;
+  if (up.startsWith('NB') || up === 'BT' || up === 'NBT') return WORK_SCHEDULE_COLORS.NB.argb;
+  if (up === 'OL' || up === '1/2OL' || up === 'NKL' || up === '1/2NKL' || up === 'BH' || up === 'NBH' || up === 'TS' || up === 'NTS' || up === 'NO' || up === 'NỐ' || up === 'NCỐ') {
+    return WORK_SCHEDULE_COLORS.OTHER_LEAVE.argb;
+  }
+  if (up === '1/2A') return WORK_SCHEDULE_COLORS.HALF_A.argb;
+  if (up === 'G5-9') return WORK_SCHEDULE_COLORS.WORK_G5.argb;
+  if (up === 'G5') return WORK_SCHEDULE_COLORS.WORK_WARM.argb;
+  return WORK_SCHEDULE_COLORS.WORK.argb;
+}
+
+export function extractWeeklyImportDates(buffer: Buffer): Promise<{
+  parsed: ParsedWorkScheduleTemplate;
+  dates: string[];
+}> {
+  return (async () => {
+    const parsed = await parseWorkScheduleTemplate(buffer);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer as unknown as ExcelJS.Buffer);
+    const ws = workbook.getWorksheet(parsed.sheetName) ?? workbook.worksheets[0];
+    const dates: string[] = [];
+    if (ws && parsed.layout.dateRow !== parsed.layout.dayHeaderRow) {
+      for (const col of parsed.layout.dayCols) {
+        const cell = ws.getCell(parsed.layout.dateRow, col);
+        const val = cell.value;
+        if (val instanceof Date && !Number.isNaN(val.getTime())) {
+          dates.push(val.toISOString().slice(0, 10));
+        } else {
+          const text = extractCellText(cell);
+          const m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(text);
+          if (m) {
+            const d = String(Number(m[1])).padStart(2, '0');
+            const mo = String(Number(m[2])).padStart(2, '0');
+            const yRaw = m[3]!;
+            const y = yRaw.length === 2 ? `20${yRaw}` : yRaw;
+            dates.push(`${y}-${mo}-${d}`);
+          } else {
+            dates.push('');
+          }
+        }
+      }
+    }
+    return { parsed, dates };
+  })();
+}
 
 // Tuần chuẩn 21/12/2026 (Thứ 2) -> 27/12/2026 (Chủ nhật) = ISO week 2026-W52
 export const WEEKLY_NT_ROTATION_ANCHOR_MONDAY = '2026-12-21';
@@ -993,6 +1060,7 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
     approvedLeaves,
     overtimeRecords = [],
     hiddenTemplateRowNumbers = [],
+    manualCellOverrides = [],
   } = params;
 
   const workbook = new ExcelJS.Workbook();
@@ -1269,6 +1337,44 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
     });
   }
 
+  // Apply direct manual cell overrides on top (highest priority, matches web grid 1:1)
+  const manualOverridesByRowDay = new Map<string, ManualScheduleCellOverride>();
+  if (manualCellOverrides.length > 0) {
+    const rowByEmpId = new Map<string, ParsedWorkScheduleRow>();
+    const rowByCode = new Map<string, ParsedWorkScheduleRow>();
+    const rowByName = new Map<string, ParsedWorkScheduleRow>();
+    for (const row of parsedTemplate.rows) {
+      if (row.employeeId) rowByEmpId.set(row.employeeId, row);
+      if (!isNewEmployeePlaceholder(row.employeeCode)) {
+        rowByCode.set(normalizeEmployeeCodeKey(row.employeeCode), row);
+      }
+      const nameKey = normalizeEmployeeNameKey(row.fullName);
+      if (nameKey && !rowByName.has(nameKey)) rowByName.set(nameKey, row);
+    }
+    const dayIdxByDate = new Map<string, number>();
+    weekRange.dates.forEach((d, idx) => dayIdxByDate.set(d, idx));
+
+    for (const ov of manualCellOverrides) {
+      const dayIdx = dayIdxByDate.get(ov.workDate);
+      if (dayIdx === undefined) continue;
+      const row =
+        (ov.employeeId ? rowByEmpId.get(ov.employeeId) : undefined) ??
+        rowByCode.get(normalizeEmployeeCodeKey(ov.employeeCode)) ??
+        rowByName.get(normalizeEmployeeNameKey(ov.fullName));
+      if (!row) continue;
+
+      const colNum = layout.dayCols[dayIdx]!;
+      const cell = ws.getCell(row.rowNumber, colNum);
+      cell.value = ov.shiftCode;
+      setCellFill(cell, {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: getWorkScheduleFillArgb(ov.shiftCode) },
+      });
+      manualOverridesByRowDay.set(`${row.rowNumber}:${dayIdx}`, ov);
+    }
+  }
+
   // Append overtime hours (+Xh) to cells with overtime records on that date
   const overtimeByRowDay = buildOvertimeByRowDayMap(parsedTemplate, weekRange, overtimeRecords);
   for (const [key, ot] of overtimeByRowDay) {
@@ -1289,16 +1395,40 @@ export async function buildWeeklyScheduleCopy(params: BuildWeeklyCopyParams): Pr
     };
   }
 
-  // Update NB and NP weekly totals columns
+  // Update NB and NP weekly totals columns (recomputed from final cells so manual overrides count!)
   for (const row of parsedTemplate.rows) {
-    const totals = totalsByRow.get(row.rowNumber);
+    let finalNb = 0;
+    let finalNp = 0;
+    for (let dayIdx = 0; dayIdx < 7; dayIdx += 1) {
+      const colNum = layout.dayCols[dayIdx]!;
+      const raw = extractCellText(ws.getCell(row.rowNumber, colNum)).replace(/\s*\([^)]*\)\s*/g, '').trim().toUpperCase();
+      if (!raw) continue;
+      if (raw === 'NP') finalNp += 1;
+      else if (raw === '1/2NP' || raw === '1/2P') finalNp += 0.5;
+      else if (raw.startsWith('NB-')) {
+        const hrs = Number(raw.slice(3));
+        if (Number.isFinite(hrs) && hrs > 0) {
+          finalNb += hrs >= 8 ? 1 : 0.5;
+        } else {
+          finalNb += 1;
+        }
+      } else if (raw === 'NB') {
+        finalNb += 1;
+      } else if (raw === '1/2NB') {
+        finalNb += 0.5;
+      }
+    }
+    const baseTotals = totalsByRow.get(row.rowNumber);
+    const hasManualRowOverride = Array.from({ length: 7 }, (_, i) => manualOverridesByRowDay.has(`${row.rowNumber}:${i}`)).some(Boolean);
+    const showNb = hasManualRowOverride ? finalNb : (baseTotals?.totalNb ?? finalNb);
+    const showNp = hasManualRowOverride ? finalNp : (baseTotals?.totalNp ?? finalNp);
     if (layout.totalNbCol) {
       const nbCell = ws.getCell(row.rowNumber, layout.totalNbCol);
-      nbCell.value = totals && totals.totalNb > 0 ? totals.totalNb : null;
+      nbCell.value = showNb > 0 ? showNb : null;
     }
     if (layout.totalNpCol) {
       const npCell = ws.getCell(row.rowNumber, layout.totalNpCol);
-      npCell.value = totals && totals.totalNp > 0 ? totals.totalNp : null;
+      npCell.value = showNp > 0 ? showNp : null;
     }
   }
 

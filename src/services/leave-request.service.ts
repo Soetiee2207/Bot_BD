@@ -281,21 +281,33 @@ export class LeaveRequestService {
     return r;
   }
 
-  async list(rawQuery: unknown): Promise<{ items: LeaveRequest[]; total: number; page: number; limit: number }> {
+  async list(rawQuery: unknown): Promise<{
+    items: LeaveRequest[];
+    total: number;
+    page: number;
+    limit: number;
+    counts: { pending: number; approved: number; rejected: number; cancelled: number };
+  }> {
     const q = parseOrThrow(leaveListQuerySchema, rawQuery);
-    const { items, total } = await this.requests.list({
-      status: q.status as LeaveStatus | undefined,
+    const filterBase = {
       leaveType: q.leaveType,
       employeeId: q.employeeId,
       department: q.department || undefined,
       position: q.position || undefined,
       from: q.from,
       to: q.to,
-      exportStatus: q.exportStatus,
-      limit: q.limit,
-      offset: (q.page - 1) * q.limit,
-    });
-    return { items, total, page: q.page, limit: q.limit };
+    };
+    const [{ items, total }, counts] = await Promise.all([
+      this.requests.list({
+        ...filterBase,
+        status: q.status as LeaveStatus | undefined,
+        exportStatus: q.exportStatus,
+        limit: q.limit,
+        offset: (q.page - 1) * q.limit,
+      }),
+      this.requests.countByStatus(filterBase),
+    ]);
+    return { items, total, page: q.page, limit: q.limit, counts };
   }
 
   async exportApprovedExcel(
@@ -660,10 +672,13 @@ export class LeaveRequestService {
       const transitioned = await this.requests.transitionStatus({
         id: target.id,
         expectedStatus: target.status,
-        newStatus: 'REJECTED',
+        newStatus: 'CANCELLED',
         decidedBy: ctx.adminId,
         decidedAt: now,
-        rejectionReason: 'Nhân viên tự hủy đơn qua Zalo',
+        rejectionReason: null,
+        cancelledBy: ctx.adminId,
+        cancelledAt: now,
+        cancelReason: 'Nhân viên tự hủy đơn qua Zalo',
       });
 
       if (!transitioned) {
@@ -755,7 +770,7 @@ export class LeaveRequestService {
       const nextUnits = durationUnits(nextStartDate, nextEndDate, nextSession);
       const nextWeekKey = nextLeaveType === 'WEEKLY' ? isoWeekKey(nextStartDate) : null;
 
-      if (current.status !== 'REJECTED') {
+      if (current.status !== 'REJECTED' && current.status !== 'CANCELLED') {
         const conflicts = (
           await this.requests.findActiveOverlapping(current.employeeId, nextStartDate, nextEndDate)
         ).filter((r) => r.id !== id && sessionsOverlap(r.session, nextSession));
@@ -909,6 +924,79 @@ export class LeaveRequestService {
       await this.workSchedules?.scheduleLeaveSync(result.updated);
     }
     return result.updated;
+  }
+
+  async cancelByAdmin(id: string, reason: string | null | undefined, ctx: ActorContext): Promise<LeaveRequest> {
+    const result = await inAsyncTransaction(this.db, async () => {
+      const current = await this.requests.findById(id);
+      if (!current) {
+        throw new NotFoundError('Không tìm thấy đơn nghỉ.', 'LEAVE_REQUEST_NOT_FOUND');
+      }
+      if (current.status === 'CANCELLED') {
+        throw new ConflictError('Đơn nghỉ đã được hủy trước đó.', 'LEAVE_REQUEST_ALREADY_DECIDED');
+      }
+      if (current.status === 'REJECTED') {
+        throw new ConflictError('Đơn nghỉ đã bị từ chối, không thể hủy.', 'LEAVE_REQUEST_ALREADY_DECIDED');
+      }
+
+      const now = this.clock.now().toISOString();
+      const finalReason = reason?.trim() || 'Quản trị viên hủy đơn';
+      const transitioned = await this.requests.transitionStatus({
+        id: current.id,
+        expectedStatus: current.status,
+        newStatus: 'CANCELLED',
+        decidedBy: current.decidedBy ?? ctx.adminId,
+        decidedAt: current.decidedAt ?? now,
+        rejectionReason: null,
+        cancelledBy: ctx.adminId,
+        cancelledAt: now,
+        cancelReason: finalReason,
+      });
+      if (!transitioned) {
+        throw new ConflictError('Đơn nghỉ đã được cập nhật trước đó.', 'LEAVE_REQUEST_ALREADY_DECIDED');
+      }
+
+      if (current.status === 'APPROVED') {
+        if (current.leaveType === 'ANNUAL' && this.balances) {
+          const perYear = durationUnitsByYear(current.startDate, current.endDate, current.session);
+          for (const [year, units] of perYear) {
+            await this.balances.post(
+              current.employeeId,
+              year,
+              'ADJUSTMENT',
+              units,
+              `Hoàn phép năm do hủy đơn ${id} (${current.startDate} -> ${current.endDate})`,
+              ctx,
+              id,
+            );
+          }
+        }
+        if (current.leaveType === 'COMPENSATORY' && this.overtime) {
+          await this.overtime.refundOnLeaveCancel(current, ctx);
+        }
+      }
+
+      const cancelled = (await this.requests.findById(id))!;
+      await this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.LEAVE_REQUEST_CANCELLED,
+        { type: 'leave_request', id },
+        {
+          employeeId: current.employeeId,
+          leaveType: current.leaveType,
+          previousStatus: current.status,
+          startDate: current.startDate,
+          endDate: current.endDate,
+          cancelReason: finalReason,
+        },
+      );
+      return { previous: current, cancelled };
+    });
+
+    if (result.previous.status === 'APPROVED') {
+      await this.workSchedules?.scheduleLeaveSync(result.previous);
+    }
+    return result.cancelled;
   }
 
   async deleteByAdmin(id: string, ctx: ActorContext): Promise<LeaveRequest> {

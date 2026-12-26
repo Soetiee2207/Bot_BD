@@ -106,6 +106,14 @@ export const leaveRequestService = {
     return response.data.data;
   },
 
+  async cancel(id: string, reason?: string): Promise<LeaveRequest> {
+    const response = await apiClient.post<{ data: LeaveRequest }>(
+      `/leave-requests/${id}/cancel`,
+      { reason }
+    );
+    return response.data.data;
+  },
+
   async resetExport(ids: string[]): Promise<{ resetCount: number }> {
     const response = await apiClient.post<{ data: { resetCount: number } }>(
       '/leave-requests/reset-export',

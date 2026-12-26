@@ -54,7 +54,7 @@ import type { OvertimeRepository } from '../repositories/overtime.repository.js'
 import type { TimesheetRepository } from '../repositories/timesheet.repository.js';
 import type { WorkScheduleRepository } from '../repositories/work-schedule.repository.js';
 import type { Clock } from '../shared/clock.js';
-import { NotFoundError, ValidationError } from '../shared/errors.js';
+import { ForbiddenError, NotFoundError, ValidationError } from '../shared/errors.js';
 import { newId } from '../shared/ids.js';
 import { createLogger } from '../shared/logger.js';
 import { resolveExistingStoragePath } from '../shared/storage-paths.js';
@@ -74,6 +74,57 @@ function sanitizePathSegment(value: string): string {
 function isDefaultWeeklyOffCell(raw: string): boolean {
   const norm = stripVietnameseDiacritics(raw).replace(/\s+/g, ' ').trim().toUpperCase();
   return norm === 'NT' || norm === 'OFF' || norm === 'NGHI TUAN';
+}
+
+function mapWorkScheduleCodeToTimesheetCell(
+  rawShiftCode: string,
+  otHours: number,
+) {
+  const clean = rawShiftCode.trim();
+  const up = clean.toUpperCase().replace(/\s+/g, '');
+  const otTag = otHours > 0 ? `+${Math.round(otHours * 100) / 100}` : '';
+  const withOt = (base: string) => (otTag ? `${base} ${otTag}` : base);
+
+  if (up === 'L' || up === 'NL') {
+    return { symbol: withOt('L'), sourceCode: 'NL', workValue: 0, leaveValue: 0, holidayValue: 1 };
+  }
+  if (up === '1/2L' || up === '1/2NL' || up === '1/2L-C') {
+    return { symbol: withOt('1/2L'), sourceCode: up, workValue: 0.5, leaveValue: 0, holidayValue: 0.5 };
+  }
+  if (up === 'NP' || up === 'P') {
+    return { symbol: withOt('P'), sourceCode: 'NP', workValue: 0, leaveValue: 1, holidayValue: 0 };
+  }
+  if (up === '1/2NP' || up === '1/2P' || up === 'P1/2') {
+    return { symbol: withOt('1/2P'), sourceCode: '1/2NP', workValue: 0.5, leaveValue: 0.5, holidayValue: 0 };
+  }
+  if (up === 'NT' || up === '1/2NT') {
+    return { symbol: withOt('O'), sourceCode: up, workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (up === 'OL' || up === 'NKL' || up === 'BH' || up === 'NBH' || up === 'TS' || up === 'NTS' || up === 'NỐ' || up === 'NO' || up === 'NCỐ' || up === 'NCO') {
+    return { symbol: withOt('O'), sourceCode: clean.toUpperCase(), workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (up === '1/2OL' || up === '1/2NKL') {
+    return { symbol: withOt('1/2'), sourceCode: up, workValue: 0.5, leaveValue: 0, holidayValue: 0 };
+  }
+  if (up === 'BL' || up === 'NBL') {
+    return { symbol: 'BL', sourceCode: 'NBL', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (up === 'BT' || up === 'NBT') {
+    return { symbol: 'BT', sourceCode: 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (up === 'NB' || up === 'NBG') {
+    return { symbol: 'B', sourceCode: 'NBG', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  const nbMatch = /^NB[-\s]?(\d+(?:\.\d+)?)$/.exec(up);
+  if (nbMatch) {
+    const hrs = Number(nbMatch[1]);
+    const compTag = `-${Number.isInteger(hrs) ? hrs : hrs}`;
+    return { symbol: otTag ? `${compTag} ${otTag}` : compTag, sourceCode: `NB-${hrs}`, workValue: 1, leaveValue: 0, holidayValue: 0 };
+  }
+  if (up === '1/2A' || up === '1/2HC' || up === '1/2B' || up === '1/2') {
+    return { symbol: withOt('1/2'), sourceCode: clean.toUpperCase(), workValue: 0.5, leaveValue: 0, holidayValue: 0 };
+  }
+  return { symbol: otTag || '+', sourceCode: clean.toUpperCase(), workValue: 1, leaveValue: 0, holidayValue: 0 };
 }
 
 export interface TimesheetTemplateSummary {
@@ -98,6 +149,7 @@ export interface TimesheetDayCellView {
   isPastOrToday: boolean;
   isManualOverride: boolean;
   overrideNote: string | null;
+  scheduleCode?: string | null;
   overtimeHours: number;
   overtimeEntries: Array<{
     id: string;
@@ -154,6 +206,12 @@ export interface TimesheetPeriodViewResponse {
   companySummary: TimesheetCompanySummary;
   rows: TimesheetRowView[];
   lastSyncedAt: string | null;
+  lock?: {
+    isLocked: boolean;
+    note: string | null;
+    updatedAt: string | null;
+    updatedBy: string | null;
+  };
 }
 
 export class TimesheetService {
@@ -468,14 +526,24 @@ export class TimesheetService {
       otByEmpDate.set(key, list);
     }
 
-    // Fetch Manual Cell Overrides
-    const overrides = await this.timesheets.listOverridesForRange(
-      department,
-      period.startDate,
-      period.endDate,
-    );
+    // Fetch Manual Cell Overrides (Timesheet) + Direct WorkSchedule Cell Overrides
+    const [overrides, wsManualOverrides] = await Promise.all([
+      this.timesheets.listOverridesForRange(
+        department,
+        period.startDate,
+        period.endDate,
+      ),
+      this.workSchedules.listCellOverridesForRange(
+        department,
+        period.startDate,
+        period.endDate,
+      ),
+    ]);
     const overrideByEmpDate = new Map(
       overrides.map((o) => [`${o.employeeId}:${o.workDate}`, o]),
+    );
+    const wsOverrideByEmpDate = new Map(
+      wsManualOverrides.map((o) => [`${o.employeeId}:${o.workDate}`, o]),
     );
 
     // Pull default NT + weeklySwap flags from merged WorkSchedule (includes new employees & weekend rotation)
@@ -563,6 +631,7 @@ export class TimesheetService {
         const dayLeaves = empDateKey ? (leavesByEmpDate.get(empDateKey) ?? []) : [];
         const dayOt = empDateKey ? (otByEmpDate.get(empDateKey) ?? []) : [];
         const manualOv = empDateKey ? (overrideByEmpDate.get(empDateKey) ?? null) : null;
+        const wsOv = empDateKey ? (wsOverrideByEmpDate.get(empDateKey) ?? null) : null;
 
         const defaultIsWeeklyOff = matchKeys.some((k) =>
           defaultWeeklyOffKeys.has(`${k}:${d.date}`),
@@ -570,20 +639,41 @@ export class TimesheetService {
         const isSwappedWorkday = matchKeys.some((k) => swappedWorkdayKeys.has(`${k}:${d.date}`));
 
         const otSum = Math.round(dayOt.reduce((acc, r) => acc + r.hours, 0) * 100) / 100;
-        const computed = computeTimesheetCell({
-          isPastOrToday,
-          fillFutureWorkdays,
-          defaultIsWeeklyOff,
-          isSwappedWorkday,
-          approvedLeaves: dayLeaves.map((l) => ({
-            leaveType: l.request.leaveType,
-            session: l.request.session,
-            compHours: l.request.compHours,
-          })),
-          overtimeHours: otSum,
-          manualOverride: manualOv?.overrideValue ?? null,
-          manualSourceCode: manualOv?.sourceCode ?? null,
-        });
+        let computed;
+        if (manualOv) {
+          computed = computeTimesheetCell({
+            isPastOrToday,
+            fillFutureWorkdays,
+            defaultIsWeeklyOff,
+            isSwappedWorkday,
+            approvedLeaves: dayLeaves.map((l) => ({
+              leaveType: l.request.leaveType,
+              session: l.request.session,
+              compHours: l.request.compHours,
+            })),
+            overtimeHours: otSum,
+            manualOverride: manualOv.overrideValue,
+            manualSourceCode: manualOv.sourceCode,
+          });
+        } else if (wsOv && wsOv.shiftCode.trim()) {
+          const mapped = mapWorkScheduleCodeToTimesheetCell(wsOv.shiftCode, otSum);
+          computed = mapped;
+        } else {
+          computed = computeTimesheetCell({
+            isPastOrToday,
+            fillFutureWorkdays,
+            defaultIsWeeklyOff,
+            isSwappedWorkday,
+            approvedLeaves: dayLeaves.map((l) => ({
+              leaveType: l.request.leaveType,
+              session: l.request.session,
+              compHours: l.request.compHours,
+            })),
+            overtimeHours: otSum,
+            manualOverride: null,
+            manualSourceCode: null,
+          });
+        }
 
         if (manualOv) hasManualOverride = true;
 
@@ -609,7 +699,8 @@ export class TimesheetService {
           holidayValue: computed.holidayValue,
           isPastOrToday,
           isManualOverride: Boolean(manualOv),
-          overrideNote: manualOv?.note ?? null,
+          overrideNote: manualOv?.note ?? wsOv?.cellNote ?? null,
+          scheduleCode: wsOv?.shiftCode ?? null,
           overtimeHours: otSum,
           overtimeEntries: dayOt,
           leaves: dayLeaves.map((l) => ({
@@ -679,10 +770,10 @@ export class TimesheetService {
       parsedTemplate: parsed,
       fillFutureWorkdays: params.fillFutureWorkdays,
     });
-    const periodRec = await this.timesheets.findPeriod(
-      tpl?.department ?? params.department,
-      period.periodKey,
-    );
+    const [periodRec, lockRec] = await Promise.all([
+      this.timesheets.findPeriod(tpl?.department ?? params.department, period.periodKey),
+      this.timesheets.findPeriodLock(tpl?.department ?? params.department, period.periodKey),
+    ]);
 
     let matchCount = 0;
     let mismatchCount = 0;
@@ -727,6 +818,12 @@ export class TimesheetService {
       },
       rows,
       lastSyncedAt: periodRec?.lastSyncedAt ?? null,
+      lock: {
+        isLocked: lockRec?.isLocked ?? false,
+        note: lockRec?.note ?? null,
+        updatedAt: lockRec?.updatedAt ?? null,
+        updatedBy: lockRec?.updatedBy ?? null,
+      },
     };
   }
 
@@ -830,6 +927,19 @@ export class TimesheetService {
     return { buffer: res.buffer, fileName: res.fileName };
   }
 
+  private async assertDateNotLocked(department: string, workDate: string): Promise<void> {
+    const pKeys = listTimesheetPeriodKeysForRange(workDate, workDate);
+    for (const pk of pKeys) {
+      const lock = await this.timesheets.findPeriodLock(department, pk);
+      if (lock?.isLocked) {
+        throw new ForbiddenError(
+          `Kỳ chấm công ${pk} đã chốt sổ.${lock.note ? ` (${lock.note})` : ''}`,
+          'TIMESHEET_PERIOD_LOCKED',
+        );
+      }
+    }
+  }
+
   async setCellOverride(
     params: {
       department: string;
@@ -841,6 +951,7 @@ export class TimesheetService {
     },
     ctx: ActorContext,
   ): Promise<void> {
+    await this.assertDateNotLocked(params.department.trim(), params.workDate);
     const emp = await this.employees.findById(params.employeeId);
     if (!emp) {
       throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
@@ -893,6 +1004,7 @@ export class TimesheetService {
     params: { department: string; employeeId: string; workDate: string },
     ctx: ActorContext,
   ): Promise<void> {
+    await this.assertDateNotLocked(params.department.trim(), params.workDate);
     await inAsyncTransaction(this.db, async () => {
       await this.timesheets.deleteCellOverride(
         params.department.trim(),
@@ -907,6 +1019,131 @@ export class TimesheetService {
       );
     });
     this.scheduleDateRangeSync(params.department.trim(), params.workDate, params.workDate);
+  }
+
+  async batchSetCells(
+    params: {
+      department: string;
+      items: Array<{ employeeId: string; workDate: string }>;
+      overrideValue?: string;
+      sourceCode?: string | null;
+      note?: string | null;
+      resetToSchedule?: boolean;
+    },
+    ctx: ActorContext,
+  ): Promise<{ updatedCount: number }> {
+    const dept = params.department.trim();
+    const uniqueDates = new Set(params.items.map((i) => i.workDate));
+    for (const d of uniqueDates) {
+      await this.assertDateNotLocked(dept, d);
+    }
+
+    let computed: ReturnType<typeof evaluateManualTimesheetSymbol> | null = null;
+    if (!params.resetToSchedule) {
+      const rawVal = (params.overrideValue ?? '').trim();
+      if (!rawVal) {
+        throw new ValidationError('Ký hiệu chấm công không được để trống.');
+      }
+      try {
+        computed = evaluateManualTimesheetSymbol(rawVal, params.sourceCode);
+      } catch (err) {
+        throw new ValidationError(
+          err instanceof Error ? err.message : 'Ký hiệu chấm công không hợp lệ.',
+        );
+      }
+    }
+
+    const now = this.clock.now().toISOString();
+    let updatedCount = 0;
+
+    await inAsyncTransaction(this.db, async () => {
+      for (const it of params.items) {
+        if (params.resetToSchedule || !computed) {
+          await this.timesheets.deleteCellOverride(dept, it.employeeId, it.workDate);
+        } else {
+          await this.timesheets.upsertCellOverride({
+            id: newId(),
+            department: dept,
+            employeeId: it.employeeId,
+            workDate: it.workDate,
+            overrideValue: computed.symbol,
+            sourceCode: computed.sourceCode,
+            note: params.note?.trim() || null,
+            updatedBy: ctx.adminId,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        updatedCount += 1;
+      }
+
+      await this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.TIMESHEET_BATCH_UPDATED,
+        { type: 'timesheet_batch', id: dept },
+        {
+          department: dept,
+          overrideValue: computed?.symbol ?? '(RESET)',
+          sourceCode: computed?.sourceCode ?? null,
+          count: updatedCount,
+        },
+      );
+    });
+
+    const sortedDates = [...uniqueDates].sort();
+    if (sortedDates.length > 0) {
+      this.scheduleDateRangeSync(dept, sortedDates[0]!, sortedDates[sortedDates.length - 1]!);
+    }
+    return { updatedCount };
+  }
+
+  async setPeriodLock(
+    params: {
+      department: string;
+      periodKey: string;
+      isLocked: boolean;
+      note?: string | null;
+    },
+    ctx: ActorContext,
+  ): Promise<{ isLocked: boolean; note: string | null }> {
+    const dept = params.department.trim();
+    const period = this.resolvePeriod({ periodKey: params.periodKey });
+    const now = this.clock.now().toISOString();
+    const note = params.note?.trim() || null;
+
+    await this.timesheets.upsertPeriodLock({
+      id: newId(),
+      department: dept,
+      periodKey: period.periodKey,
+      isLocked: params.isLocked,
+      note,
+      updatedBy: ctx.adminId,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await this.audit.record(
+      ctx,
+      AUDIT_ACTIONS.TIMESHEET_PERIOD_LOCKED,
+      { type: 'timesheet_period', id: `${dept}:${period.periodKey}` },
+      { department: dept, periodKey: period.periodKey, isLocked: params.isLocked, note },
+    );
+
+    return { isLocked: params.isLocked, note };
+  }
+
+  async listAuditLogs(department: string, limit = 100) {
+    const all = await this.audit.list({ limit: Math.min(300, Math.max(20, limit * 2)) });
+    return all
+      .filter((l) => {
+        if (!l.action.startsWith('TIMESHEET_')) return false;
+        const d = l.details as Record<string, unknown> | null;
+        if (department && d?.department && String(d.department).toLowerCase() !== department.toLowerCase()) {
+          return false;
+        }
+        return true;
+      })
+      .slice(0, limit);
   }
 
   async syncDateRange(department: string, fromDate: string, toDate: string): Promise<void> {

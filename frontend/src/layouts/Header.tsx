@@ -27,6 +27,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/leave-requests': 'Duyệt xin nghỉ',
   '/today-leaves': 'Tình hình nghỉ',
   '/work-schedules': 'Lịch làm việc',
+  '/leave-ledger': 'Bảng phép năm',
   '/timesheets': 'Bảng chấm công',
   '/work-reports': 'Báo cáo & Kế hoạch công việc',
   '/overtime': 'Tăng ca & Giờ nghỉ bù',

@@ -91,6 +91,7 @@ export async function buildWeeklyExcelBuffer(input: WeeklyExcelInput): Promise<B
     PENDING: 0,
     APPROVED: 0,
     REJECTED: 0,
+    CANCELLED: 0,
   };
   const typeCounts = Object.fromEntries(LEAVE_TYPES.map((t) => [t, 0])) as Record<LeaveType, number>;
   for (const r of requests) {

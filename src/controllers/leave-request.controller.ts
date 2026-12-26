@@ -22,7 +22,7 @@ export class LeaveRequestController {
           ? { department: scope }
           : request.query;
 
-    const { items, total, page, limit } = await this.container.services.leaveRequests.list(rawQuery);
+    const { items, total, page, limit, counts } = await this.container.services.leaveRequests.list(rawQuery);
     const adminNamesById = new Map(
       (await this.container.repositories.admins.list()).map((a) => [a.id, a.fullName]),
     );
@@ -36,7 +36,7 @@ export class LeaveRequestController {
     }
     return reply.code(200).send({
       data,
-      meta: { total, page, limit },
+      meta: { total, page, limit, counts },
     });
   };
 
@@ -84,9 +84,12 @@ export class LeaveRequestController {
     const emp = await this.container.repositories.employees.findById(req.employeeId);
     assertDepartmentAccess(request, emp?.department);
     const txs = await this.container.repositories.balances.listTransactionsForRequest(req.id);
+    const adminNamesById = new Map(
+      (await this.container.repositories.admins.list()).map((a) => [a.id, a.fullName]),
+    );
     return reply.code(200).send({
       data: {
-        ...presentLeaveRequest(req, emp),
+        ...presentLeaveRequest(req, emp, adminNamesById),
         transactions: txs.map(presentTransaction),
       },
     });
@@ -152,6 +155,36 @@ export class LeaveRequestController {
     const updated = await this.container.services.leaveRequests.updateByAdmin(id, request.body, request.actor!);
     return reply.code(200).send({
       data: presentLeaveRequest(updated, emp),
+    });
+  };
+
+  cancel = async (request: FastifyRequest, reply: FastifyReply) => {
+    const { id } = parseOrThrow(idParamSchema, request.params);
+    const current = await this.container.services.leaveRequests.getById(id);
+    const currentEmp = await this.container.repositories.employees.findById(current.employeeId);
+    assertDepartmentAccess(request, currentEmp?.department);
+
+    const bodyObj =
+      typeof request.body === 'object' && request.body !== null
+        ? (request.body as Record<string, unknown>)
+        : {};
+    const reason =
+      typeof bodyObj.reason === 'string'
+        ? bodyObj.reason
+        : typeof bodyObj.cancelReason === 'string'
+          ? bodyObj.cancelReason
+          : null;
+
+    const cancelled = await this.container.services.leaveRequests.cancelByAdmin(
+      id,
+      reason,
+      request.actor!,
+    );
+    const adminNamesById = new Map(
+      (await this.container.repositories.admins.list()).map((a) => [a.id, a.fullName]),
+    );
+    return reply.code(200).send({
+      data: presentLeaveRequest(cancelled, currentEmp, adminNamesById),
     });
   };
 

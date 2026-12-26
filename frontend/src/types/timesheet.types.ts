@@ -58,6 +58,7 @@ export interface TimesheetDayCell {
   isPastOrToday: boolean;
   isManualOverride: boolean;
   overrideNote: string | null;
+  scheduleCode?: string | null;
   overtimeHours: number;
   overtimeEntries: Array<{
     id: string;
@@ -130,6 +131,12 @@ export interface TimesheetPeriodViewResponse {
   companySummary: TimesheetCompanySummary;
   rows: TimesheetRow[];
   lastSyncedAt: string | null;
+  lock?: {
+    isLocked: boolean;
+    note: string | null;
+    updatedAt: string | null;
+    updatedBy: string | null;
+  };
 }
 
 export interface BackupFileInfo {
