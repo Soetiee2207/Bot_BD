@@ -44,6 +44,7 @@ export function OverviewPage() {
 
   const [loading, setLoading] = useState(true);
   const [totalEmployees, setTotalEmployees] = useState(0);
+  const [empTeamMap, setEmpTeamMap] = useState<Map<string, { teamName: string | null; position: string | null }>>(() => new Map());
   const [pendingLeaveCount, setPendingLeaveCount] = useState(0);
   const [pendingOtCount, setPendingOtCount] = useState(0);
   const [workingToday, setWorkingToday] = useState(0);
@@ -56,18 +57,23 @@ export function OverviewPage() {
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {
-      const [empRes, pendingRes, otRes, todayRes, recentRes, weekRes, rulesBundle] =
+      const [allEmps, pendingRes, otRes, todayRes, recentRes, weekRes, rulesBundle] =
         await Promise.all([
-          employeeService.list({ page: 1, limit: 1, isActive: 'true' }),
+          employeeService.listAll({ isActive: 'true' }),
           leaveRequestService.list({ page: 1, limit: 1, status: 'PENDING' }),
           overtimeService.list({ page: 1, limit: 1, status: 'PENDING' }).catch(() => ({ meta: { total: 0 } })),
-          leaveRequestService.list({ page: 1, limit: 30, status: 'APPROVED', from: todayVn, to: todayVn }),
+          leaveRequestService.list({ page: 1, limit: 100, status: 'APPROVED', from: todayVn, to: todayVn }),
           leaveRequestService.list({ page: 1, limit: 6 }),
           workScheduleService.getWeek({ department, date: todayVn }).catch(() => null),
           shiftRuleService.getBundle(department).catch(() => null),
         ]);
 
-      setTotalEmployees(empRes.meta.total);
+      setTotalEmployees(allEmps.length);
+      const tMap = new Map<string, { teamName: string | null; position: string | null }>();
+      for (const e of allEmps) {
+        tMap.set(e.id, { teamName: e.teamName, position: e.position });
+      }
+      setEmpTeamMap(tMap);
       setPendingLeaveCount(pendingRes.meta.total);
       setPendingOtCount(otRes.meta.total);
       setTodayLeaves(todayRes.data);
@@ -114,6 +120,22 @@ export function OverviewPage() {
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  const groupedTodayLeaves = useMemo(() => {
+    const groups = new Map<string, LeaveRequest[]>();
+    for (const r of todayLeaves) {
+      const meta = empTeamMap.get(r.employeeId);
+      const teamLabel =
+        meta?.teamName?.trim() ||
+        r.employee?.position?.trim() ||
+        meta?.position?.trim() ||
+        'Chưa phân tổ';
+      const list = groups.get(teamLabel) ?? [];
+      list.push(r);
+      groups.set(teamLabel, list);
+    }
+    return Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0], 'vi'));
+  }, [todayLeaves, empTeamMap]);
 
   const stats = [
     {
@@ -222,27 +244,46 @@ export function OverviewPage() {
             ) : todayLeaves.length === 0 ? (
               <div className="p-4"><EmptyState title="Không có đơn nghỉ duyệt hôm nay" description="Kiểm tra thêm tab Tình hình hôm nay để xem ca nghỉ tuần (NT) trên lịch." /></div>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow className="text-[11px]">
-                    <TableHead>Nhân viên</TableHead>
-                    <TableHead>Loại nghỉ</TableHead>
-                    <TableHead>Buổi</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {todayLeaves.map((r) => (
-                    <TableRow key={r.id} className="text-xs">
-                      <TableCell className="py-1.5 font-medium">
-                        {r.employee?.fullName ?? r.employeeId}
-                        <span className="ml-1.5 font-mono text-[10px] text-slate-400">{r.employee?.employeeCode}</span>
-                      </TableCell>
-                      <TableCell className="py-1.5"><Badge variant="outline" className="text-[10px]">{r.leaveTypeLabel}</Badge></TableCell>
-                      <TableCell className="py-1.5 text-slate-600">{r.sessionLabel}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+              <div className="divide-y divide-pink-100">
+                {groupedTodayLeaves.map(([teamName, items]) => (
+                  <div key={teamName}>
+                    <div className="flex items-center justify-between bg-pink-50/80 px-4 py-1.5 text-[11px] font-bold text-pink-900 border-b border-pink-100">
+                      <span>{teamName}</span>
+                      <Badge variant="outline" className="border-pink-300 bg-white text-pink-700 text-[10px] px-1.5 py-0">
+                        {items.length} người nghỉ
+                      </Badge>
+                    </div>
+                    <Table>
+                      <TableBody>
+                        {items.map((r) => {
+                          const pos = r.employee?.position || empTeamMap.get(r.employeeId)?.position || '';
+                          return (
+                            <TableRow key={r.id} className="text-xs hover:bg-pink-50/40">
+                              <TableCell className="py-1.5 pl-4">
+                                <div className="font-medium text-slate-900">
+                                  {r.employee?.fullName ?? r.employeeId}
+                                  <span className="ml-1.5 font-mono text-[10px] text-slate-400">{r.employee?.employeeCode}</span>
+                                </div>
+                                {pos && pos !== teamName && (
+                                  <div className="text-[10px] text-slate-400">{pos}</div>
+                                )}
+                              </TableCell>
+                              <TableCell className="py-1.5 w-32">
+                                <Badge variant="outline" className="border-pink-200 bg-white text-pink-700 text-[10px]">
+                                  {r.leaveTypeLabel}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="py-1.5 w-20 text-right pr-4 text-slate-600 whitespace-nowrap">
+                                {r.sessionLabel}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+                ))}
+              </div>
             )}
           </CardContent>
         </Card>

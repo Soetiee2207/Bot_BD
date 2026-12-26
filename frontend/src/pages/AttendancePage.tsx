@@ -22,6 +22,7 @@ import { getTodayVietnamDate } from '@/lib/date-vn';
 import { getScheduleCellClass } from '@/lib/grid-colors';
 import { evaluateShift, SHIFT_CATEGORY_LABELS } from '@/lib/shift-formula';
 import { normalizeApiError } from '@/services/api.client';
+import { employeeService } from '@/services/employee.service';
 import { leaveRequestService } from '@/services/leave-request.service';
 import { shiftRuleService } from '@/services/shift-rule.service';
 import { workScheduleService } from '@/services/work-schedule.service';
@@ -54,6 +55,7 @@ export function AttendancePage() {
 
   const [roster, setRoster] = useState<RosterEntry[]>([]);
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
+  const [empTeamMap, setEmpTeamMap] = useState<Map<string, string>>(() => new Map());
   const [extraLunch, setExtraLunch] = useState(0);
   const [extraDinner, setExtraDinner] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -63,15 +65,21 @@ export function AttendancePage() {
     setLoading(true);
     setErrorMessage(null);
     try {
-      const [weekRes, rulesBundle, leaveRes] = await Promise.all([
+      const [weekRes, rulesBundle, leaveRes, allEmps] = await Promise.all([
         workScheduleService.getWeek({ department, date: selectedDate }),
         shiftRuleService.getBundle(department).catch(() => null),
         leaveRequestService.listAll({ status: 'APPROVED', from: selectedDate, to: selectedDate }),
+        employeeService.listAll({ isActive: 'true' }).catch(() => []),
       ]);
       const rules: DepartmentShiftRule[] = rulesBundle?.rules ?? [];
       setExtraLunch(rulesBundle?.config.extraLunchPerDay ?? 0);
       setExtraDinner(rulesBundle?.config.extraDinnerPerDay ?? 0);
       setLeaves(leaveRes.items);
+      const tMap = new Map<string, string>();
+      for (const e of allEmps) {
+        tMap.set(e.id, e.teamName?.trim() || e.position?.trim() || 'Chưa phân tổ');
+      }
+      setEmpTeamMap(tMap);
 
       if (weekRes.hasTemplate) {
         const dayIdx = weekRes.weekRange.dates.indexOf(selectedDate);
@@ -141,6 +149,17 @@ export function AttendancePage() {
       );
     });
   }, [roster, rosterFilter, searchQuery]);
+
+  const groupedLeaves = useMemo(() => {
+    const groups = new Map<string, LeaveRequest[]>();
+    for (const l of leaves) {
+      const label = empTeamMap.get(l.employeeId) || l.employee?.position?.trim() || 'Chưa phân tổ';
+      const list = groups.get(label) ?? [];
+      list.push(l);
+      groups.set(label, list);
+    }
+    return Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0], 'vi'));
+  }, [leaves, empTeamMap]);
 
   const handleCopyZalo = async () => {
     const offNames = roster
@@ -316,28 +335,31 @@ export function AttendancePage() {
             <EmptyState title="Không có đơn nghỉ đã duyệt trong ngày này" description="Các ca nghỉ tuần (NT) hoặc nghỉ lễ xếp trực tiếp trên lịch vẫn hiển thị đầy đủ ở tab Quân số." />
           </div>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow className="text-[11px] bg-slate-50">
-                <TableHead>Mã NV</TableHead>
-                <TableHead>Nhân viên</TableHead>
-                <TableHead>Loại nghỉ</TableHead>
-                <TableHead>Buổi</TableHead>
-                <TableHead>Lý do</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {leaves.map((l) => (
-                <TableRow key={l.id} className="text-xs">
-                  <TableCell className="py-1.5 font-mono">{l.employee?.employeeCode ?? '—'}</TableCell>
-                  <TableCell className="py-1.5 font-medium">{l.employee?.fullName ?? l.employeeId}</TableCell>
-                  <TableCell className="py-1.5"><Badge variant="outline">{l.leaveTypeLabel}</Badge></TableCell>
-                  <TableCell className="py-1.5">{l.sessionLabel}</TableCell>
-                  <TableCell className="py-1.5 text-slate-600">{l.reason || '—'}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <div className="divide-y divide-pink-100">
+            {groupedLeaves.map(([teamName, items]) => (
+              <div key={teamName}>
+                <div className="flex items-center justify-between bg-pink-50 px-4 py-1.5 text-xs font-bold text-pink-900 border-b border-pink-100">
+                  <span>{teamName}</span>
+                  <Badge variant="outline" className="border-pink-300 bg-white text-pink-700 text-[10px]">
+                    {items.length} người nghỉ
+                  </Badge>
+                </div>
+                <Table>
+                  <TableBody>
+                    {items.map((l) => (
+                      <TableRow key={l.id} className="text-xs hover:bg-pink-50/40">
+                        <TableCell className="py-1.5 font-mono w-24">{l.employee?.employeeCode ?? '—'}</TableCell>
+                        <TableCell className="py-1.5 font-medium w-48">{l.employee?.fullName ?? l.employeeId}</TableCell>
+                        <TableCell className="py-1.5 w-36"><Badge variant="outline" className="border-pink-200 text-pink-700">{l.leaveTypeLabel}</Badge></TableCell>
+                        <TableCell className="py-1.5 w-24">{l.sessionLabel}</TableCell>
+                        <TableCell className="py-1.5 text-slate-600">{l.reason || '—'}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </div>
