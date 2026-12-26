@@ -918,10 +918,10 @@ export function WorkSchedulesPage() {
           />
         ) : (
           <table className="w-full border-collapse text-[11px]">
-            <thead className="sticky top-0 z-20 bg-emerald-50 text-[10px] font-bold uppercase text-slate-700 shadow-[0_1px_0_#cbd5e1]">
+            <thead className="sticky top-0 z-20 bg-pink-50 text-[10px] font-bold uppercase text-rose-950 shadow-[0_1px_0_#f9a8d4]">
               <tr>
-                <th className="sticky left-0 z-30 w-9 border-r border-b border-slate-200 bg-emerald-50 px-1 py-1.5 text-center">TT</th>
-                <th className="sticky left-9 z-30 min-w-[175px] border-r border-b border-slate-200 bg-emerald-50 px-2 py-1.5 text-left">Họ và tên</th>
+                <th className="sticky left-0 z-30 w-9 border-r border-b border-pink-200 bg-pink-50 px-1 py-1.5 text-center">TT</th>
+                <th className="sticky left-9 z-30 min-w-[175px] border-r border-b border-pink-200 bg-pink-50 px-2 py-1.5 text-left">Họ và tên</th>
                 <th className="min-w-[66px] border-r border-b border-slate-200 px-1.5 py-1.5 text-center">Mã NV</th>
                 <th className="min-w-[115px] border-r border-b border-slate-200 px-2 py-1.5 text-left">Chức vụ</th>
                 {weekRange?.dates.map((dateIso, idx) => (
@@ -1076,16 +1076,16 @@ export function WorkSchedulesPage() {
               ))}
             </tbody>
             <tfoot className="sticky bottom-0 z-20 text-[10px] font-bold shadow-[0_-1px_0_#cbd5e1]">
-              <tr className="bg-emerald-50 text-emerald-900">
-                <td colSpan={4} className="sticky left-0 z-30 border-r border-t border-slate-300 bg-emerald-50 px-2 py-1 text-left uppercase">
+              <tr className="bg-pink-50 text-pink-900">
+                <td colSpan={4} className="sticky left-0 z-30 border-r border-t border-pink-200 bg-pink-50 px-2 py-1 text-left uppercase">
                   ĐI LÀM
                 </td>
                 {[0, 1, 2, 3, 4, 5, 6].map((i) => (
-                  <td key={i} className="border-r border-t border-slate-300 px-1 py-1 text-center tabular-nums">
+                  <td key={i} className="border-r border-t border-pink-200 px-1 py-1 text-center tabular-nums">
                     {dailyTotals.working[i]}
                   </td>
                 ))}
-                <td colSpan={3} className="border-t border-slate-300 bg-emerald-50/70 px-2 text-center text-[10px] font-normal text-emerald-800">
+                <td colSpan={3} className="border-t border-pink-200 bg-pink-50/70 px-2 text-center text-[10px] font-normal text-pink-800">
                   Theo công thức ca
                 </td>
               </tr>
@@ -1148,7 +1148,7 @@ export function WorkSchedulesPage() {
                     <span>{log.adminName}</span>
                     <span className="text-[10px] text-slate-400">{formatShortDateTimeVn(log.createdAt)}</span>
                   </div>
-                  <div className="font-mono text-[10px] text-emerald-700">{log.action}</div>
+                  <div className="font-mono text-[10px] text-pink-700">{log.action}</div>
                   {log.details && (
                     <div className="text-[11px] text-slate-600 break-words">
                       {JSON.stringify(log.details)}

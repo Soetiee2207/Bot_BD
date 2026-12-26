@@ -179,7 +179,7 @@ export function KitchenSummaryView({
             onClick={() => setSelectedDayIdx(idx)}
             className={`rounded-lg border p-2.5 text-left transition-all cursor-pointer ${
               selectedDayIdx === idx
-                ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600'
+                ? 'border-pink-500 bg-pink-50/70 ring-1 ring-pink-500'
                 : 'border-slate-200 bg-white hover:border-slate-300'
             }`}
           >

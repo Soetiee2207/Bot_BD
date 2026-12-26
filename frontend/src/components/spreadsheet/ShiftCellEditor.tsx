@@ -259,10 +259,10 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
         onKeyDown={handleKeyDown}
         title={tooltip}
         className={cn(
-          'relative flex h-[32px] w-full items-center justify-center px-1 text-[11px] leading-none transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-600 tabular-nums',
+          'relative flex h-[32px] w-full items-center justify-center px-1 text-[11px] leading-none transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-pink-500 tabular-nums',
           getScheduleCellClass(value),
           isSelected && 'ring-2 ring-inset ring-indigo-600 bg-indigo-50/90 text-indigo-950 font-bold',
-          canEdit ? 'cursor-pointer hover:ring-1 hover:ring-inset hover:ring-emerald-500' : 'cursor-default opacity-85'
+          canEdit ? 'cursor-pointer hover:ring-1 hover:ring-inset hover:ring-pink-400' : 'cursor-default opacity-85'
         )}
       >
         <span className="truncate">{value}</span>
@@ -313,12 +313,12 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
                   }
                 }}
                 placeholder="Nhập mã ca (HC, G4.5, G4, L, NP...)"
-                className="h-7 flex-1 rounded border border-slate-300 px-2 text-xs text-slate-950 focus:border-emerald-600 focus:outline-none"
+                className="h-7 flex-1 rounded border border-slate-300 px-2 text-xs text-slate-950 focus:border-pink-500 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => commit(draft)}
-                className="h-7 rounded bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                className="h-7 rounded bg-pink-500 px-2.5 text-[11px] font-semibold text-white hover:bg-pink-600 cursor-pointer"
               >
                 Lưu
               </button>
@@ -427,7 +427,7 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
                 }}
                 placeholder="Ghi chú ô ca (tùy chọn)..."
                 className={cn(
-                  'h-7 w-full rounded border border-slate-200 px-2 text-[11px] focus:border-emerald-600 focus:outline-none',
+                  'h-7 w-full rounded border border-slate-200 px-2 text-[11px] focus:border-pink-500 focus:outline-none',
                   noteDraft.trim().length > 0 && 'pr-6'
                 )}
               />
@@ -446,7 +446,7 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
               <button
                 type="button"
                 onClick={() => commit('', { resetToTemplate: true })}
-                className="text-[11px] font-medium text-emerald-700 hover:underline cursor-pointer"
+                className="text-[11px] font-medium text-pink-600 hover:underline cursor-pointer"
               >
                 Khôi phục mẫu gốc
               </button>

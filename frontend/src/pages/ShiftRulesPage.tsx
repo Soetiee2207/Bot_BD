@@ -103,7 +103,7 @@ function TogglePill({
   color?: 'emerald' | 'amber' | 'violet' | 'slate';
 }) {
   const activeClass = {
-    emerald: 'bg-emerald-600 text-white border-emerald-600',
+    emerald: 'bg-pink-500 text-white border-pink-500',
     amber: 'bg-amber-500 text-white border-amber-500',
     violet: 'bg-violet-600 text-white border-violet-600',
     slate: 'bg-slate-700 text-white border-slate-700',
@@ -368,7 +368,7 @@ export function ShiftRulesPage() {
       {/* Header Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-white px-4 py-3 shadow-xs">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-pink-50 text-pink-600 border border-pink-200">
             <SlidersHorizontal className="h-4 w-4" />
           </div>
           <div>
@@ -387,7 +387,7 @@ export function ShiftRulesPage() {
           <Button variant="outline" size="sm" className="h-8 text-xs gap-1.5" onClick={() => void handleResetDefaults()}>
             <RotateCcw className="h-3.5 w-3.5" /> Khôi phục chuẩn HRM
           </Button>
-          <Button size="sm" className="h-8 text-xs gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white" onClick={openCreateModal}>
+          <Button size="sm" className="h-8 text-xs gap-1.5 bg-gradient-to-r from-pink-500 via-rose-500 to-fuchsia-500 hover:opacity-95 text-white border-0" onClick={openCreateModal}>
             <Plus className="h-3.5 w-3.5" /> Thêm mã ca
           </Button>
         </div>
@@ -701,7 +701,7 @@ export function ShiftRulesPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" size="sm" onClick={() => setFormOpen(false)}>Hủy</Button>
-            <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white" disabled={submitting} onClick={() => void handleSubmitForm()}>
+            <Button size="sm" className="bg-gradient-to-r from-pink-500 to-fuchsia-500 hover:opacity-95 text-white border-0" disabled={submitting} onClick={() => void handleSubmitForm()}>
               {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />}
               {editingRule ? 'Cập nhật' : 'Thêm mới'}
             </Button>

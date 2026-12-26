@@ -30,26 +30,26 @@
 }
 
 :root {
-  --radius: 0.5rem;
-  --background: #f8fafc;
-  --foreground: #0f172a;
+  --radius: 0.625rem;
+  --background: #fff6fa;
+  --foreground: #2d1229;
   --card: #ffffff;
-  --card-foreground: #0f172a;
+  --card-foreground: #2d1229;
   --popover: #ffffff;
-  --popover-foreground: #0f172a;
-  --primary: #059669;
+  --popover-foreground: #2d1229;
+  --primary: #ec4899;
   --primary-foreground: #ffffff;
-  --secondary: #f1f5f9;
-  --secondary-foreground: #0f172a;
-  --muted: #f1f5f9;
-  --muted-foreground: #64748b;
-  --accent: #ecfdf5;
-  --accent-foreground: #065f46;
+  --secondary: #fce7f3;
+  --secondary-foreground: #9d174d;
+  --muted: #fdf2f8;
+  --muted-foreground: #8b4c6b;
+  --accent: #fce7f3;
+  --accent-foreground: #be185d;
   --destructive: #e11d48;
   --destructive-foreground: #ffffff;
-  --border: #e2e8f0;
-  --input: #cbd5e1;
-  --ring: #059669;
+  --border: #fbcfe8;
+  --input: #f9a8d4;
+  --ring: #ec4899;
 }
 
 @layer base {
@@ -59,6 +59,10 @@
 
   body {
     @apply bg-background text-foreground font-sans antialiased;
+    background-image:
+      radial-gradient(at 0% 0%, rgba(251, 207, 232, 0.28) 0px, transparent 50%),
+      radial-gradient(at 100% 0%, rgba(245, 208, 254, 0.26) 0px, transparent 50%),
+      radial-gradient(at 100% 100%, rgba(254, 205, 211, 0.22) 0px, transparent 50%);
   }
 
   ::-webkit-scrollbar {
@@ -67,24 +71,24 @@
   }
 
   ::-webkit-scrollbar-track {
-    background: #f1f5f9;
+    background: #fdf2f8;
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #cbd5e1;
+    background: linear-gradient(180deg, #f472b6, #e879f9);
     border-radius: 9999px;
-    border: 2px solid #f1f5f9;
+    border: 2px solid #fdf2f8;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #94a3b8;
+    background: linear-gradient(180deg, #ec4899, #d946ef);
   }
 }
 
 .pink-btn-gradient {
-  background: linear-gradient(135deg, #059669 0%, #0d9488 100%);
+  background: linear-gradient(135deg, #ec4899 0%, #f43f5e 50%, #d946ef 100%);
 }
 
 .pink-surface-glow {
-  box-shadow: 0 4px 16px -4px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 8px 24px -8px rgba(236, 72, 153, 0.22);
 }

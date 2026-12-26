@@ -606,7 +606,7 @@ export function TimesheetsPage() {
       {/* KPI Strip (1-Click Filters like HRM_System) */}
       {summary && data && (
         <div className="grid grid-cols-3 gap-1.5 border-b bg-slate-50/70 px-3 py-1.5 sm:grid-cols-6 shrink-0">
-          <button type="button" onClick={() => setMismatchFilter('ALL')} className={cn('rounded border px-2.5 py-1 text-left cursor-pointer bg-white', mismatchFilter === 'ALL' && 'ring-2 ring-emerald-500')}>
+          <button type="button" onClick={() => setMismatchFilter('ALL')} className={cn('rounded border px-2.5 py-1 text-left cursor-pointer bg-white', mismatchFilter === 'ALL' && 'ring-2 ring-pink-500 border-pink-300')}>
             <div className="text-[10px] text-slate-500">Tổng NV</div>
             <div className="text-sm font-bold tabular-nums">{summary.totalEmployees}</div>
           </button>
@@ -673,11 +673,11 @@ export function TimesheetsPage() {
           <div className="p-6"><EmptyState icon={<FileSpreadsheet className="h-5 w-5" />} title="Chưa có dữ liệu chấm công" description="Hãy kiểm tra lại bộ lọc hoặc tải mẫu bảng chấm công." /></div>
         ) : (
           <table className="w-full border-collapse text-[11px]">
-            <thead className="sticky top-0 z-20 bg-emerald-50 text-[10px] font-bold uppercase text-slate-700 shadow-[0_1px_0_#cbd5e1]">
+            <thead className="sticky top-0 z-20 bg-pink-50 text-[10px] font-bold uppercase text-rose-950 shadow-[0_1px_0_#f9a8d4]">
               <tr>
-                <th className="sticky left-0 z-30 w-8 border-r border-b border-slate-200 bg-emerald-50 px-1 py-1.5 text-center">TT</th>
-                <th className="sticky left-8 z-30 min-w-[165px] border-r border-b border-slate-200 bg-emerald-50 px-2 py-1.5 text-left">Họ và tên</th>
-                <th className="min-w-[60px] border-r border-b border-slate-200 px-1 py-1.5 text-center">Mã NV</th>
+                <th className="sticky left-0 z-30 w-8 border-r border-b border-pink-200 bg-pink-50 px-1 py-1.5 text-center">TT</th>
+                <th className="sticky left-8 z-30 min-w-[165px] border-r border-b border-pink-200 bg-pink-50 px-2 py-1.5 text-left">Họ và tên</th>
+                <th className="min-w-[82px] border-r border-b border-pink-200 px-1.5 py-1.5 text-center whitespace-nowrap">Mã NV</th>
                 {data.period.days.map((d) => (
                   <th
                     key={d.date}
@@ -711,7 +711,7 @@ export function TimesheetsPage() {
                       <div className="leading-tight">{row.fullName}</div>
                       <div className="text-[9px] font-normal text-slate-500">{row.position}</div>
                     </td>
-                    <td className="border-r border-slate-200 px-1 text-center font-mono text-[10px] text-slate-500 tabular-nums">
+                    <td className="border-r border-slate-200 px-1.5 text-center font-mono text-[10px] text-slate-500 tabular-nums whitespace-nowrap">
                       {row.employeeCode}
                     </td>
                     {row.cells.map((cell, colIdx) => {

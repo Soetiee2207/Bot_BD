@@ -121,7 +121,7 @@ export function OverviewPage() {
       value: loading ? '—' : String(totalEmployees),
       sub: `Bộ phận ${department}`,
       icon: Users,
-      accent: 'text-emerald-700 bg-emerald-50 border-emerald-200',
+      accent: 'text-pink-700 bg-pink-50 border-pink-200',
     },
     {
       label: 'Đi làm hôm nay',
@@ -164,7 +164,7 @@ export function OverviewPage() {
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <Button variant="outline" size="sm" asChild className="h-7 text-xs gap-1.5">
-            <Link to="/work-schedules"><FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" /> Lịch làm việc & Báo bếp</Link>
+            <Link to="/work-schedules"><FileSpreadsheet className="h-3.5 w-3.5 text-pink-600" /> Lịch làm việc & Báo bếp</Link>
           </Button>
           <Button variant="outline" size="sm" asChild className="h-7 text-xs gap-1.5">
             <Link to="/timesheets"><CalendarDays className="h-3.5 w-3.5 text-sky-600" /> Bảng chấm công</Link>
@@ -175,7 +175,7 @@ export function OverviewPage() {
           <Button variant="outline" size="sm" asChild className="h-7 text-xs gap-1.5">
             <Link to="/shift-rules"><SlidersHorizontal className="h-3.5 w-3.5 text-amber-600" /> Công thức ca</Link>
           </Button>
-          <Button size="sm" asChild className="h-7 text-xs gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white">
+          <Button size="sm" asChild className="h-7 text-xs gap-1.5 bg-gradient-to-r from-pink-500 via-rose-500 to-fuchsia-500 hover:opacity-95 text-white border-0 shadow-xs">
             <Link to="/leave-requests"><CheckSquare className="h-3.5 w-3.5" /> Duyệt đơn ({pendingLeaveCount})</Link>
           </Button>
         </div>
@@ -212,7 +212,7 @@ export function OverviewPage() {
             <CardTitle className="text-xs font-semibold uppercase tracking-wide text-slate-700">
               Đơn nghỉ được duyệt hôm nay ({todayLeaves.length})
             </CardTitle>
-            <Link to="/today-leaves" className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline">
+            <Link to="/today-leaves" className="inline-flex items-center gap-1 text-[11px] font-medium text-pink-600 hover:underline">
               Xem quân số <ArrowRight className="h-3 w-3" />
             </Link>
           </CardHeader>
@@ -252,7 +252,7 @@ export function OverviewPage() {
             <CardTitle className="text-xs font-semibold uppercase tracking-wide text-slate-700">
               Đơn xin nghỉ gần đây
             </CardTitle>
-            <Link to="/leave-requests" className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline">
+            <Link to="/leave-requests" className="inline-flex items-center gap-1 text-[11px] font-medium text-pink-600 hover:underline">
               Tất cả <ArrowRight className="h-3 w-3" />
             </Link>
           </CardHeader>

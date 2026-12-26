@@ -194,9 +194,9 @@ export function AttendancePage() {
           <CardContent className="p-3 flex items-center justify-between">
             <div>
               <div className="text-[11px] text-slate-500">Đi làm</div>
-              <div className="text-xl font-bold text-emerald-700 tabular-nums">{stats.working} / {stats.total}</div>
+              <div className="text-xl font-bold text-pink-600 tabular-nums">{stats.working} / {stats.total}</div>
             </div>
-            <CalendarCheck className="h-5 w-5 text-emerald-600" />
+            <CalendarCheck className="h-5 w-5 text-pink-500" />
           </CardContent>
         </Card>
         <Card className="bg-white shadow-xs">
@@ -254,7 +254,7 @@ export function AttendancePage() {
                     className={cn(
                       'rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors',
                       rosterFilter === k
-                        ? 'bg-emerald-600 text-white'
+                        ? 'bg-gradient-to-r from-pink-500 to-fuchsia-500 text-white'
                         : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100',
                     )}
                   >

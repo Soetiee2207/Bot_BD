@@ -247,7 +247,7 @@ export function LeaveLedgerPage() {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-white px-3 py-2 shrink-0">
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="flex items-center gap-1.5 pr-2 text-sm font-bold text-slate-900">
-            <CalendarRange className="h-4 w-4 text-emerald-600" />
+            <CalendarRange className="h-4 w-4 text-pink-500" />
             <span>Bảng Phép Năm {year}</span>
           </div>
           <Badge variant="secondary" className="h-8 px-2.5 text-xs">BP. {department}</Badge>
@@ -283,7 +283,7 @@ export function LeaveLedgerPage() {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 gap-1.5 border-b bg-slate-50/70 px-3 py-1.5 sm:grid-cols-5 shrink-0">
-        <button type="button" onClick={() => setRiskFilter('ALL')} className={cn('rounded border bg-white px-2.5 py-1 text-left cursor-pointer', riskFilter === 'ALL' && 'ring-2 ring-emerald-500')}>
+        <button type="button" onClick={() => setRiskFilter('ALL')} className={cn('rounded border bg-white px-2.5 py-1 text-left cursor-pointer', riskFilter === 'ALL' && 'ring-2 ring-pink-500 border-pink-300')}>
           <div className="text-[10px] text-slate-500">Tổng nhân sự</div>
           <div className="text-sm font-bold tabular-nums">{kpis.total}</div>
         </button>
@@ -315,15 +315,15 @@ export function LeaveLedgerPage() {
           <div className="p-6"><EmptyState icon={<CalendarRange className="h-5 w-5" />} title="Không có nhân sự phù hợp" description="Thử xóa bộ lọc để xem toàn bộ danh sách." /></div>
         ) : (
           <table className="w-full border-collapse text-[11px]">
-            <thead className="sticky top-0 z-20 bg-emerald-50 text-[10px] font-bold uppercase text-slate-700 shadow-[0_1px_0_#cbd5e1]">
+            <thead className="sticky top-0 z-20 bg-pink-50 text-[10px] font-bold uppercase text-rose-950 shadow-[0_1px_0_#f9a8d4]">
               <tr>
-                <th className="sticky left-0 z-30 w-8 border-r border-b border-slate-200 bg-emerald-50 px-1 py-1.5 text-center">TT</th>
-                <th className="sticky left-8 z-30 min-w-[160px] border-r border-b border-slate-200 bg-emerald-50 px-2 py-1.5 text-left">Họ và tên</th>
-                <th className="min-w-[60px] border-r border-b border-slate-200 px-1 py-1.5 text-center">Mã</th>
-                <th className="w-10 border-r border-b border-slate-200 px-1 py-1.5 text-center">P.Năm</th>
-                <th className="w-10 border-r border-b border-slate-200 px-1 py-1.5 text-center">T.Niên</th>
-                <th className="w-10 border-r border-b border-slate-200 px-1 py-1.5 text-center">P.Tồn</th>
-                <th className="w-11 border-r border-b border-slate-300 bg-emerald-100 px-1 py-1.5 text-center">Tổng</th>
+                <th className="sticky left-0 z-30 w-8 border-r border-b border-pink-200 bg-pink-50 px-1 py-1.5 text-center">TT</th>
+                <th className="sticky left-8 z-30 min-w-[160px] border-r border-b border-pink-200 bg-pink-50 px-2 py-1.5 text-left">Họ và tên</th>
+                <th className="min-w-[82px] border-r border-b border-pink-200 px-1.5 py-1.5 text-center whitespace-nowrap">Mã</th>
+                <th className="w-10 border-r border-b border-pink-200 px-1 py-1.5 text-center">P.Năm</th>
+                <th className="w-10 border-r border-b border-pink-200 px-1 py-1.5 text-center">T.Niên</th>
+                <th className="w-10 border-r border-b border-pink-200 px-1 py-1.5 text-center">P.Tồn</th>
+                <th className="w-11 border-r border-b border-pink-300 bg-pink-100 px-1 py-1.5 text-center">Tổng</th>
                 {days.map((d) => (
                   <th key={d} className="min-w-[32px] border-r border-b border-slate-200 px-0.5 py-1.5 text-center tabular-nums">
                     {d}
@@ -410,13 +410,13 @@ export function LeaveLedgerPage() {
                 </tr>
               ))}
             </tbody>
-            <tfoot className="sticky bottom-0 z-20 border-t-2 border-slate-300 bg-emerald-50 font-bold text-[10px] text-emerald-950">
+            <tfoot className="sticky bottom-0 z-20 border-t-2 border-pink-300 bg-pink-50 font-bold text-[10px] text-rose-950">
               <tr>
-                <td colSpan={7} className="sticky left-0 z-30 border-r border-slate-300 bg-emerald-100 px-2 py-1.5 uppercase">
+                <td colSpan={7} className="sticky left-0 z-30 border-r border-pink-300 bg-pink-100 px-2 py-1.5 uppercase">
                   TỔNG PHÒNG {department} ({filteredRows.length} NV)
                 </td>
                 {colTotals.daily.map((cnt, i) => (
-                  <td key={i} className={cn('border-r border-emerald-200 px-0.5 py-1.5 text-center tabular-nums', cnt > 0 && 'bg-emerald-200')}>
+                  <td key={i} className={cn('border-r border-pink-200 px-0.5 py-1.5 text-center tabular-nums', cnt > 0 && 'bg-pink-200')}>
                     {cnt > 0 ? fmt(cnt) : ''}
                   </td>
                 ))}

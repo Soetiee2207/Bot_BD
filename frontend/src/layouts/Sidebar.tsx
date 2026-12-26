@@ -144,7 +144,7 @@ export function SidebarContent({
   };
 
   return (
-    <div className="flex h-full flex-col bg-white">
+    <div className="flex h-full flex-col bg-gradient-to-b from-white via-pink-50/60 to-fuchsia-50/60">
       {/* Brand */}
       <div
         className={cn(
@@ -152,22 +152,22 @@ export function SidebarContent({
           collapsed && 'justify-center px-2',
         )}
       >
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white shadow-xs">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-pink-500 via-rose-500 to-fuchsia-500 text-white shadow-sm shadow-pink-300/70">
           <CalendarRange className="h-4 w-4" />
         </div>
         {!collapsed && (
           <div className="min-w-0 leading-tight">
-            <div className="truncate text-sm font-bold tracking-tight text-slate-900">
+            <div className="truncate bg-gradient-to-r from-pink-600 via-rose-500 to-fuchsia-600 bg-clip-text text-sm font-bold tracking-tight text-transparent">
               Bot Bảo Dưỡng
             </div>
-            <div className="truncate text-[10px] font-medium text-emerald-700">
+            <div className="truncate text-[10px] font-medium text-pink-600/80">
               Heron Lake Golf Course
             </div>
           </div>
         )}
       </div>
 
-      <Separator className="bg-slate-200" />
+      <Separator className="bg-pink-200/80" />
 
       {/* Grouped Navigation */}
       <nav className="flex-1 overflow-y-auto px-2 py-2.5 space-y-3" aria-label="Điều hướng chính">
@@ -177,7 +177,7 @@ export function SidebarContent({
           return (
             <div key={group.title} className="space-y-0.5">
               {!collapsed && (
-                <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-pink-500/70">
                   {group.title}
                 </div>
               )}
@@ -192,11 +192,11 @@ export function SidebarContent({
                     onClick={onNavigate}
                     className={({ isActive }) =>
                       cn(
-                        'relative flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] transition-colors',
+                        'relative flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-all duration-150',
                         isActive
-                          ? 'bg-emerald-50 font-semibold text-emerald-800 border-l-2 border-emerald-600'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
-                        collapsed && 'justify-center px-0 border-l-0',
+                          ? 'bg-gradient-to-r from-pink-500 via-rose-500 to-fuchsia-500 font-semibold text-white shadow-sm shadow-pink-300/60'
+                          : 'text-rose-950/75 hover:bg-pink-100/80 hover:text-pink-700',
+                        collapsed && 'justify-center px-0',
                       )
                     }
                   >
@@ -205,14 +205,19 @@ export function SidebarContent({
                         <Icon
                           className={cn(
                             'h-4 w-4 shrink-0',
-                            isActive ? 'text-emerald-600' : 'text-slate-400',
+                            isActive ? 'text-white' : 'text-pink-400',
                           )}
                         />
                         {!collapsed && (
                           <span className="flex-1 truncate">{item.label}</span>
                         )}
                         {!collapsed && badgeCount > 0 && (
-                          <span className="inline-flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white tabular-nums">
+                          <span
+                            className={cn(
+                              'inline-flex h-4.5 min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums',
+                              isActive ? 'bg-white text-pink-600' : 'bg-amber-500 text-white',
+                            )}
+                          >
                             {badgeCount}
                           </span>
                         )}
@@ -241,7 +246,7 @@ export function SidebarContent({
         })}
       </nav>
 
-      <Separator className="bg-slate-200" />
+      <Separator className="bg-pink-200/80" />
       <div className="space-y-1.5 p-2">
         {/* Public Link */}
         {collapsed ? (
@@ -252,8 +257,8 @@ export function SidebarContent({
                 disabled={publicLinkLoading}
                 onClick={isTunnelRunning ? onCopyPublicLink : onStartPublicLink}
                 className={cn(
-                  'relative flex w-full items-center justify-center rounded-md px-0 py-2 text-sm transition-colors hover:bg-slate-100 disabled:opacity-60',
-                  isTunnelRunning ? 'text-emerald-600' : 'text-slate-500',
+                  'relative flex w-full items-center justify-center rounded-md px-0 py-2 text-sm transition-colors hover:bg-pink-100 disabled:opacity-60',
+                  isTunnelRunning ? 'text-pink-600' : 'text-pink-400',
                 )}
               >
                 {publicLinkLoading ? (
@@ -298,12 +303,12 @@ export function SidebarContent({
             type="button"
             disabled={publicLinkLoading}
             onClick={onStartPublicLink}
-            className="flex w-full items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
+            className="flex w-full items-center gap-2 rounded-lg border border-pink-200 bg-white/80 px-2.5 py-1.5 text-xs font-medium text-pink-700 hover:bg-pink-100/70 disabled:opacity-60 cursor-pointer"
           >
             {publicLinkLoading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-pink-600" />
             ) : (
-              <Globe className="h-3.5 w-3.5 text-emerald-600" />
+              <Globe className="h-3.5 w-3.5 text-pink-500" />
             )}
             <span className="truncate">{publicLinkLoading ? 'Đang tạo link...' : 'Tạo Public Link'}</span>
           </button>
@@ -315,13 +320,13 @@ export function SidebarContent({
             target="_blank"
             rel="noopener noreferrer"
             className={cn(
-              'flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100',
+              'flex items-center gap-2 rounded-lg border border-pink-200 bg-white/80 px-2.5 py-1.5 text-xs font-medium text-pink-700 hover:bg-pink-100/70',
               collapsed && 'justify-center px-0',
             )}
           >
-            <Cloud className="h-3.5 w-3.5 shrink-0 text-sky-600" />
+            <Cloud className="h-3.5 w-3.5 shrink-0 text-pink-500" />
             {!collapsed && <span className="flex-1 truncate">Google Drive</span>}
-            {!collapsed && <ExternalLink className="h-3 w-3 text-slate-400" />}
+            {!collapsed && <ExternalLink className="h-3 w-3 text-pink-400" />}
           </a>
         )}
       </div>
@@ -351,7 +356,7 @@ export function Sidebar({
   return (
     <aside
       className={cn(
-        'hidden md:flex shrink-0 flex-col border-r border-slate-200 bg-white transition-[width] duration-200 sticky top-0 h-screen',
+        'hidden md:flex shrink-0 flex-col border-r border-pink-200/80 bg-white transition-[width] duration-200 sticky top-0 h-screen shadow-sm shadow-pink-100/60',
         collapsed ? 'w-16' : 'w-60',
       )}
     >
