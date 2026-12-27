@@ -24,7 +24,7 @@ export interface RealtimeSnapshot {
  */
 export function topicsForAuditAction(action: AuditAction): readonly RealtimeTopic[] {
   if (action.startsWith('LEAVE_REQUEST_') || action.startsWith('LEAVE_WEEKLY_')) {
-    return ['leave_requests', 'work_schedules', 'timesheets', 'leave_ledger'];
+    return ['leave_requests', 'work_schedules', 'timesheets', 'leave_ledger', 'work_reports'];
   }
   if (action.startsWith('LEAVE_BALANCE_') || action.startsWith('LEAVE_LEDGER_')) {
     return ['leave_ledger', 'employees'];
@@ -56,10 +56,12 @@ export function topicsForAuditAction(action: AuditAction): readonly RealtimeTopi
   return [];
 }
 
+export type RealtimeListener = (snapshot: RealtimeSnapshot, changedTopics: readonly RealtimeTopic[]) => void;
+
 /**
  * Lightweight in-memory monotonic version bus per module.
- * Works reliably behind Vercel -> Render HTTP rewrites where WebSockets are
- * unsupported and SSE streams time out, with zero database overhead.
+ * Supports both instant SSE push (`/api/realtime/stream`) and zero-DB polling
+ * fallback (`/api/realtime/version`) behind Vercel/Render proxies.
  */
 export class RealtimeBus {
   private readonly versions: Record<RealtimeTopic, number> = {
@@ -74,6 +76,14 @@ export class RealtimeBus {
     zalo: 1,
   };
   private updatedAt = new Date().toISOString();
+  private readonly listeners = new Set<RealtimeListener>();
+
+  subscribe(listener: RealtimeListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
 
   publish(topics: RealtimeTopic | readonly RealtimeTopic[]): void {
     const list: readonly RealtimeTopic[] = Array.isArray(topics) ? topics : [topics as RealtimeTopic];
@@ -82,6 +92,16 @@ export class RealtimeBus {
       this.versions[topic] = (this.versions[topic] ?? 0) + 1;
     }
     this.updatedAt = new Date().toISOString();
+    if (this.listeners.size > 0) {
+      const snapshot = this.getSnapshot();
+      for (const listener of this.listeners) {
+        try {
+          listener(snapshot, list);
+        } catch {
+          // Isolate listener errors so other subscribers still receive updates
+        }
+      }
+    }
   }
 
   getSnapshot(): RealtimeSnapshot {

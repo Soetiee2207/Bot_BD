@@ -33,6 +33,7 @@ export class AdminUserService {
     private readonly audit: AuditService,
     private readonly clock: Clock,
     private readonly workSchedules?: WorkScheduleRepository,
+    private readonly onAdminSessionsInvalidated?: (adminId: string) => void,
   ) {}
 
   async list(): Promise<PublicAdminUser[]> {
@@ -136,6 +137,9 @@ export class AdminUserService {
 
       if (!updated.isActive) {
         await this.sessions.deleteForAdmin(updated.id);
+        this.onAdminSessionsInvalidated?.(updated.id);
+      } else {
+        this.onAdminSessionsInvalidated?.(updated.id);
       }
 
       const changes: Record<string, { from: unknown; to: unknown }> = {};
@@ -169,6 +173,7 @@ export class AdminUserService {
 
       await this.admins.updatePassword(current.id, newHash, now);
       await this.sessions.deleteForAdmin(current.id);
+      this.onAdminSessionsInvalidated?.(current.id);
       await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ADMIN_PASSWORD_RESET,
@@ -198,6 +203,7 @@ export class AdminUserService {
         );
       }
       await this.sessions.deleteForAdmin(id);
+      this.onAdminSessionsInvalidated?.(id);
       try {
         await this.admins.deleteById(id);
       } catch (err) {
@@ -228,12 +234,17 @@ export class AdminUserService {
       if (!set.has(key)) set.set(key, trimmed);
     };
 
-    for (const d of await this.employees.listDepartments()) add(d);
-    for (const bot of await this.zaloBots.list()) add(bot.department);
-    for (const adm of await this.admins.list()) add(adm.department);
-    if (this.workSchedules) {
-      for (const tpl of await this.workSchedules.listActiveTemplates()) add(tpl.department);
-    }
+    const [empDepts, bots, admins, activeTpls] = await Promise.all([
+      this.employees.listDepartments(),
+      this.zaloBots.list(),
+      this.admins.list(),
+      this.workSchedules ? this.workSchedules.listActiveTemplates() : Promise.resolve([]),
+    ]);
+
+    for (const d of empDepts) add(d);
+    for (const bot of bots) add(bot.department);
+    for (const adm of admins) add(adm.department);
+    for (const tpl of activeTpls) add(tpl.department);
 
     return Array.from(set.values()).sort((a, b) => a.localeCompare(b, 'vi'));
   }
@@ -251,10 +262,13 @@ export class AdminUserService {
       }
     };
 
-    if (this.workSchedules) {
-      for (const p of await this.workSchedules.listDepartmentPositions(department)) add(p);
-    }
-    for (const p of await this.employees.listPositions(department)) add(p);
+    const [deptPositions, empPositions] = await Promise.all([
+      this.workSchedules ? this.workSchedules.listDepartmentPositions(department) : Promise.resolve([]),
+      this.employees.listPositions(department),
+    ]);
+
+    for (const p of deptPositions) add(p);
+    for (const p of empPositions) add(p);
 
     return result;
   }

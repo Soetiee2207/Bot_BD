@@ -46,10 +46,19 @@ export class ReportsController {
     const status = await this.container.integrations.backup.getStatus();
     return reply.code(200).send({
       data: {
+        googleDriveApiEnabled: status.googleDriveApiEnabled,
         googleDriveFolderId: status.googleDriveFolderId,
         googleDriveFolderUrl: status.googleDriveFolderUrl,
+        lastDriveSyncAt: status.lastDriveSyncAt,
+        lastDriveSyncCount: status.lastDriveSyncCount,
+        lastDriveSyncError: status.lastDriveSyncError,
       },
     });
+  };
+
+  syncGoogleDriveAll = async (request: FastifyRequest, reply: FastifyReply) => {
+    const result = await this.container.integrations.syncAllTablesToDrive(request.actor);
+    return reply.code(200).send({ data: result });
   };
 
   publicLinkStatus = async (_request: FastifyRequest, reply: FastifyReply) => {

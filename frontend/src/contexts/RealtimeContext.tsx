@@ -34,7 +34,8 @@ interface RealtimeContextValue {
   syncNow: () => Promise<void>;
 }
 
-const POLL_INTERVAL_MS = 4000;
+const FALLBACK_POLL_INTERVAL_MS = 10_000;
+const SSE_RETRY_DELAY_MS = 15_000;
 
 const RealtimeContext = createContext<RealtimeContextValue>({
   versions: {},
@@ -52,45 +53,50 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
 
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const sseConnectedRef = useRef(false);
 
-  const pollOnce = useCallback(async (force = false) => {
-    if (inFlightRef.current) return;
-    if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
-      return;
-    }
-    inFlightRef.current = true;
-    if (force) setSyncing(true);
-    try {
-      const res = await apiClient.get<{ data: RealtimeVersionPayload }>('/realtime/version', {
-        timeout: 10000,
-      });
-      if (!mountedRef.current) return;
-      const payload = res.data?.data;
-      if (payload?.versions) {
-        setVersions((prev) => {
-          let changed = false;
-          for (const key of Object.keys(payload.versions) as RealtimeTopic[]) {
-            if (prev[key] !== payload.versions[key]) {
-              changed = true;
-              break;
-            }
-          }
-          return changed ? payload.versions : prev;
-        });
-        setConnected(true);
-        setLastSyncedAt(new Date().toISOString());
+  const applyPayload = useCallback((payload: RealtimeVersionPayload | undefined) => {
+    if (!mountedRef.current || !payload?.versions) return;
+    setVersions((prev) => {
+      let changed = false;
+      for (const key of Object.keys(payload.versions) as RealtimeTopic[]) {
+        if (prev[key] !== payload.versions[key]) {
+          changed = true;
+          break;
+        }
       }
-    } catch {
-      if (!mountedRef.current) return;
-      setConnected(false);
-    } finally {
-      inFlightRef.current = false;
-      if (mountedRef.current && force) setSyncing(false);
-    }
+      return changed ? payload.versions : prev;
+    });
+    setConnected(true);
+    setLastSyncedAt(new Date().toISOString());
   }, []);
 
+  const pollOnce = useCallback(
+    async (force = false) => {
+      if (inFlightRef.current) return;
+      if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      if (!force && sseConnectedRef.current) return;
+      inFlightRef.current = true;
+      if (force) setSyncing(true);
+      try {
+        const res = await apiClient.get<{ data: RealtimeVersionPayload }>('/realtime/version', {
+          timeout: 12000,
+        });
+        applyPayload(res.data?.data);
+      } catch {
+        if (!mountedRef.current) return;
+        setConnected(false);
+      } finally {
+        inFlightRef.current = false;
+        if (mountedRef.current && force) setSyncing(false);
+      }
+    },
+    [applyPayload],
+  );
+
   const syncNow = useCallback(async () => {
-    // Also bump a synthetic refresh event via pollOnce + window event so current page refreshes immediately
     await pollOnce(true);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('hrmb:manual-sync'));
@@ -99,15 +105,66 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     mountedRef.current = true;
+    const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? '/api').replace(/\/+$/, '');
+    let es: EventSource | null = null;
+    let sseRetryTimer: number | null = null;
+    let consecutiveSseErrors = 0;
+
+    const connectSse = () => {
+      if (!mountedRef.current || typeof EventSource === 'undefined') return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (es) {
+        es.close();
+        es = null;
+      }
+      try {
+        es = new EventSource(`${baseUrl}/realtime/stream`, { withCredentials: true });
+        es.onopen = () => {
+          sseConnectedRef.current = true;
+          consecutiveSseErrors = 0;
+          if (mountedRef.current) setConnected(true);
+        };
+        es.addEventListener('version', (evt) => {
+          try {
+            const parsed = JSON.parse((evt as MessageEvent<string>).data) as RealtimeVersionPayload;
+            applyPayload(parsed);
+          } catch {
+            // ignore malformed event frame
+          }
+        });
+        es.onerror = () => {
+          sseConnectedRef.current = false;
+          consecutiveSseErrors += 1;
+          if (es) {
+            es.close();
+            es = null;
+          }
+          if (mountedRef.current) {
+            // Fall back to polling and retry SSE with gentle backoff
+            void pollOnce(false);
+            if (sseRetryTimer !== null) window.clearTimeout(sseRetryTimer);
+            const delay = Math.min(SSE_RETRY_DELAY_MS * consecutiveSseErrors, 60_000);
+            sseRetryTimer = window.setTimeout(connectSse, delay);
+          }
+        };
+      } catch {
+        sseConnectedRef.current = false;
+      }
+    };
+
     void pollOnce(true);
+    connectSse();
 
     const timer = window.setInterval(() => {
-      void pollOnce(false);
-    }, POLL_INTERVAL_MS);
+      if (!sseConnectedRef.current) {
+        void pollOnce(false);
+      }
+    }, FALLBACK_POLL_INTERVAL_MS);
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         void pollOnce(false);
+        if (!sseConnectedRef.current) connectSse();
       }
     };
     const handleFocus = () => {
@@ -119,11 +176,14 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
 
     return () => {
       mountedRef.current = false;
+      sseConnectedRef.current = false;
       window.clearInterval(timer);
+      if (sseRetryTimer !== null) window.clearTimeout(sseRetryTimer);
+      if (es) es.close();
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [pollOnce]);
+  }, [applyPayload, pollOnce]);
 
   const value = useMemo<RealtimeContextValue>(
     () => ({ versions, connected, lastSyncedAt, syncing, syncNow }),

@@ -240,6 +240,10 @@ export class EmployeeService {
     return this.employees.findByCode(code);
   }
 
+  async findByIds(ids: readonly string[]): Promise<Map<string, Employee>> {
+    return this.employees.findByIds(ids);
+  }
+
   async findByZaloUserId(zaloUserId: string, botId?: string | null): Promise<Employee | null> {
     return this.employees.findByZaloUserId(zaloUserId, botId);
   }

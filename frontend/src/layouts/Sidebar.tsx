@@ -1,4 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { toast } from 'sonner';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
+import { apiClient } from '@/services/api.client';
 import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -20,6 +23,7 @@ import {
   Globe,
   Loader2,
   Power,
+  RefreshCw,
 } from 'lucide-react';
 import {
   Tooltip,
@@ -107,24 +111,43 @@ export function SidebarContent({
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const [pendingLeaves, setPendingLeaves] = useState(0);
   const [pendingOt, setPendingOt] = useState(0);
+  const [driveSyncing, setDriveSyncing] = useState(false);
+
+  const handleSyncDriveNow = useCallback(async () => {
+    if (driveSyncing) return;
+    setDriveSyncing(true);
+    try {
+      const res = await apiClient.post<{
+        data: { enabled: boolean; syncedCount: number; errors: Array<{ target: string; message: string }> };
+      }>('/reports/google-drive/sync-all', {}, { timeout: 120_000 });
+      const data = res.data?.data;
+      if (!data?.enabled) {
+        toast.info('Google Drive API chưa được cấu hình trên máy chủ.');
+      } else if (data.errors.length > 0) {
+        toast.warning(`Đã đồng bộ ${data.syncedCount} file lên Drive (${data.errors.length} lỗi).`);
+      } else {
+        toast.success(`Đã đồng bộ ${data.syncedCount} file Excel lên Google Drive.`);
+      }
+    } catch {
+      toast.error('Không thể đồng bộ lên Google Drive. Vui lòng thử lại.');
+    } finally {
+      setDriveSyncing(false);
+    }
+  }, [driveSyncing]);
+
+  const loadCounts = useCallback(() => {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    void leaveRequestService
+      .list({ page: 1, limit: 1, status: 'PENDING' })
+      .then((r) => setPendingLeaves(r.meta.total))
+      .catch(() => {});
+    void overtimeService
+      .list({ page: 1, limit: 1, status: 'PENDING' })
+      .then((r) => setPendingOt(r.meta.total))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    const loadCounts = () => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      void leaveRequestService
-        .list({ page: 1, limit: 1, status: 'PENDING' })
-        .then((r) => {
-          if (!cancelled) setPendingLeaves(r.meta.total);
-        })
-        .catch(() => {});
-      void overtimeService
-        .list({ page: 1, limit: 1, status: 'PENDING' })
-        .then((r) => {
-          if (!cancelled) setPendingOt(r.meta.total);
-        })
-        .catch(() => {});
-    };
     loadCounts();
     const timer = window.setInterval(loadCounts, 120_000);
     const onVis = () => {
@@ -132,11 +155,12 @@ export function SidebarContent({
     };
     document.addEventListener('visibilitychange', onVis);
     return () => {
-      cancelled = true;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, []);
+  }, [loadCounts]);
+
+  useRealtimeRefresh(['leave_requests', 'overtime'], loadCounts, { debounceMs: 300 });
 
   const isTunnelRunning = publicLink?.status === 'running' && Boolean(publicLink.publicUrl);
   const shortPublicHost = publicLink?.publicUrl
@@ -321,19 +345,39 @@ export function SidebarContent({
         )}
 
         {driveFolderUrl && (
-          <a
-            href={driveFolderUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={cn(
-              'flex items-center gap-2 rounded-lg border border-pink-200 bg-white/80 px-2.5 py-1.5 text-xs font-medium text-pink-700 hover:bg-pink-100/70',
-              collapsed && 'justify-center px-0',
+          <div className={cn('flex items-center gap-1', collapsed && 'justify-center')}>
+            <a
+              href={driveFolderUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={cn(
+                'flex flex-1 items-center gap-2 rounded-lg border border-pink-200 bg-white/80 px-2.5 py-1.5 text-xs font-medium text-pink-700 hover:bg-pink-100/70',
+                collapsed && 'justify-center px-0',
+              )}
+            >
+              <Cloud className="h-3.5 w-3.5 shrink-0 text-pink-500" />
+              {!collapsed && <span className="flex-1 truncate">Google Drive</span>}
+              {!collapsed && <ExternalLink className="h-3 w-3 text-pink-400" />}
+            </a>
+            {!collapsed && (
+              <Tooltip delayDuration={150}>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    disabled={driveSyncing}
+                    onClick={() => void handleSyncDriveNow()}
+                    aria-label="Đồng bộ tất cả bảng lên Google Drive"
+                    className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg border border-pink-200 bg-white/80 text-pink-600 hover:bg-pink-100/70 disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw className={cn('h-3.5 w-3.5', driveSyncing && 'animate-spin')} />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="right">
+                  {driveSyncing ? 'Đang đồng bộ lên Drive...' : 'Đồng bộ tất cả bảng lên Google Drive'}
+                </TooltipContent>
+              </Tooltip>
             )}
-          >
-            <Cloud className="h-3.5 w-3.5 shrink-0 text-pink-500" />
-            {!collapsed && <span className="flex-1 truncate">Google Drive</span>}
-            {!collapsed && <ExternalLink className="h-3 w-3 text-pink-400" />}
-          </a>
+          </div>
         )}
       </div>
     </div>

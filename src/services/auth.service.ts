@@ -188,31 +188,90 @@ export class AuthService {
     });
   }
 
+  private static readonly SESSION_CACHE_TTL_MS = 30_000;
+  private static readonly SESSION_TOUCH_INTERVAL_MS = 5 * 60_000;
+  private readonly sessionCache = new Map<
+    string,
+    { admin: Omit<AdminUser, 'passwordHash'>; session: Session; cachedAtMs: number; lastTouchedMs: number }
+  >();
+
+  invalidateSession(sessionId: string): void {
+    this.sessionCache.delete(sessionId);
+  }
+
+  invalidateAdmin(adminId: string): void {
+    for (const [sid, entry] of this.sessionCache.entries()) {
+      if (entry.admin.id === adminId) {
+        this.sessionCache.delete(sid);
+      }
+    }
+  }
+
   async authenticate(sessionToken: string | undefined): Promise<AuthenticatedSession> {
     if (!sessionToken) {
       throw new UnauthorizedError();
     }
     const sessionId = sha256Hex(sessionToken);
-    const session = await this.sessions.findById(sessionId);
-    if (!session) {
+    const nowDate = this.clock.now();
+    const nowMs = nowDate.getTime();
+    const now = nowDate.toISOString();
+
+    const cached = this.sessionCache.get(sessionId);
+    if (cached && nowMs - cached.cachedAtMs < AuthService.SESSION_CACHE_TTL_MS) {
+      if (cached.session.expiresAt <= now) {
+        this.sessionCache.delete(sessionId);
+        await this.sessions.delete(sessionId);
+        throw new UnauthorizedError('Phiên đăng nhập đã hết hạn.', 'SESSION_EXPIRED');
+      }
+      if (!cached.admin.isActive) {
+        this.sessionCache.delete(sessionId);
+        await this.sessions.delete(sessionId);
+        throw new UnauthorizedError('Tài khoản đã bị vô hiệu hóa.', 'ACCOUNT_DISABLED');
+      }
+      return { admin: cached.admin, session: cached.session };
+    }
+
+    const joined = await this.sessions.findWithAdminById(sessionId);
+    if (!joined) {
+      this.sessionCache.delete(sessionId);
       throw new UnauthorizedError();
     }
-    const now = this.clock.now().toISOString();
+    const { session, admin } = joined;
     if (session.expiresAt <= now) {
+      this.sessionCache.delete(sessionId);
       await this.sessions.delete(sessionId);
       throw new UnauthorizedError('Phiên đăng nhập đã hết hạn.', 'SESSION_EXPIRED');
     }
-    const admin = await this.admins.findById(session.adminId);
-    if (!admin) {
-      await this.sessions.delete(sessionId);
-      throw new UnauthorizedError();
-    }
     if (!admin.isActive) {
+      this.sessionCache.delete(sessionId);
       await this.sessions.delete(sessionId);
       throw new UnauthorizedError('Tài khoản đã bị vô hiệu hóa.', 'ACCOUNT_DISABLED');
     }
-    await this.sessions.touch(sessionId, now);
-    return { admin: stripPassword(admin), session: { ...session, lastSeenAt: now } };
+
+    const lastSeenMs = Date.parse(session.lastSeenAt) || 0;
+    const prevTouchedMs = cached?.lastTouchedMs ?? lastSeenMs;
+    const shouldTouch = nowMs - prevTouchedMs >= AuthService.SESSION_TOUCH_INTERVAL_MS;
+    const nextSession = shouldTouch ? { ...session, lastSeenAt: now } : session;
+    const nextLastTouchedMs = shouldTouch ? nowMs : prevTouchedMs;
+    if (shouldTouch) {
+      void this.sessions.touch(sessionId, now).catch(() => undefined);
+    }
+
+    const publicAdmin = stripPassword(admin);
+    if (this.sessionCache.size > 200) {
+      for (const [sid, entry] of this.sessionCache.entries()) {
+        if (nowMs - entry.cachedAtMs >= AuthService.SESSION_CACHE_TTL_MS) {
+          this.sessionCache.delete(sid);
+        }
+      }
+    }
+    this.sessionCache.set(sessionId, {
+      admin: publicAdmin,
+      session: nextSession,
+      cachedAtMs: nowMs,
+      lastTouchedMs: nextLastTouchedMs,
+    });
+    return { admin: publicAdmin, session: nextSession };
   }
 
   verifyCsrf(session: Session, csrfHeader: string | undefined): void {
@@ -224,6 +283,7 @@ export class AuthService {
   async logout(sessionToken: string | undefined, ctx: ActorContext): Promise<void> {
     if (!sessionToken) return;
     const sessionId = sha256Hex(sessionToken);
+    this.invalidateSession(sessionId);
     await inAsyncTransaction(this.db, async () => {
       const existing = await this.sessions.findById(sessionId);
       if (!existing) return;
@@ -272,6 +332,7 @@ export class AuthService {
     await inAsyncTransaction(this.db, async () => {
       await this.admins.updatePassword(admin.id, newHash, now);
       await this.sessions.deleteForAdmin(admin.id);
+      this.invalidateAdmin(admin.id);
       await this.audit.record(
         ctx,
         AUDIT_ACTIONS.ADMIN_PASSWORD_CHANGED,

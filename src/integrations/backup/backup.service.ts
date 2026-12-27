@@ -23,7 +23,9 @@ export type MirrorFileCategory =
   | 'TIMESHEET'
   | 'DAILY_REPORT'
   | 'DAILY_PLAN'
-  | 'WEEKLY_MAINTENANCE';
+  | 'WEEKLY_MAINTENANCE'
+  | 'LEAVE_LEDGER'
+  | 'OVERTIME';
 
 const CATEGORY_SUBFOLDERS: Record<MirrorFileCategory, string> = {
   DATABASE_BACKUP: '01_Database_Backups',
@@ -33,6 +35,8 @@ const CATEGORY_SUBFOLDERS: Record<MirrorFileCategory, string> = {
   DAILY_REPORT: '05_Bao_Cao_Ngay',
   DAILY_PLAN: '06_Ke_Hoach_Ngay',
   WEEKLY_MAINTENANCE: '07_Bao_Cao_Tuan',
+  LEAVE_LEDGER: '08_So_Phep_Nam',
+  OVERTIME: '09_Tang_Ca',
 };
 
 export interface BackupFileInfo {
@@ -69,6 +73,9 @@ export interface BackupStatusDto {
   lastBackupFileName: string | null;
   lastBackupError: string | null;
   lastRetentionAt: string | null;
+  lastDriveSyncAt: string | null;
+  lastDriveSyncCount: number;
+  lastDriveSyncError: string | null;
   backups: BackupFileInfo[];
 }
 
@@ -110,10 +117,14 @@ function extractYearFromFileName(fileName: string): number | null {
 export class BackupService {
   private readonly resolvedStorageDir: string;
   private readonly pendingMirrors = new Set<Promise<void>>();
+  private readonly mirrorDebounceTimers = new Map<string, NodeJS.Timeout>();
   private lastBackupAt: string | null = null;
   private lastBackupFileName: string | null = null;
   private lastBackupError: string | null = null;
   private lastRetentionAt: string | null = null;
+  private lastDriveSyncAt: string | null = null;
+  private lastDriveSyncCount = 0;
+  private lastDriveSyncError: string | null = null;
   private running = false;
 
   constructor(
@@ -128,6 +139,17 @@ export class BackupService {
 
   isSqliteBackupSupported(): boolean {
     return this.db.dialect === 'sqlite' && Boolean(this.db.rawSqlite);
+  }
+
+  isDriveApiEnabled(): boolean {
+    const folderId = this.options.googleDriveFolderId?.trim();
+    return Boolean(this.options.googleDriveApiEnabled && folderId && this.driveClient);
+  }
+
+  recordDriveSyncResult(result: { syncedCount: number; error?: string | null }): void {
+    this.lastDriveSyncAt = this.clock.now().toISOString();
+    this.lastDriveSyncCount = result.syncedCount;
+    this.lastDriveSyncError = result.error ?? null;
   }
 
   getStatus(): BackupStatusDto {
@@ -145,15 +167,16 @@ export class BackupService {
       yearlyFileGraceDays: this.options.yearlyFileGraceDays,
       keepDriveOnCleanup: Boolean(this.options.keepDriveOnCleanup),
       googleDriveSyncDir: this.options.googleDriveSyncDir,
-      googleDriveApiEnabled: Boolean(
-        this.options.googleDriveApiEnabled && folderId && this.driveClient,
-      ),
+      googleDriveApiEnabled: this.isDriveApiEnabled(),
       googleDriveFolderId: folderId,
       googleDriveFolderUrl,
       lastBackupAt: this.lastBackupAt ?? backups[0]?.createdAt ?? null,
       lastBackupFileName: this.lastBackupFileName ?? backups[0]?.fileName ?? null,
       lastBackupError: this.lastBackupError,
       lastRetentionAt: this.lastRetentionAt,
+      lastDriveSyncAt: this.lastDriveSyncAt,
+      lastDriveSyncCount: this.lastDriveSyncCount,
+      lastDriveSyncError: this.lastDriveSyncError,
       backups,
     };
   }
@@ -332,6 +355,81 @@ export class BackupService {
   /**
    * Mirrors an exported Excel or DB file to Google Drive Desktop sync folder and/or Google Drive API.
    */
+  /**
+   * Mirrors an in-memory Buffer directly to Google Drive API v3 (and local Drive sync folder if configured),
+   * avoiding any dependency on Render's ephemeral disk.
+   */
+  async mirrorBuffer(
+    category: MirrorFileCategory,
+    fileName: string,
+    buffer: Buffer,
+    opts?: { subFolders?: string[]; mimeType?: string },
+  ): Promise<boolean> {
+    const segments = [CATEGORY_SUBFOLDERS[category], ...(opts?.subFolders ?? [])];
+    const mimeType = opts?.mimeType ?? (fileName.endsWith('.db') ? SQLITE_MIME : XLSX_MIME);
+    let synced = false;
+
+    if (this.options.googleDriveSyncDir) {
+      try {
+        const destDir = path.join(path.resolve(this.options.googleDriveSyncDir), ...segments);
+        fs.mkdirSync(destDir, { recursive: true });
+        const destPath = path.join(destDir, fileName);
+        const tmpDest = path.join(destDir, `.tmp-${fileName}-${Date.now()}`);
+        fs.writeFileSync(tmpDest, buffer);
+        fs.renameSync(tmpDest, destPath);
+        synced = true;
+      } catch (err) {
+        backupLogger.warn({ err, category, fileName }, 'Failed to mirror buffer to GOOGLE_DRIVE_SYNC_DIR');
+      }
+    }
+
+    if (this.isDriveApiEnabled() && this.options.googleDriveFolderId && this.driveClient) {
+      try {
+        const folderId = await this.driveClient.ensureFolderPath(
+          this.options.googleDriveFolderId,
+          segments,
+        );
+        await this.driveClient.upsertFile({ folderId, fileName, mimeType, buffer });
+        synced = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.lastDriveSyncError = msg;
+        backupLogger.warn({ err, category, fileName }, 'Failed to mirror buffer to Google Drive API');
+      }
+    }
+
+    return synced;
+  }
+
+  scheduleMirrorBuffer(
+    category: MirrorFileCategory,
+    fileName: string,
+    getBuffer: () => Promise<Buffer> | Buffer,
+    opts?: { subFolders?: string[]; mimeType?: string; debounceMs?: number },
+  ): void {
+    const key = [category, ...(opts?.subFolders ?? []), fileName].join('/');
+    const prevTimer = this.mirrorDebounceTimers.get(key);
+    if (prevTimer) clearTimeout(prevTimer);
+
+    const delay = opts?.debounceMs ?? 10_000;
+    const timer = setTimeout(() => {
+      this.mirrorDebounceTimers.delete(key);
+      const p = (async () => {
+        const buffer = await getBuffer();
+        await this.mirrorBuffer(category, fileName, buffer, opts);
+      })()
+        .catch((err) => {
+          backupLogger.warn({ err, category, fileName }, 'Debounced buffer mirror failed');
+        })
+        .finally(() => {
+          this.pendingMirrors.delete(p);
+        });
+      this.pendingMirrors.add(p);
+    }, delay);
+    timer.unref?.();
+    this.mirrorDebounceTimers.set(key, timer);
+  }
+
   async mirrorExportedFile(
     category: MirrorFileCategory,
     localFilePath: string,
@@ -339,36 +437,8 @@ export class BackupService {
   ): Promise<void> {
     if (!fs.existsSync(localFilePath)) return;
     const fileName = path.basename(localFilePath);
-    const segments = [CATEGORY_SUBFOLDERS[category], ...(opts?.subFolders ?? [])];
-
-    // 1. Local Google Drive Desktop Sync Folder
-    if (this.options.googleDriveSyncDir) {
-      try {
-        const destDir = path.join(path.resolve(this.options.googleDriveSyncDir), ...segments);
-        fs.mkdirSync(destDir, { recursive: true });
-        const destPath = path.join(destDir, fileName);
-        const tmpDest = path.join(destDir, `.tmp-${fileName}-${Date.now()}`);
-        fs.copyFileSync(localFilePath, tmpDest);
-        fs.renameSync(tmpDest, destPath);
-      } catch (err) {
-        backupLogger.warn({ err, category, fileName }, 'Failed to mirror file to GOOGLE_DRIVE_SYNC_DIR');
-      }
-    }
-
-    // 2. Direct Google Drive REST API v3
-    if (this.options.googleDriveApiEnabled && this.options.googleDriveFolderId && this.driveClient) {
-      try {
-        const folderId = await this.driveClient.ensureFolderPath(
-          this.options.googleDriveFolderId,
-          segments,
-        );
-        const buffer = fs.readFileSync(localFilePath);
-        const mimeType = fileName.endsWith('.db') ? SQLITE_MIME : XLSX_MIME;
-        await this.driveClient.upsertFile({ folderId, fileName, mimeType, buffer });
-      } catch (err) {
-        backupLogger.warn({ err, category, fileName }, 'Failed to mirror file to Google Drive API');
-      }
-    }
+    const buffer = fs.readFileSync(localFilePath);
+    await this.mirrorBuffer(category, fileName, buffer, opts);
   }
 
   scheduleMirrorExportedFile(

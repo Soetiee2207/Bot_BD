@@ -212,28 +212,24 @@ export class OvertimeService {
       exportStatus: q.exportStatus,
     };
 
-    const { items, total } = await this.overtimeRepo.listRecords({
-      ...baseFilter,
-      status: q.status,
-      sortBy: (q.sortBy ?? 'workDate') as OvertimeSortBy,
-      sortDir: (q.sortDir ?? 'desc') as OvertimeSortDir,
-      limit: q.limit,
-      offset: (q.page - 1) * q.limit,
-    });
-    const summary = await this.overtimeRepo.getSummary(baseFilter);
-    const pendingTotal = await this.overtimeRepo.countPending(department);
+    const [{ items, total }, summary, pendingTotal] = await Promise.all([
+      this.overtimeRepo.listRecords({
+        ...baseFilter,
+        status: q.status,
+        sortBy: (q.sortBy ?? 'workDate') as OvertimeSortBy,
+        sortDir: (q.sortDir ?? 'desc') as OvertimeSortDir,
+        limit: q.limit,
+        offset: (q.page - 1) * q.limit,
+      }),
+      this.overtimeRepo.getSummary(baseFilter),
+      this.overtimeRepo.countPending(department),
+    ]);
 
-    const empCache = new Map<string, Employee | null>();
-    const enriched: Array<OvertimeRecord & { employee: Employee | null }> = [];
-    for (const rec of items) {
-      if (!empCache.has(rec.employeeId)) {
-        empCache.set(rec.employeeId, await this.employees.findById(rec.employeeId));
-      }
-      enriched.push({
-        ...rec,
-        employee: empCache.get(rec.employeeId) ?? null,
-      });
-    }
+    const empMap = await this.employees.findByIds(items.map((rec) => rec.employeeId));
+    const enriched: Array<OvertimeRecord & { employee: Employee | null }> = items.map((rec) => ({
+      ...rec,
+      employee: empMap.get(rec.employeeId) ?? null,
+    }));
     return { items: enriched, total, page: q.page, limit: q.limit, summary, pendingTotal };
   }
 
@@ -277,14 +273,11 @@ export class OvertimeService {
       );
     }
 
-    const empCache = new Map<string, Employee | null>();
-    const enriched: Array<{ rec: OvertimeRecord; employee: Employee | null }> = [];
-    for (const rec of items) {
-      if (!empCache.has(rec.employeeId)) {
-        empCache.set(rec.employeeId, await this.employees.findById(rec.employeeId));
-      }
-      enriched.push({ rec, employee: empCache.get(rec.employeeId) ?? null });
-    }
+    const empMap = await this.employees.findByIds(items.map((rec) => rec.employeeId));
+    const enriched: Array<{ rec: OvertimeRecord; employee: Employee | null }> = items.map((rec) => ({
+      rec,
+      employee: empMap.get(rec.employeeId) ?? null,
+    }));
     enriched.sort((a, b) => {
         const byDate = a.rec.workDate.localeCompare(b.rec.workDate);
         if (byDate !== 0) return byDate;

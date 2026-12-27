@@ -62,6 +62,8 @@ services:
         value: nvidia/nemotron-3.5-lightning:free,google/gemma-4-31b-it:free,openrouter/free
       - key: GOOGLE_DRIVE_API_ENABLED
         value: "true"
+      - key: BACKUP_KEEP_DRIVE_ON_CLEANUP
+        value: "true"
       - key: GOOGLE_DRIVE_FOLDER_ID
         sync: false
       - key: GOOGLE_DRIVE_CLIENT_ID

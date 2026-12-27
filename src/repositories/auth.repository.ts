@@ -155,6 +155,55 @@ export class SessionRepository {
     return row ? mapSession(row) : null;
   }
 
+  async findWithAdminById(id: string): Promise<{ session: Session; admin: AdminUser } | null> {
+    const row = await this.db.queryOne<
+      SessionRow & {
+        a_id: string;
+        a_username: string;
+        a_password_hash: string;
+        a_full_name: string;
+        a_role: AdminRole;
+        a_department: string | null;
+        a_is_active: number;
+        a_last_login_at: string | null;
+        a_created_at: string;
+        a_updated_at: string;
+      }
+    >(
+      `SELECT s.*,
+              a.id AS a_id,
+              a.username AS a_username,
+              a.password_hash AS a_password_hash,
+              a.full_name AS a_full_name,
+              a.role AS a_role,
+              a.department AS a_department,
+              a.is_active AS a_is_active,
+              a.last_login_at AS a_last_login_at,
+              a.created_at AS a_created_at,
+              a.updated_at AS a_updated_at
+       FROM sessions s
+       JOIN admin_users a ON a.id = s.admin_id
+       WHERE s.id = ?`,
+      [id],
+    );
+    if (!row) return null;
+    return {
+      session: mapSession(row),
+      admin: mapAdmin({
+        id: row.a_id,
+        username: row.a_username,
+        password_hash: row.a_password_hash,
+        full_name: row.a_full_name,
+        role: row.a_role,
+        department: row.a_department,
+        is_active: row.a_is_active,
+        last_login_at: row.a_last_login_at,
+        created_at: row.a_created_at,
+        updated_at: row.a_updated_at,
+      }),
+    };
+  }
+
   async touch(id: string, at: string): Promise<void> {
     await this.db.execute('UPDATE sessions SET last_seen_at = ? WHERE id = ?', [at, id]);
   }

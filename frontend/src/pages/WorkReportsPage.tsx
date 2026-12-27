@@ -154,7 +154,7 @@ export function WorkReportsPage() {
   }, [fetchData]);
 
   useRealtimeRefresh(
-    ['work_reports'],
+    ['work_reports', 'leave_requests', 'work_schedules', 'employees'],
     () => fetchData(true),
     { paused: entryModalOpen || planModalOpen },
   );

@@ -350,22 +350,11 @@ export class LeaveRequestService {
       );
     }
 
-    const empCache = new Map<string, Employee | null>();
-    const resolveEmp = async (employeeId: string): Promise<Employee | null> => {
-      if (!empCache.has(employeeId)) {
-        try {
-          empCache.set(employeeId, await this.employees.getById(employeeId));
-        } catch {
-          empCache.set(employeeId, null);
-        }
-      }
-      return empCache.get(employeeId) ?? null;
-    };
-
-    const enriched: Array<{ req: LeaveRequest; employee: Employee | null }> = [];
-    for (const req of items) {
-      enriched.push({ req, employee: await resolveEmp(req.employeeId) });
-    }
+    const empMap = await this.employees.findByIds(items.map((r) => r.employeeId));
+    const enriched: Array<{ req: LeaveRequest; employee: Employee | null }> = items.map((req) => ({
+      req,
+      employee: empMap.get(req.employeeId) ?? null,
+    }));
     enriched.sort((a, b) => {
         const byStart = a.req.startDate.localeCompare(b.req.startDate);
         if (byStart !== 0) return byStart;

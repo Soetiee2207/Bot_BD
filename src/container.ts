@@ -131,6 +131,13 @@ export interface AppContainer {
     workReportDeadlineScheduler: WorkReportDeadlineScheduler;
     backup: BackupService;
     templateStorage: FileStorageAdapter;
+    syncAllTablesToDrive: (ctx?: { actorType: string; adminId?: string | null }) => Promise<{
+      enabled: boolean;
+      syncedCount: number;
+      files: string[];
+      errors: Array<{ target: string; message: string }>;
+      syncedAt: string;
+    }>;
     dailyMaintenanceScheduler: DailyMaintenanceScheduler | null;
     publicTunnel: CloudflareTunnelService;
   };
@@ -277,6 +284,7 @@ export function createContainer(
     audit,
     clock,
     workSchedulesRepo,
+    (adminId) => auth.invalidateAdmin(adminId),
   );
   const balances = new LeaveBalanceService(db, balancesRepo, employeesRepo, audit, clock);
   const shiftRules = new ShiftRuleService(db, shiftRulesRepo, employeesRepo, audit, clock);
@@ -527,24 +535,149 @@ export function createContainer(
     ? new WeeklyReportScheduler(weeklyReports, config.weeklyReport.schedulerPollMs)
     : null;
 
-  const dailyMaintenanceScheduler = backupCfg.enabled
-    ? new DailyMaintenanceScheduler(
-        backupService,
-        clock,
-        {
-          enabled: backupCfg.enabled,
-          dailyHour: backupCfg.dailyHour,
-          pollIntervalMs: backupCfg.schedulerPollMs,
-          businessTimezone: config.businessTimezone,
-        },
-        {
-          ensureCurrentExports: async () => {
-            await workSchedules.ensureCurrentWeekSynced();
-            await timesheets.ensureCurrentPeriodSynced();
+  const syncAllTablesToDrive = async (): Promise<{
+    enabled: boolean;
+    syncedCount: number;
+    files: string[];
+    errors: Array<{ target: string; message: string }>;
+    syncedAt: string;
+  }> => {
+    const syncedAt = clock.now().toISOString();
+    const enabled = backupService.isDriveApiEnabled() || Boolean(backupCfg.googleDriveSyncDir);
+    if (!enabled) {
+      return { enabled: false, syncedCount: 0, files: [], errors: [], syncedAt };
+    }
+
+    const todayIso = todayIn(config.businessTimezone, clock.now());
+    const tomorrowIso = addDaysIso(todayIso, 1);
+    const year = Number(todayIso.slice(0, 4));
+    const month = Number(todayIso.slice(5, 7));
+    const yearMonth = todayIso.slice(0, 7);
+    const monthStart = `${yearMonth}-01`;
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const monthEnd = `${yearMonth}-${String(lastDay).padStart(2, '0')}`;
+    const yearStr = String(year);
+    const department = 'BD';
+
+    const files: string[] = [];
+    const errors: Array<{ target: string; message: string }> = [];
+
+    const runTask = async (
+      target: string,
+      fn: () => Promise<boolean>,
+    ): Promise<void> => {
+      try {
+        const ok = await fn();
+        if (ok) files.push(target);
+      } catch (err) {
+        errors.push({ target, message: err instanceof Error ? err.message : String(err) });
+      }
+    };
+
+    // 1. Master Excel templates (reads straight from Supabase Storage when DB_DRIVER=postgres)
+    await runTask('templates:work_schedule', async () => {
+      const tpl = await workSchedulesRepo.findActiveTemplateByDepartment(department);
+      if (!tpl) return false;
+      const buf = await templateStorage.get(tpl.filePath);
+      if (!buf) return false;
+      return backupService.mirrorBuffer('TEMPLATE', path.basename(tpl.filePath), buf, {
+        subFolders: ['schedules', department],
+      });
+    });
+    await runTask('templates:timesheet', async () => {
+      const tpl = await timesheetsRepo.findActiveTemplateByDepartment(department);
+      if (!tpl) return false;
+      const buf = await templateStorage.get(tpl.filePath);
+      if (!buf) return false;
+      return backupService.mirrorBuffer('TEMPLATE', path.basename(tpl.filePath), buf, {
+        subFolders: ['timesheets', department],
+      });
+    });
+    await runTask('templates:work_report', async () => {
+      const tpls = await workReportsRepo.listTemplates();
+      let anyOk = false;
+      for (const tpl of tpls.filter((t) => t.isActive)) {
+        const buf = await templateStorage.get(tpl.filePath);
+        if (!buf) continue;
+        const ok = await backupService.mirrorBuffer('TEMPLATE', path.basename(tpl.filePath), buf, {
+          subFolders: ['work-reports'],
+        });
+        if (ok) anyOk = true;
+      }
+      return anyOk;
+    });
+
+    // 2. Current Excel tables mirrored directly from memory buffers (no ephemeral disk needed)
+    await runTask('WORK_SCHEDULE', async () => {
+      const { buffer, fileName } = await workSchedules.exportWeekExcel({ department, date: todayIso });
+      return backupService.mirrorBuffer('WORK_SCHEDULE', fileName, buffer, { subFolders: [yearStr] });
+    });
+    await runTask('TIMESHEET', async () => {
+      const { buffer, fileName } = await timesheets.exportPeriodExcel({ department, year, month });
+      return backupService.mirrorBuffer('TIMESHEET', fileName, buffer, { subFolders: [yearStr] });
+    });
+    await runTask('DAILY_REPORT', async () => {
+      const { buffer, fileName } = await workReportsService.getDownloadFile(todayIso, 'DAILY_REPORT');
+      return backupService.mirrorBuffer('DAILY_REPORT', fileName, buffer, { subFolders: [yearMonth] });
+    });
+    await runTask('DAILY_PLAN_TODAY', async () => {
+      const { buffer, fileName } = await workReportsService.getDownloadFile(todayIso, 'DAILY_PLAN');
+      return backupService.mirrorBuffer('DAILY_PLAN', fileName, buffer, { subFolders: [yearMonth] });
+    });
+    await runTask('DAILY_PLAN_TOMORROW', async () => {
+      const { buffer, fileName } = await workReportsService.getDownloadFile(tomorrowIso, 'DAILY_PLAN');
+      return backupService.mirrorBuffer('DAILY_PLAN', fileName, buffer, {
+        subFolders: [tomorrowIso.slice(0, 7)],
+      });
+    });
+    await runTask('WEEKLY_MAINTENANCE', async () => {
+      const { buffer, fileName } = await weeklyMaintenanceService.exportExcel({
+        department,
+        startDate: todayIso,
+      });
+      return backupService.mirrorBuffer('WEEKLY_MAINTENANCE', fileName, buffer, { subFolders: [yearStr] });
+    });
+    await runTask('LEAVE_LEDGER', async () => {
+      const { buffer, fileName } = await leaveLedger.exportExcel({ year, month, department });
+      return backupService.mirrorBuffer('LEAVE_LEDGER', fileName, buffer, { subFolders: [yearStr] });
+    });
+    await runTask('OVERTIME', async () => {
+      const { buffer, fileName } = await overtime.exportExcel(
+        { from: monthStart, to: monthEnd, markExported: 'false' },
+        { departmentScope: department, businessTimezone: config.businessTimezone },
+      );
+      return backupService.mirrorBuffer('OVERTIME', fileName, buffer, { subFolders: [yearStr] });
+    });
+
+    backupService.recordDriveSyncResult({
+      syncedCount: files.length,
+      error: errors.length > 0 ? errors.map((e) => `${e.target}: ${e.message}`).join('; ') : null,
+    });
+    return { enabled: true, syncedCount: files.length, files, errors, syncedAt };
+  };
+
+  const dailyMaintenanceScheduler =
+    backupCfg.enabled || backupService.isDriveApiEnabled()
+      ? new DailyMaintenanceScheduler(
+          backupService,
+          clock,
+          {
+            enabled: true,
+            dailyHour: backupCfg.dailyHour,
+            pollIntervalMs: backupCfg.schedulerPollMs,
+            businessTimezone: config.businessTimezone,
           },
-        },
-      )
-    : null;
+          {
+            ensureCurrentExports: async () => {
+              await workSchedules.ensureCurrentWeekSynced();
+              await timesheets.ensureCurrentPeriodSynced();
+              if (backupService.isDriveApiEnabled()) {
+                await syncAllTablesToDrive();
+              }
+            },
+          },
+        )
+      : null;
 
   const workReportDeadlineScheduler = new WorkReportDeadlineScheduler({
     workReports: workReportsService,
@@ -644,6 +777,7 @@ export function createContainer(
       workReportDeadlineScheduler,
       backup: backupService,
       templateStorage,
+      syncAllTablesToDrive,
       dailyMaintenanceScheduler,
       publicTunnel,
     },
