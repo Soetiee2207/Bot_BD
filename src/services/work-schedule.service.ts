@@ -9,6 +9,8 @@ import {
   type ShiftCategory,
 } from '../domain/shift-formula.js';
 import type { ShiftRuleService } from './shift-rule.service.js';
+import type { HrmLockService } from './hrm-lock.service.js';
+import { resolveWeekLock } from '../domain/hrm-lock-policy.js';
 import {
   WORK_SCHEDULE_COLORS,
   buildLeaveOverridesMap,
@@ -44,7 +46,7 @@ import type { LeaveRequestRepository } from '../repositories/leave-request.repos
 import type { WorkScheduleRepository } from '../repositories/work-schedule.repository.js';
 import type { Clock } from '../shared/clock.js';
 import { addDaysIso } from '../domain/calendar.js';
-import { ForbiddenError, NotFoundError, ValidationError } from '../shared/errors.js';
+import { ForbiddenError, LockedError, NotFoundError, ValidationError } from '../shared/errors.js';
 import { assertValidXlsxBuffer } from '../shared/excel.js';
 import { newId } from '../shared/ids.js';
 import { createLogger } from '../shared/logger.js';
@@ -161,6 +163,8 @@ export interface WorkScheduleWeekViewResponse {
   lastSyncedAt: string | null;
   weekLock?: {
     isLocked: boolean;
+    status?: 'LOCKED' | 'UNLOCKED' | null;
+    lockMode?: 'OPEN' | 'AUTO_PAST' | 'MANUAL_LOCKED' | 'MANUAL_UNLOCKED';
     reason: string | null;
     updatedAt: string | null;
     updatedBy: string | null;
@@ -237,6 +241,7 @@ export class WorkScheduleService {
     private readonly backupService?: BackupService,
     private readonly templateStorage?: FileStorageAdapter,
     private readonly shiftRules?: ShiftRuleService,
+    private readonly hrmLocks?: HrmLockService,
   ) {}
 
   setOnLeaveChangedHook(hook: (req: LeaveRequest) => void): void {
@@ -721,12 +726,22 @@ export class WorkScheduleService {
       positions: extractDistinctPositions(parsed.rows),
       legend: parsed.legend,
       lastSyncedAt: weekRecord?.lastSyncedAt ?? null,
-      weekLock: {
-        isLocked: weekLock?.isLocked ?? false,
-        reason: weekLock?.reason ?? null,
-        updatedAt: weekLock?.updatedAt ?? null,
-        updatedBy: weekLock?.updatedBy ?? null,
-      },
+      weekLock: (() => {
+        const resolved = resolveWeekLock({
+          weekKey: weekRange.weekKey,
+          weekEnd: weekRange.weekEnd,
+          todayIso: todayIn(this.options.businessTimezone, this.clock.now()),
+          lockRecord: weekLock,
+        });
+        return {
+          isLocked: resolved.isHardLocked,
+          status: weekLock?.status ?? null,
+          lockMode: resolved.lockMode,
+          reason: resolved.lockReason,
+          updatedAt: weekLock?.updatedAt ?? null,
+          updatedBy: weekLock?.updatedBy ?? null,
+        };
+      })(),
       mealConfig: {
         extraLunchPerDay: extraLunch,
         extraDinnerPerDay: extraDinner,
@@ -1096,10 +1111,18 @@ export class WorkScheduleService {
   // Direct Interactive Spreadsheet Operations (HRM_System parity)
   // =========================================================
 
-  private async assertWeekEditable(department: string, weekKey: string): Promise<void> {
+  private async assertWeekEditable(
+    department: string,
+    weekKey: string,
+    ctx?: ActorContext,
+  ): Promise<void> {
+    if (this.hrmLocks) {
+      await this.hrmLocks.assertWeekUnlocked(department, weekKey, ctx);
+      return;
+    }
     const lock = await this.workSchedules.findWeekLock(department, weekKey);
     if (lock?.isLocked) {
-      throw new ForbiddenError(
+      throw new LockedError(
         `Tuần ${weekKey} của phòng ${department} đã được chốt khóa.${lock.reason ? ` (${lock.reason})` : ''}`,
         'WEEK_LOCKED',
       );
@@ -1122,7 +1145,7 @@ export class WorkScheduleService {
   ): Promise<{ deleted?: boolean; shiftCode: string; cellNote: string | null }> {
     const dept = params.department.trim();
     const weekRange = getWorkScheduleWeekRangeForDate(params.workDate);
-    await this.assertWeekEditable(dept, weekRange.weekKey);
+    await this.assertWeekEditable(dept, weekRange.weekKey, ctx);
 
     const emp = await this.employees.findById(params.employeeId);
     if (!emp) {
@@ -1202,7 +1225,7 @@ export class WorkScheduleService {
     const dept = params.department.trim();
     const weekKeys = new Set(params.items.map((it) => getWorkScheduleWeekRangeForDate(it.workDate).weekKey));
     for (const wk of weekKeys) {
-      await this.assertWeekEditable(dept, wk);
+      await this.assertWeekEditable(dept, wk, ctx);
     }
 
     const code = params.shiftCode.trim();
@@ -1263,7 +1286,7 @@ export class WorkScheduleService {
   ): Promise<{ affected: number }> {
     const dept = params.department.trim();
     const weekRange = this.resolveWeekRange({ weekKey: params.weekKey });
-    await this.assertWeekEditable(dept, weekRange.weekKey);
+    await this.assertWeekEditable(dept, weekRange.weekKey, ctx);
 
     const emp = await this.employees.findById(params.employeeId);
     if (!emp) throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
@@ -1345,7 +1368,7 @@ export class WorkScheduleService {
   ): Promise<{ affected: number }> {
     const dept = params.department.trim();
     const weekRange = this.resolveWeekRange({ weekKey: params.weekKey });
-    await this.assertWeekEditable(dept, weekRange.weekKey);
+    await this.assertWeekEditable(dept, weekRange.weekKey, ctx);
 
     let affected = 0;
     const now = this.clock.now().toISOString();
@@ -1400,9 +1423,26 @@ export class WorkScheduleService {
       reason?: string | null;
     },
     ctx: ActorContext,
-  ): Promise<{ isLocked: boolean; reason: string | null }> {
+  ): Promise<{ isLocked: boolean; status: 'LOCKED' | 'UNLOCKED'; reason: string | null }> {
     const dept = params.department.trim();
     const weekRange = this.resolveWeekRange({ weekKey: params.weekKey });
+    const status = params.isLocked ? 'LOCKED' : 'UNLOCKED';
+
+    if (this.hrmLocks) {
+      const res = await this.hrmLocks.setWeekLock(
+        { department: dept, weekKey: weekRange.weekKey, status, reason: params.reason ?? null },
+        ctx,
+      );
+      return { isLocked: res.isLocked, status, reason: res.reason };
+    }
+
+    if (ctx.actorType === 'ADMIN' && ctx.role === 'DEPARTMENT_MANAGER') {
+      throw new ForbiddenError(
+        'Chỉ Admin chính (SUPER_ADMIN) mới có quyền khóa hoặc mở khóa tuần lịch.',
+        'LOCK_MANAGEMENT_FORBIDDEN',
+      );
+    }
+
     const now = this.clock.now().toISOString();
     const cleanReason = params.reason?.trim() || null;
 
@@ -1411,6 +1451,7 @@ export class WorkScheduleService {
       department: dept,
       weekKey: weekRange.weekKey,
       isLocked: params.isLocked,
+      status,
       reason: cleanReason,
       updatedBy: ctx.adminId,
       createdAt: now,
@@ -1421,10 +1462,10 @@ export class WorkScheduleService {
       ctx,
       AUDIT_ACTIONS.WORK_SCHEDULE_WEEK_LOCKED,
       { type: 'work_schedule_week', id: `${dept}:${weekRange.weekKey}` },
-      { department: dept, weekKey: weekRange.weekKey, isLocked: params.isLocked, reason: cleanReason },
+      { department: dept, weekKey: weekRange.weekKey, isLocked: params.isLocked, status, reason: cleanReason },
     );
 
-    return { isLocked: params.isLocked, reason: cleanReason };
+    return { isLocked: params.isLocked, status, reason: cleanReason };
   }
 
   async listAuditLogs(department: string, weekKey?: string, limit = 100) {
@@ -1469,6 +1510,8 @@ export class WorkScheduleService {
     if (!weekRange) {
       throw new ValidationError('Không xác định được tuần làm việc từ file Excel tải lên.');
     }
+
+    await this.assertWeekEditable(dept, weekRange.weekKey, ctx);
 
     const activeEmployees = (await this.employees.search({ department: dept, limit: 5000, offset: 0 })).items.filter(
       (e) => e.isActive,

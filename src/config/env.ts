@@ -90,6 +90,12 @@ const envSchema = z.object({
   GOOGLE_DRIVE_CLIENT_SECRET: z.string().trim().optional(),
   GOOGLE_DRIVE_REFRESH_TOKEN: z.string().trim().optional(),
   GOOGLE_DRIVE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(30000),
+
+  // --- Bidirectional HRM_System sync (department BD) ---
+  HRM_SYNC_ENABLED: booleanFromString.default(false),
+  HRM_SYNC_BASE_URL: z.string().trim().optional(),
+  HRM_SYNC_SECRET: z.string().trim().optional(),
+  HRM_SYNC_DEPARTMENT_CODE: z.string().trim().min(1).default('BD'),
 });
 
 export type ZaloMode = 'disabled' | 'polling' | 'webhook';
@@ -184,6 +190,12 @@ export interface AppConfig {
       refreshToken: string | null;
       timeoutMs: number;
     };
+  };
+  hrmSync?: {
+    enabled: boolean;
+    baseUrl: string | null;
+    secret: string | null;
+    departmentCode: string;
   };
 }
 
@@ -396,6 +408,15 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
             : null,
         timeoutMs: env.GOOGLE_DRIVE_TIMEOUT_MS,
       },
+    },
+    hrmSync: {
+      enabled: env.HRM_SYNC_ENABLED,
+      baseUrl:
+        env.HRM_SYNC_BASE_URL && env.HRM_SYNC_BASE_URL.length > 0
+          ? env.HRM_SYNC_BASE_URL.replace(/\/+$/, '')
+          : null,
+      secret: env.HRM_SYNC_SECRET && env.HRM_SYNC_SECRET.length > 0 ? env.HRM_SYNC_SECRET : null,
+      departmentCode: env.HRM_SYNC_DEPARTMENT_CODE || 'BD',
     },
   };
 }

@@ -13,6 +13,7 @@ import { BusinessRuleError, ConflictError, ForbiddenError, NotFoundError } from 
 import { parseOrThrow } from '../validators/common.js';
 import { leaveRejectSchema } from '../validators/leave.validators.js';
 import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.service.js';
+import type { HrmLockService } from './hrm-lock.service.js';
 import type { LeaveBalanceService } from './leave-balance.service.js';
 import type { OvertimeService } from './overtime.service.js';
 import type { WorkScheduleService } from './work-schedule.service.js';
@@ -42,6 +43,7 @@ export class LeaveApprovalService {
     private readonly workSchedules?: Pick<WorkScheduleService, 'scheduleLeaveSync'> &
       Partial<Pick<WorkScheduleService, 'clearOverridesForLeave'>>,
     private readonly overtime?: OvertimeService,
+    private readonly hrmLocks?: HrmLockService,
   ) {}
 
   async approve(requestId: string, ctx: ActorContext): Promise<ApprovalResult> {
@@ -62,6 +64,23 @@ export class LeaveApprovalService {
             'EMPLOYEE_INACTIVE',
           );
         }
+        if (this.hrmLocks) {
+          await this.hrmLocks.assertDateRangeUnlockedForLeave(
+            emp.department,
+            current.startDate,
+            current.endDate,
+            ctx,
+            { explicitOnly: true },
+          );
+        }
+      } else if (this.hrmLocks) {
+        await this.hrmLocks.assertDateRangeUnlockedForLeave(
+          'BD',
+          current.startDate,
+          current.endDate,
+          ctx,
+          { explicitOnly: true },
+        );
       }
 
       // Check the 1-day (2-unit)/week limit BEFORE updating status so we return
@@ -195,6 +214,17 @@ export class LeaveApprovalService {
         throw new NotFoundError('Không tìm thấy đơn nghỉ.', 'LEAVE_REQUEST_NOT_FOUND');
       }
       this.assertDecidable(current);
+
+      if (this.hrmLocks) {
+        const emp = this.employees ? await this.employees.findById(current.employeeId) : null;
+        await this.hrmLocks.assertDateRangeUnlockedForLeave(
+          emp?.department,
+          current.startDate,
+          current.endDate,
+          ctx,
+          { explicitOnly: true },
+        );
+      }
 
       const now = this.clock.now().toISOString();
       const updated = await this.requests.transitionStatus({

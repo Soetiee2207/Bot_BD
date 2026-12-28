@@ -91,6 +91,7 @@ export interface LeaveRequest {
   cancelReason?: string | null;
   exportedAt?: string | null;
   exportedBy?: string | null;
+  externalSyncId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -251,6 +252,7 @@ export interface OvertimeRecord {
   zaloBotId: string | null;
   exportedAt?: string | null;
   exportedBy?: string | null;
+  externalSyncId?: string | null;
   createdAt: string;
 }
 
@@ -453,10 +455,56 @@ export interface WorkScheduleWeekLock {
   department: string;
   weekKey: string;
   isLocked: boolean;
+  status?: 'LOCKED' | 'UNLOCKED' | null;
   reason: string | null;
   updatedBy: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface OvertimePeriodLock {
+  id: string;
+  department: string;
+  year: number;
+  month: number;
+  isLocked: boolean;
+  note: string | null;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const SYNC_TOPICS = [
+  'LOCKS',
+  'WORK_SCHEDULE',
+  'TIMESHEET',
+  'OVERTIME',
+  'LEAVE_REQUEST',
+  'LEAVE_CONFIG',
+] as const;
+export type SyncTopic = (typeof SYNC_TOPICS)[number];
+
+export type SyncOrigin = 'BOT_BAODUONG' | 'HRM_SYSTEM';
+export type SyncOutboxStatus = 'PENDING' | 'PROCESSING' | 'SENT' | 'FAILED' | 'DEAD_LETTER';
+
+export interface SyncOutboxEvent {
+  id: string;
+  eventId: string;
+  topic: SyncTopic;
+  payloadJson: string;
+  status: SyncOutboxStatus;
+  attempts: number;
+  nextRetryAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  processedAt: string | null;
+}
+
+export interface SyncInboxEvent {
+  eventId: string;
+  origin: SyncOrigin;
+  topic: SyncTopic;
+  receivedAt: string;
 }
 
 export interface TimesheetPeriodLock {

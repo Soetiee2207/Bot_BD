@@ -27,6 +27,8 @@ import { LeaveBalanceRepository } from './repositories/leave-balance.repository.
 import { LeaveRequestRepository } from './repositories/leave-request.repository.js';
 import { OvertimeRepository } from './repositories/overtime.repository.js';
 import { ShiftRuleRepository } from './repositories/shift-rule.repository.js';
+import { HrmLockRepository } from './repositories/hrm-lock.repository.js';
+import { SyncRepository } from './repositories/sync.repository.js';
 import { ZaloGroupRepository } from './repositories/zalo-group.repository.js';
 import { ZaloInboxRepository } from './repositories/zalo-inbox.repository.js';
 import { ZaloBotRepository } from './repositories/zalo-bot.repository.js';
@@ -64,6 +66,7 @@ import { LeaveRequestService } from './services/leave-request.service.js';
 import { OvertimeService } from './services/overtime.service.js';
 import { RealtimeBus, topicsForAuditAction } from './services/realtime.service.js';
 import { ShiftRuleService } from './services/shift-rule.service.js';
+import { HrmLockService } from './services/hrm-lock.service.js';
 import { TimesheetService } from './services/timesheet.service.js';
 import { WeeklyMaintenanceService } from './services/weekly-maintenance.service.js';
 import { WorkReportService } from './services/work-report.service.js';
@@ -96,6 +99,8 @@ export interface AppContainer {
     workSchedules: WorkScheduleRepository;
     timesheets: TimesheetRepository;
     shiftRules: ShiftRuleRepository;
+    hrmLocks: HrmLockRepository;
+    sync: SyncRepository;
   };
   services: {
     audit: AuditService;
@@ -109,6 +114,7 @@ export interface AppContainer {
     overtime: OvertimeService;
     realtime: RealtimeBus;
     shiftRules: ShiftRuleService;
+    hrmLocks: HrmLockService;
     timesheets: TimesheetService;
     weeklyMaintenance: WeeklyMaintenanceService;
     workReports: WorkReportService;
@@ -186,8 +192,11 @@ export function createContainer(
   const workSchedulesRepo = new WorkScheduleRepository(db);
   const timesheetsRepo = new TimesheetRepository(db);
   const shiftRulesRepo = new ShiftRuleRepository(db);
+  const hrmLockRepo = new HrmLockRepository(db);
+  const syncRepo = new SyncRepository(db);
 
   const audit = new AuditService(auditLogsRepo, clock);
+  const hrmLocks = new HrmLockService(hrmLockRepo, audit, clock, config.businessTimezone);
   const realtime = new RealtimeBus();
   audit.setOnRecordHook((action) => {
     const topics = topicsForAuditAction(action);
@@ -304,6 +313,7 @@ export function createContainer(
     backupService,
     templateStorage,
     shiftRules,
+    hrmLocks,
   );
   const leaveLedger = new LeaveLedgerService(
     db,
@@ -315,7 +325,7 @@ export function createContainer(
     clock,
     shiftRules,
   );
-  const overtime = new OvertimeService(db, overtimeRepo, employeesRepo, audit, clock);
+  const overtime = new OvertimeService(db, overtimeRepo, employeesRepo, audit, clock, hrmLocks);
   const timesheets = new TimesheetService(
     db,
     timesheetsRepo,
@@ -332,6 +342,7 @@ export function createContainer(
     backupService,
     templateStorage,
     shiftRules,
+    hrmLocks,
   );
   const leaveRequests = new LeaveRequestService(
     db,
@@ -346,6 +357,7 @@ export function createContainer(
     balances,
     workSchedules,
     overtime,
+    hrmLocks,
   );
   const approvals = new LeaveApprovalService(
     db,
@@ -356,6 +368,7 @@ export function createContainer(
     employeesRepo,
     workSchedules,
     overtime,
+    hrmLocks,
   );
   const workReportsService = new WorkReportService(
     db,
@@ -742,6 +755,8 @@ export function createContainer(
       workSchedules: workSchedulesRepo,
       timesheets: timesheetsRepo,
       shiftRules: shiftRulesRepo,
+      hrmLocks: hrmLockRepo,
+      sync: syncRepo,
     },
     services: {
       audit,
@@ -755,6 +770,7 @@ export function createContainer(
       overtime,
       realtime,
       shiftRules,
+      hrmLocks,
       timesheets,
       weeklyMaintenance: weeklyMaintenanceService,
       workReports: workReportsService,

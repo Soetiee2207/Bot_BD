@@ -37,6 +37,7 @@ import {
 import { newId } from '../shared/ids.js';
 import { employeeCodeSchema, isoDateSchema, paginationSchema, parseOrThrow } from '../validators/common.js';
 import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.service.js';
+import type { HrmLockService } from './hrm-lock.service.js';
 
 const overtimeClockStringSchema = z.string().trim().min(1).max(10);
 
@@ -148,6 +149,7 @@ export class OvertimeService {
     private readonly employees: EmployeeRepository,
     private readonly audit: AuditService,
     private readonly clock: Clock,
+    private readonly hrmLocks?: HrmLockService,
   ) {}
 
   setSyncHook(hook: (employeeId: string, dates: string[]) => void): void {
@@ -428,6 +430,13 @@ export class OvertimeService {
           continue;
         }
 
+        if (this.hrmLocks) {
+          await this.hrmLocks.assertOvertimePeriodUnlocked(
+            employee.department?.trim() || 'BD',
+            input.workDate,
+          );
+        }
+
         if (input.sourceMessageId) {
           const existing = await this.overtimeRepo.findBySourceMessageAndEmployee(
             input.source,
@@ -547,11 +556,26 @@ export class OvertimeService {
         );
       }
 
+      const rejectEmp = await this.employees.findById(current.employeeId);
+      if (this.hrmLocks) {
+        await this.hrmLocks.assertOvertimePeriodUnlocked(
+          rejectEmp?.department?.trim() || 'BD',
+          current.workDate,
+        );
+      }
+
       const emp = await this.employees.findById(current.employeeId);
       if (!emp || !emp.isActive) {
         throw new BusinessRuleError(
           'Nhân viên không tồn tại hoặc đã ngừng hoạt động.',
           'EMPLOYEE_INACTIVE',
+        );
+      }
+
+      if (this.hrmLocks) {
+        await this.hrmLocks.assertOvertimePeriodUnlocked(
+          emp.department?.trim() || 'BD',
+          current.workDate,
         );
       }
 
@@ -628,6 +652,14 @@ export class OvertimeService {
           'Bản ghi tăng ca đã được xử lý trước đó.',
           'OVERTIME_ALREADY_DECIDED',
           { currentStatus: current.status },
+        );
+      }
+
+      const rejectEmp = await this.employees.findById(current.employeeId);
+      if (this.hrmLocks) {
+        await this.hrmLocks.assertOvertimePeriodUnlocked(
+          rejectEmp?.department?.trim() || 'BD',
+          current.workDate,
         );
       }
 
@@ -797,6 +829,14 @@ export class OvertimeService {
         );
       }
       const nextWorkDate = input.workDate ?? current.workDate;
+      if (this.hrmLocks) {
+        const emp = await this.employees.findById(current.employeeId);
+        const dept = emp?.department?.trim() || 'BD';
+        await this.hrmLocks.assertOvertimePeriodUnlocked(dept, current.workDate);
+        if (nextWorkDate !== current.workDate) {
+          await this.hrmLocks.assertOvertimePeriodUnlocked(dept, nextWorkDate);
+        }
+      }
       const startProvided = input.startTime !== undefined;
       const endProvided = input.endTime !== undefined;
 
@@ -913,6 +953,14 @@ export class OvertimeService {
       const current = await this.overtimeRepo.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy bản ghi tăng ca.', 'OVERTIME_NOT_FOUND');
+      }
+
+      if (this.hrmLocks) {
+        const emp = await this.employees.findById(current.employeeId);
+        await this.hrmLocks.assertOvertimePeriodUnlocked(
+          emp?.department?.trim() || 'BD',
+          current.workDate,
+        );
       }
 
       if (current.status === 'APPROVED') {

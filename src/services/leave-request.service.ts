@@ -39,6 +39,7 @@ import {
 } from '../validators/leave.validators.js';
 import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.service.js';
 import type { EmployeeService } from './employee.service.js';
+import type { HrmLockService } from './hrm-lock.service.js';
 import type { LeaveBalanceService } from './leave-balance.service.js';
 import type { OvertimeService } from './overtime.service.js';
 import type { WorkScheduleService } from './work-schedule.service.js';
@@ -97,6 +98,7 @@ export class LeaveRequestService {
     private readonly workSchedules?: Pick<WorkScheduleService, 'scheduleLeaveSync'> &
       Partial<Pick<WorkScheduleService, 'clearOverridesForLeave'>>,
     private readonly overtime?: OvertimeService,
+    private readonly hrmLocks?: HrmLockService,
   ) {}
 
   async create(rawInput: unknown, ctx: ActorContext): Promise<CreateLeaveResult> {
@@ -121,6 +123,16 @@ export class LeaveRequestService {
 
       // 2. Employee must exist and be active.
       const employee = await this.employees.requireActiveByCode(input.employeeCode);
+
+      if (this.hrmLocks) {
+        await this.hrmLocks.assertDateRangeUnlockedForLeave(
+          employee.department,
+          startDate,
+          endDate,
+          ctx,
+          { explicitOnly: true },
+        );
+      }
 
       if (input.zaloGroupId && !(await this.requests.zaloGroupExists(input.zaloGroupId))) {
         throw new ValidationError('Nhóm Zalo không tồn tại trong hệ thống.', [
@@ -514,6 +526,23 @@ export class LeaveRequestService {
         );
       }
 
+      if (this.hrmLocks) {
+        await this.hrmLocks.assertDateRangeUnlockedForLeave(
+          employee.department,
+          target.startDate,
+          target.endDate,
+          ctx,
+          { explicitOnly: true },
+        );
+        await this.hrmLocks.assertDateRangeUnlockedForLeave(
+          employee.department,
+          params.newStartDate,
+          params.newEndDate,
+          ctx,
+          { explicitOnly: true },
+        );
+      }
+
       if (target.status === 'APPROVED' && target.leaveType !== 'WEEKLY') {
         throw new BusinessRuleError(
           'Đơn nghỉ này đã được duyệt. Vui lòng liên hệ quản lý Bảo Dưỡng để điều chỉnh hoặc hủy đơn.',
@@ -664,6 +693,15 @@ export class LeaveRequestService {
       }
 
       const target = candidates[0]!;
+      if (this.hrmLocks) {
+        await this.hrmLocks.assertDateRangeUnlockedForLeave(
+          employee.department,
+          target.startDate,
+          target.endDate,
+          ctx,
+          { explicitOnly: true },
+        );
+      }
       const now = this.clock.now().toISOString();
       const transitioned = await this.requests.transitionStatus({
         id: target.id,
@@ -772,6 +810,24 @@ export class LeaveRequestService {
 
       const nextUnits = durationUnits(nextStartDate, nextEndDate, nextSession);
       const nextWeekKey = nextLeaveType === 'WEEKLY' ? isoWeekKey(nextStartDate) : null;
+
+      if (this.hrmLocks) {
+        const emp = (await this.employees.findByIds([current.employeeId])).get(current.employeeId);
+        await this.hrmLocks.assertDateRangeUnlockedForLeave(
+          emp?.department,
+          current.startDate,
+          current.endDate,
+          ctx,
+          { explicitOnly: true },
+        );
+        await this.hrmLocks.assertDateRangeUnlockedForLeave(
+          emp?.department,
+          nextStartDate,
+          nextEndDate,
+          ctx,
+          { explicitOnly: true },
+        );
+      }
 
       if (current.status !== 'REJECTED' && current.status !== 'CANCELLED') {
         const conflicts = (
@@ -946,6 +1002,17 @@ export class LeaveRequestService {
         throw new ConflictError('Đơn nghỉ đã bị từ chối, không thể hủy.', 'LEAVE_REQUEST_ALREADY_DECIDED');
       }
 
+      if (this.hrmLocks) {
+        const emp = (await this.employees.findByIds([current.employeeId])).get(current.employeeId);
+        await this.hrmLocks.assertDateRangeUnlockedForLeave(
+          emp?.department,
+          current.startDate,
+          current.endDate,
+          ctx,
+          { explicitOnly: true },
+        );
+      }
+
       const now = this.clock.now().toISOString();
       const finalReason = reason?.trim() || 'Quản trị viên hủy đơn';
       const transitioned = await this.requests.transitionStatus({
@@ -1012,6 +1079,17 @@ export class LeaveRequestService {
       const current = await this.requests.findById(id);
       if (!current) {
         throw new NotFoundError('Không tìm thấy đơn nghỉ.', 'LEAVE_REQUEST_NOT_FOUND');
+      }
+
+      if (this.hrmLocks) {
+        const emp = (await this.employees.findByIds([current.employeeId])).get(current.employeeId);
+        await this.hrmLocks.assertDateRangeUnlockedForLeave(
+          emp?.department,
+          current.startDate,
+          current.endDate,
+          ctx,
+          { explicitOnly: true },
+        );
       }
 
       if (current.status === 'APPROVED') {

@@ -3,8 +3,22 @@ import type { AppContainer } from '../container.js';
 import type { Employee, EmployeeCompHoursSummary, OvertimeRecord } from '../domain/entities.js';
 import { formatOvertimeDecisionMessage } from '../integrations/zalo/zalo.formatter.js';
 import { assertDepartmentAccess, getDepartmentScope } from '../security/http-auth.js';
+import { z } from 'zod';
 import { ValidationError } from '../shared/errors.js';
 import { idParamSchema, parseOrThrow } from '../validators/common.js';
+
+const overtimeLockBodySchema = z.object({
+  department: z.string().trim().min(1).max(100).optional(),
+  year: z.coerce.number().int().min(2000).max(2100),
+  month: z.coerce.number().int().min(1).max(12),
+  isLocked: z.boolean(),
+  note: z.string().trim().max(255).nullish(),
+});
+
+const overtimeLocksQuerySchema = z.object({
+  department: z.string().trim().max(100).optional(),
+  year: z.coerce.number().int().min(2000).max(2100).optional(),
+});
 
 const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -242,6 +256,37 @@ export class OvertimeController {
     return reply.code(200).send({
       data: { resetCount },
     });
+  };
+
+  listLocks = async (request: FastifyRequest, reply: FastifyReply) => {
+    const query = parseOrThrow(overtimeLocksQuerySchema, request.query ?? {});
+    const scope = getDepartmentScope(request);
+    const department = scope ?? query.department?.trim() ?? 'BD';
+    const locks = await this.container.services.hrmLocks.listOvertimePeriodLocks(
+      department,
+      query.year,
+    );
+    return reply.code(200).send({ data: locks });
+  };
+
+  setLock = async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = parseOrThrow(overtimeLockBodySchema, request.body);
+    const scope = getDepartmentScope(request);
+    const department = scope ?? body.department?.trim() ?? 'BD';
+    if (scope && body.department?.trim()) {
+      assertDepartmentAccess(request, body.department);
+    }
+    const lock = await this.container.services.hrmLocks.setOvertimePeriodLock(
+      {
+        department,
+        year: body.year,
+        month: body.month,
+        isLocked: body.isLocked,
+        note: body.note ?? null,
+      },
+      request.actor!,
+    );
+    return reply.code(200).send({ data: lock });
   };
 
   private async notifyZaloOvertimeDecisionIfApplicable(

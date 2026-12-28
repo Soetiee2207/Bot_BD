@@ -53,3 +53,9 @@ export class ForbiddenError extends AppError {
     super(code, message, 403);
   }
 }
+
+export class LockedError extends AppError {
+  constructor(message = 'Dữ liệu đã bị khóa và không thể chỉnh sửa.', code = 'LOCKED', details?: ErrorDetails) {
+    super(code, message, 423, details);
+  }
+}

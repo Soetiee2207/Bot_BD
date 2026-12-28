@@ -411,6 +411,7 @@ export class WorkScheduleRepository {
       department: string;
       week_key: string;
       is_locked: number;
+      status?: 'LOCKED' | 'UNLOCKED' | null;
       reason: string | null;
       updated_by: string | null;
       created_at: string;
@@ -422,11 +423,13 @@ export class WorkScheduleRepository {
       [department, weekKey],
     );
     if (!r) return null;
+    const isLocked = r.status ? r.status === 'LOCKED' : Number(r.is_locked) === 1;
     return {
       id: r.id,
       department: r.department,
       weekKey: r.week_key,
-      isLocked: Number(r.is_locked) === 1,
+      isLocked,
+      status: r.status ?? (isLocked ? 'LOCKED' : 'UNLOCKED'),
       reason: r.reason ?? null,
       updatedBy: r.updated_by ?? null,
       createdAt: r.created_at,
@@ -435,12 +438,15 @@ export class WorkScheduleRepository {
   }
 
   async upsertWeekLock(lock: WorkScheduleWeekLock): Promise<void> {
+    const status = lock.status ?? (lock.isLocked ? 'LOCKED' : 'UNLOCKED');
+    const isLocked = status === 'LOCKED' ? 1 : 0;
     await this.db.execute(
       `INSERT INTO work_schedule_week_locks (
-         id, department, week_key, is_locked, reason, updated_by, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         id, department, week_key, is_locked, status, reason, updated_by, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (department, week_key) DO UPDATE SET
          is_locked = EXCLUDED.is_locked,
+         status = EXCLUDED.status,
          reason = EXCLUDED.reason,
          updated_by = EXCLUDED.updated_by,
          updated_at = EXCLUDED.updated_at`,
@@ -448,7 +454,8 @@ export class WorkScheduleRepository {
         lock.id,
         lock.department,
         lock.weekKey,
-        lock.isLocked ? 1 : 0,
+        isLocked,
+        status,
         lock.reason,
         lock.updatedBy,
         lock.createdAt,

@@ -1,4 +1,4 @@
-import type { AuditActorType } from '../domain/entities.js';
+import type { AdminRole, AuditActorType } from '../domain/entities.js';
 import type { AuditLogRepository } from '../repositories/auth.repository.js';
 import type { Clock } from '../shared/clock.js';
 import { newId } from '../shared/ids.js';
@@ -8,6 +8,7 @@ export interface ActorContext {
   actorType: AuditActorType;
   adminId: string | null;
   ipAddress: string | null;
+  role?: AdminRole | null;
 }
 
 export const SYSTEM_ACTOR: ActorContext = { actorType: 'SYSTEM', adminId: null, ipAddress: null };
@@ -63,6 +64,7 @@ export const AUDIT_ACTIONS = {
   OVERTIME_EXPORT_RESET: 'OVERTIME_EXPORT_RESET',
   OVERTIME_UPDATED: 'OVERTIME_UPDATED',
   OVERTIME_DELETED: 'OVERTIME_DELETED',
+  OVERTIME_PERIOD_LOCKED: 'OVERTIME_PERIOD_LOCKED',
   COMP_HOURS_ADJUSTED: 'COMP_HOURS_ADJUSTED',
   WORK_REPORT_TEMPLATE_UPLOADED: 'WORK_REPORT_TEMPLATE_UPLOADED',
   WORK_REPORT_UPDATED: 'WORK_REPORT_UPDATED',

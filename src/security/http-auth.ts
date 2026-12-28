@@ -72,6 +72,7 @@ export function createRequireAdminHook(authService: AuthService): preHandlerHook
       actorType: 'ADMIN',
       adminId: auth.admin.id,
       ipAddress: request.ip ?? null,
+      role: auth.admin.role,
     };
   };
 }

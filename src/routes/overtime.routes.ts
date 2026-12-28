@@ -12,6 +12,8 @@ export function registerOvertimeRoutes(app: FastifyInstance, container: AppConta
 
     scope.get('/api/overtime', controller.list);
     scope.get('/api/overtime/export', controller.exportExcel);
+    scope.get('/api/overtime/locks', controller.listLocks);
+    scope.put('/api/overtime/locks', controller.setLock);
     scope.post('/api/overtime', controller.create);
     scope.post('/api/overtime/batch-approve', controller.batchApprove);
     scope.post('/api/overtime/reset-export', controller.resetExport);

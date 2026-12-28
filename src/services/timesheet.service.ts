@@ -15,6 +15,7 @@ import {
   evaluateShift,
 } from '../domain/shift-formula.js';
 import type { ShiftRuleService } from './shift-rule.service.js';
+import type { HrmLockService } from './hrm-lock.service.js';
 import {
   computeEmployeeTimesheetTotals,
   computeTimesheetCell,
@@ -59,7 +60,7 @@ import type { OvertimeRepository } from '../repositories/overtime.repository.js'
 import type { TimesheetRepository } from '../repositories/timesheet.repository.js';
 import type { WorkScheduleRepository } from '../repositories/work-schedule.repository.js';
 import type { Clock } from '../shared/clock.js';
-import { ForbiddenError, NotFoundError, ValidationError } from '../shared/errors.js';
+import { ForbiddenError, LockedError, NotFoundError, ValidationError } from '../shared/errors.js';
 import { newId } from '../shared/ids.js';
 import { createLogger } from '../shared/logger.js';
 import { resolveExistingStoragePath } from '../shared/storage-paths.js';
@@ -260,6 +261,7 @@ export class TimesheetService {
     private readonly backupService?: BackupService,
     private readonly templateStorage?: FileStorageAdapter,
     private readonly shiftRules?: ShiftRuleService,
+    private readonly hrmLocks?: HrmLockService,
   ) {}
 
   resolvePeriod(params?: { periodKey?: string; year?: number; month?: number }): TimesheetPeriodRange {
@@ -944,11 +946,15 @@ export class TimesheetService {
   }
 
   private async assertDateNotLocked(department: string, workDate: string): Promise<void> {
+    if (this.hrmLocks) {
+      await this.hrmLocks.assertTimesheetPeriodUnlocked(department, workDate);
+      return;
+    }
     const pKeys = listTimesheetPeriodKeysForRange(workDate, workDate);
     for (const pk of pKeys) {
       const lock = await this.timesheets.findPeriodLock(department, pk);
       if (lock?.isLocked) {
-        throw new ForbiddenError(
+        throw new LockedError(
           `Kỳ chấm công ${pk} đã chốt sổ.${lock.note ? ` (${lock.note})` : ''}`,
           'TIMESHEET_PERIOD_LOCKED',
         );
@@ -1122,6 +1128,15 @@ export class TimesheetService {
     },
     ctx: ActorContext,
   ): Promise<{ isLocked: boolean; note: string | null }> {
+    if (ctx.actorType === 'BOT') {
+      throw new ForbiddenError('Không thể khóa/mở khóa kỳ chấm công qua Bot Zalo.', 'LOCK_FORBIDDEN');
+    }
+    if (ctx.actorType === 'ADMIN' && ctx.role === 'DEPARTMENT_MANAGER') {
+      throw new ForbiddenError(
+        'Chỉ Admin chính (SUPER_ADMIN) mới có quyền khóa hoặc mở khóa kỳ chấm công.',
+        'LOCK_MANAGEMENT_FORBIDDEN',
+      );
+    }
     const dept = params.department.trim();
     const period = this.resolvePeriod({ periodKey: params.periodKey });
     const now = this.clock.now().toISOString();
