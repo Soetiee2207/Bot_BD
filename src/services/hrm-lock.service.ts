@@ -7,7 +7,8 @@ import {
   type ResolvedWeekLock,
   type WeekLockStatusValue,
 } from '../domain/hrm-lock-policy.js';
-import { listWeekKeysInRange } from '../integrations/work-schedules/work-schedule.calendar.js';
+import { listWeekKeysInRange, parseIsoWeekKeyToRange } from '../integrations/work-schedules/work-schedule.calendar.js';
+import type { LockEventPayload } from '../integrations/hrm-sync/hrm-sync.types.js';
 import type { HrmLockRepository } from '../repositories/hrm-lock.repository.js';
 import type { Clock } from '../shared/clock.js';
 import { ForbiddenError, LockedError } from '../shared/errors.js';
@@ -19,12 +20,23 @@ function pad2(n: number): string {
 }
 
 export class HrmLockService {
+  private onLockChangedHook: ((payload: LockEventPayload) => Promise<void> | void) | null = null;
+
   constructor(
     private readonly locks: HrmLockRepository,
     private readonly audit: AuditService,
     private readonly clock: Clock,
     private readonly businessTimezone: string,
   ) {}
+
+  setOnLockChangedHook(hook: ((payload: LockEventPayload) => Promise<void> | void) | null): void {
+    this.onLockChangedHook = hook;
+  }
+
+  private async emitLockChanged(payload: LockEventPayload): Promise<void> {
+    if (!this.onLockChangedHook) return;
+    await this.onLockChangedHook(payload);
+  }
 
   private todayIso(): string {
     return todayIn(this.businessTimezone, this.clock.now());
@@ -65,6 +77,7 @@ export class HrmLockService {
       reason?: string | null;
     },
     ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
   ): Promise<{ isLocked: boolean; status: WeekLockStatusValue | 'AUTO'; reason: string | null }> {
     this.assertCanManageLocks(ctx);
     const dept = params.department.trim();
@@ -101,6 +114,19 @@ export class HrmLockService {
       },
     );
 
+    if (!options?.fromExternalSync) {
+      const weekRange = parseIsoWeekKeyToRange(params.weekKey);
+      await this.emitLockChanged({
+        lockType: 'WEEK',
+        departmentCode: dept,
+        weekStart: weekRange.weekStart,
+        weekKey: params.weekKey,
+        status: params.status,
+        reason: cleanReason,
+        updatedAt: now,
+      });
+    }
+
     return {
       isLocked: params.status === 'LOCKED',
       status: params.status,
@@ -129,6 +155,7 @@ export class HrmLockService {
       note?: string | null;
     },
     ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
   ): Promise<OvertimePeriodLock> {
     this.assertCanManageLocks(ctx);
     const dept = params.department.trim();
@@ -160,6 +187,18 @@ export class HrmLockService {
         note: cleanNote,
       },
     );
+
+    if (!options?.fromExternalSync) {
+      await this.emitLockChanged({
+        lockType: 'OVERTIME',
+        departmentCode: dept,
+        year: params.year,
+        month: params.month,
+        isLocked: params.isLocked,
+        note: cleanNote,
+        updatedAt: now,
+      });
+    }
 
     return lock;
   }

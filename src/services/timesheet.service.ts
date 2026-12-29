@@ -16,6 +16,10 @@ import {
 } from '../domain/shift-formula.js';
 import type { ShiftRuleService } from './shift-rule.service.js';
 import type { HrmLockService } from './hrm-lock.service.js';
+import type {
+  LockEventPayload,
+  TimesheetCellEventPayload,
+} from '../integrations/hrm-sync/hrm-sync.types.js';
 import {
   computeEmployeeTimesheetTotals,
   computeTimesheetCell,
@@ -224,6 +228,22 @@ export class TimesheetService {
   private readonly pendingSyncs = new Set<Promise<void>>();
   private readonly parsedTemplateCache = new Map<string, ParsedTimesheetTemplate>();
   private readonly parsedScheduleCache = new Map<string, ParsedWorkScheduleTemplate>();
+  private onTimesheetCellsChangedHook:
+    | ((items: TimesheetCellEventPayload[]) => Promise<void> | void)
+    | null = null;
+  private onPeriodLockChangedHook: ((payload: LockEventPayload) => Promise<void> | void) | null = null;
+
+  setOnTimesheetCellsChangedHook(
+    hook: ((items: TimesheetCellEventPayload[]) => Promise<void> | void) | null,
+  ): void {
+    this.onTimesheetCellsChangedHook = hook;
+  }
+
+  setOnPeriodLockChangedHook(
+    hook: ((payload: LockEventPayload) => Promise<void> | void) | null,
+  ): void {
+    this.onPeriodLockChangedHook = hook;
+  }
 
   private getParsedTimesheetTemplate(tpl: TimesheetTemplate): ParsedTimesheetTemplate {
     const key = `${tpl.id}:${tpl.updatedAt}`;
@@ -972,6 +992,7 @@ export class TimesheetService {
       note?: string | null;
     },
     ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
   ): Promise<void> {
     await this.assertDateNotLocked(params.department.trim(), params.workDate);
     const emp = await this.employees.findById(params.employeeId);
@@ -1020,13 +1041,31 @@ export class TimesheetService {
     });
 
     this.scheduleDateRangeSync(params.department.trim(), params.workDate, params.workDate);
+    if (!options?.fromExternalSync && this.onTimesheetCellsChangedHook) {
+      await this.onTimesheetCellsChangedHook([
+        {
+          employeeCode: emp.employeeCode,
+          fullName: emp.fullName,
+          workDate: params.workDate,
+          symbol: computed.symbol,
+          sourceCode: computed.sourceCode,
+          note: params.note?.trim() || null,
+          isManualOverride: true,
+          updatedAt: now,
+        },
+      ]);
+    }
   }
 
   async clearCellOverride(
     params: { department: string; employeeId: string; workDate: string },
     ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
   ): Promise<void> {
     await this.assertDateNotLocked(params.department.trim(), params.workDate);
+    const emp = !options?.fromExternalSync
+      ? await this.employees.findById(params.employeeId)
+      : null;
     await inAsyncTransaction(this.db, async () => {
       await this.timesheets.deleteCellOverride(
         params.department.trim(),
@@ -1041,6 +1080,17 @@ export class TimesheetService {
       );
     });
     this.scheduleDateRangeSync(params.department.trim(), params.workDate, params.workDate);
+    if (!options?.fromExternalSync && this.onTimesheetCellsChangedHook && emp) {
+      await this.onTimesheetCellsChangedHook([
+        {
+          employeeCode: emp.employeeCode,
+          fullName: emp.fullName,
+          workDate: params.workDate,
+          deleted: true,
+          updatedAt: this.clock.now().toISOString(),
+        },
+      ]);
+    }
   }
 
   async batchSetCells(
@@ -1053,6 +1103,7 @@ export class TimesheetService {
       resetToSchedule?: boolean;
     },
     ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
   ): Promise<{ updatedCount: number }> {
     const dept = params.department.trim();
     const uniqueDates = new Set(params.items.map((i) => i.workDate));
@@ -1116,6 +1167,37 @@ export class TimesheetService {
     if (sortedDates.length > 0) {
       this.scheduleDateRangeSync(dept, sortedDates[0]!, sortedDates[sortedDates.length - 1]!);
     }
+    if (!options?.fromExternalSync && this.onTimesheetCellsChangedHook && params.items.length > 0) {
+      const empMap = await this.employees.findByIds(params.items.map((i) => i.employeeId));
+      const events: TimesheetCellEventPayload[] = [];
+      for (const it of params.items) {
+        const emp = empMap.get(it.employeeId);
+        if (!emp) continue;
+        events.push(
+          params.resetToSchedule || !computed
+            ? {
+                employeeCode: emp.employeeCode,
+                fullName: emp.fullName,
+                workDate: it.workDate,
+                deleted: true,
+                updatedAt: now,
+              }
+            : {
+                employeeCode: emp.employeeCode,
+                fullName: emp.fullName,
+                workDate: it.workDate,
+                symbol: computed.symbol,
+                sourceCode: computed.sourceCode,
+                note: params.note?.trim() || null,
+                isManualOverride: true,
+                updatedAt: now,
+              },
+        );
+      }
+      if (events.length > 0) {
+        await this.onTimesheetCellsChangedHook(events);
+      }
+    }
     return { updatedCount };
   }
 
@@ -1127,6 +1209,7 @@ export class TimesheetService {
       note?: string | null;
     },
     ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
   ): Promise<{ isLocked: boolean; note: string | null }> {
     if (ctx.actorType === 'BOT') {
       throw new ForbiddenError('Không thể khóa/mở khóa kỳ chấm công qua Bot Zalo.', 'LOCK_FORBIDDEN');
@@ -1159,6 +1242,19 @@ export class TimesheetService {
       { type: 'timesheet_period', id: `${dept}:${period.periodKey}` },
       { department: dept, periodKey: period.periodKey, isLocked: params.isLocked, note },
     );
+
+    if (!options?.fromExternalSync && this.onPeriodLockChangedHook) {
+      await this.onPeriodLockChangedHook({
+        lockType: 'TIMESHEET',
+        departmentCode: dept,
+        year: period.year,
+        month: period.month,
+        periodKey: period.periodKey,
+        isLocked: params.isLocked,
+        note,
+        updatedAt: now,
+      });
+    }
 
     return { isLocked: params.isLocked, note };
   }

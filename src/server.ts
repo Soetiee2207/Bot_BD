@@ -110,6 +110,7 @@ async function start(): Promise<void> {
     );
   }
   container.integrations.workReportDeadlineScheduler.start();
+  container.integrations.hrmSyncWorker.start();
   logger.info(
     await container.services.workReports.getDeadlineSettings(),
     'Work report deadline alert scheduler started',
@@ -122,6 +123,7 @@ async function start(): Promise<void> {
     logger.info({ signal }, 'Shutting down gracefully...');
     try {
       container.integrations.workReportDeadlineScheduler.stop();
+      container.integrations.hrmSyncWorker.stop();
       container.integrations.dailyMaintenanceScheduler?.stop();
       container.integrations.weeklyReportScheduler?.stop();
       container.integrations.googleSheetsRunner?.stop();

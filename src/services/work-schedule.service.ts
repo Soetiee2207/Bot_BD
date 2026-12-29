@@ -11,6 +11,7 @@ import {
 import type { ShiftRuleService } from './shift-rule.service.js';
 import type { HrmLockService } from './hrm-lock.service.js';
 import { resolveWeekLock } from '../domain/hrm-lock-policy.js';
+import type { WorkScheduleCellEventPayload } from '../integrations/hrm-sync/hrm-sync.types.js';
 import {
   WORK_SCHEDULE_COLORS,
   buildLeaveOverridesMap,
@@ -197,6 +198,11 @@ export class WorkScheduleService {
   private onLeaveChangedHook: ((req: LeaveRequest) => void) | null = null;
   private onTemplateUploadedHook: ((department: string) => void) | null = null;
   private onScheduleRangeChangedHook: ((department: string, startDate: string, endDate: string) => void) | null = null;
+  private onCellChangesHook: ((items: WorkScheduleCellEventPayload[]) => Promise<void> | void) | null = null;
+
+  setOnCellChangesHook(hook: ((items: WorkScheduleCellEventPayload[]) => Promise<void> | void) | null): void {
+    this.onCellChangesHook = hook;
+  }
 
   private getParsedTemplate(tpl: WorkScheduleTemplate): ParsedWorkScheduleTemplate {
     const key = `${tpl.id}:${tpl.updatedAt}`;
@@ -1142,6 +1148,7 @@ export class WorkScheduleService {
       resetToTemplate?: boolean;
     },
     ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
   ): Promise<{ deleted?: boolean; shiftCode: string; cellNote: string | null }> {
     const dept = params.department.trim();
     const weekRange = getWorkScheduleWeekRangeForDate(params.workDate);
@@ -1174,6 +1181,18 @@ export class WorkScheduleService {
         );
       });
       this.onScheduleRangeChangedHook?.(dept, params.workDate, params.workDate);
+      if (!options?.fromExternalSync && this.onCellChangesHook) {
+        await this.onCellChangesHook([
+          {
+            employeeCode: emp.employeeCode,
+            fullName: emp.fullName,
+            workDate: params.workDate,
+            shiftCode: '',
+            deleted: true,
+            updatedAt: now,
+          },
+        ]);
+      }
       return { deleted: true, shiftCode: '', cellNote: null };
     }
 
@@ -1209,6 +1228,21 @@ export class WorkScheduleService {
     });
 
     this.onScheduleRangeChangedHook?.(dept, params.workDate, params.workDate);
+    if (!options?.fromExternalSync && this.onCellChangesHook) {
+      await this.onCellChangesHook([
+        {
+          employeeCode: emp.employeeCode,
+          fullName: emp.fullName,
+          workDate: params.workDate,
+          shiftCode: code,
+          cellNote: note,
+          hasLunch: params.isManualMealOverride ? (params.hasLunch ?? null) : null,
+          hasDinner: params.isManualMealOverride ? (params.hasDinner ?? null) : null,
+          isManualMealOverride: Boolean(params.isManualMealOverride),
+          updatedAt: now,
+        },
+      ]);
+    }
     return { shiftCode: code, cellNote: note };
   }
 
@@ -1221,6 +1255,7 @@ export class WorkScheduleService {
       resetToTemplate?: boolean;
     },
     ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
   ): Promise<{ updatedCount: number }> {
     const dept = params.department.trim();
     const weekKeys = new Set(params.items.map((it) => getWorkScheduleWeekRangeForDate(it.workDate).weekKey));
@@ -1270,6 +1305,26 @@ export class WorkScheduleService {
     const dates = params.items.map((i) => i.workDate).sort();
     if (dates.length > 0) {
       this.onScheduleRangeChangedHook?.(dept, dates[0]!, dates[dates.length - 1]!);
+    }
+    if (!options?.fromExternalSync && this.onCellChangesHook && params.items.length > 0) {
+      const empMap = await this.employees.findByIds(params.items.map((i) => i.employeeId));
+      const events: WorkScheduleCellEventPayload[] = [];
+      for (const it of params.items) {
+        const emp = empMap.get(it.employeeId);
+        if (!emp) continue;
+        events.push({
+          employeeCode: emp.employeeCode,
+          fullName: emp.fullName,
+          workDate: it.workDate,
+          shiftCode: params.resetToTemplate || !code ? '' : code,
+          cellNote: params.resetToTemplate || !code ? null : note,
+          deleted: Boolean(params.resetToTemplate || !code),
+          updatedAt: now,
+        });
+      }
+      if (events.length > 0) {
+        await this.onCellChangesHook(events);
+      }
     }
     return { updatedCount };
   }
@@ -1558,19 +1613,19 @@ export class WorkScheduleService {
         }
       }
 
-      await this.audit.record(
-        ctx,
-        AUDIT_ACTIONS.WORK_SCHEDULE_WEEK_IMPORTED,
-        { type: 'work_schedule_week', id: `${dept}:${weekRange.weekKey}` },
-        {
-          department: dept,
-          weekKey: weekRange.weekKey,
-          fileName: params.fileName,
-          matchedEmployees,
-          updatedCells,
-          unmatchedCount: unmatchedNames.length,
-        },
-      );
+    await this.audit.record(
+      ctx,
+      AUDIT_ACTIONS.WORK_SCHEDULE_WEEK_IMPORTED,
+      { type: 'work_schedule_week', id: `${dept}:${weekRange.weekKey}` },
+      {
+        department: dept,
+        weekKey: weekRange.weekKey,
+        fileName: params.fileName,
+        matchedEmployees,
+        updatedCells,
+        unmatchedCount: unmatchedNames.length,
+      },
+    );
     });
 
     await this.syncWeekCopy(dept, weekRange.weekKey, ctx).catch((err) => {

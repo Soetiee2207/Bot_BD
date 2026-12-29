@@ -67,6 +67,9 @@ import { OvertimeService } from './services/overtime.service.js';
 import { RealtimeBus, topicsForAuditAction } from './services/realtime.service.js';
 import { ShiftRuleService } from './services/shift-rule.service.js';
 import { HrmLockService } from './services/hrm-lock.service.js';
+import { HrmSyncClient } from './integrations/hrm-sync/hrm-sync.client.js';
+import { HrmSyncService } from './integrations/hrm-sync/hrm-sync.service.js';
+import { HrmSyncWorker } from './integrations/hrm-sync/hrm-sync.worker.js';
 import { TimesheetService } from './services/timesheet.service.js';
 import { WeeklyMaintenanceService } from './services/weekly-maintenance.service.js';
 import { WorkReportService } from './services/work-report.service.js';
@@ -137,6 +140,8 @@ export interface AppContainer {
     workReportDeadlineScheduler: WorkReportDeadlineScheduler;
     backup: BackupService;
     templateStorage: FileStorageAdapter;
+    hrmSync: HrmSyncService;
+    hrmSyncWorker: HrmSyncWorker;
     syncAllTablesToDrive: (ctx?: { actorType: string; adminId?: string | null }) => Promise<{
       enabled: boolean;
       syncedCount: number;
@@ -172,6 +177,7 @@ export function createContainer(
     zaloClientFactory?: (bot: ZaloBot, decryptedToken: string) => ZaloClientPort;
     googleSheetsClient?: GoogleSheetsClientPort;
     googleDriveClient?: GoogleDriveClientPort | null;
+    hrmSyncClient?: HrmSyncClient | null;
   },
 ): AppContainer {
   const db: AsyncDb = 'dialect' in dbInput ? dbInput : wrapSqliteDb(dbInput);
@@ -720,6 +726,41 @@ export function createContainer(
 
   const publicTunnel = new CloudflareTunnelService(config.port);
 
+  const hrmSyncCfg = config.hrmSync ?? {
+    enabled: false,
+    baseUrl: null,
+    secret: null,
+    departmentCode: 'BD',
+  };
+  const hrmSyncClient: HrmSyncClient | null =
+    deps?.hrmSyncClient !== undefined
+      ? deps.hrmSyncClient
+      : hrmSyncCfg.baseUrl && hrmSyncCfg.secret
+        ? new HrmSyncClient({
+            baseUrl: hrmSyncCfg.baseUrl,
+            secret: hrmSyncCfg.secret,
+            departmentCode: hrmSyncCfg.departmentCode,
+          })
+        : null;
+  const hrmSync = new HrmSyncService(
+    syncRepo,
+    employeesRepo,
+    hrmLocks,
+    workSchedules,
+    timesheets,
+    realtime,
+    clock,
+    hrmSyncCfg,
+    hrmSyncClient,
+  );
+  const hrmSyncWorker = new HrmSyncWorker(hrmSync, 5_000);
+
+  // Outbound HRM sync hooks (automatically bypassed when fromExternalSync=true)
+  hrmLocks.setOnLockChangedHook((payload) => hrmSync.enqueueLockChange(payload));
+  timesheets.setOnPeriodLockChangedHook((payload) => hrmSync.enqueueLockChange(payload));
+  timesheets.setOnTimesheetCellsChangedHook((items) => hrmSync.enqueueTimesheetChanges(items));
+  workSchedules.setOnCellChangesHook((items) => hrmSync.enqueueWorkScheduleChanges(items));
+
   const bootstrapDefaultBot = async (): Promise<ZaloBot | null> => {
     const bot = await bootstrapDefaultBotFromEnv(db, zaloBotsRepo, zaloGroupsRepo, config, clock);
     await zaloBotManager.syncLoadedBots();
@@ -793,6 +834,8 @@ export function createContainer(
       workReportDeadlineScheduler,
       backup: backupService,
       templateStorage,
+      hrmSync,
+      hrmSyncWorker,
       syncAllTablesToDrive,
       dailyMaintenanceScheduler,
       publicTunnel,
