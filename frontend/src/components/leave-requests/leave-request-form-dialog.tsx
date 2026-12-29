@@ -8,6 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { DateInputVn } from '@/components/ui/date-input-vn';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -203,27 +204,26 @@ export function LeaveRequestFormDialog({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <label className="block text-xs font-medium">Từ ngày *</label>
-              <Input
-                type="date"
+              <DateInputVn
                 value={startDate}
-                onChange={(e) => {
-                  const val = e.target.value;
+                onChange={(val) => {
                   setStartDate(val);
                   if (leaveType === 'WEEKLY' || !endDate || endDate < val) {
                     setEndDate(val);
                   }
                 }}
+                className="w-full"
                 required
               />
             </div>
 
             <div className="space-y-1">
               <label className="block text-xs font-medium">Đến ngày</label>
-              <Input
-                type="date"
+              <DateInputVn
                 value={leaveType === 'WEEKLY' ? startDate : endDate}
                 disabled={leaveType === 'WEEKLY'}
-                onChange={(e) => setEndDate(e.target.value)}
+                onChange={setEndDate}
+                className="w-full"
               />
             </div>
           </div>

@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { DateInputVn } from '@/components/ui/date-input-vn';
 import { apiClient } from '@/services/api.client';
 import { useAuth } from '@/hooks/use-auth';
 import { getTodayVietnamDate } from '@/lib/date-vn';
@@ -159,18 +159,18 @@ export function HrmSyncPanel() {
 
         {isSuperAdmin && status.enabled && (
           <div className="flex flex-wrap items-center gap-2">
-            <Input
-              type="date"
+            <DateInputVn
               value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
-              className="h-8 w-36 text-xs"
+              onChange={setFromDate}
+              className="h-8 w-36"
+              aria-label="Từ ngày"
             />
             <span className="text-xs text-slate-400">→</span>
-            <Input
-              type="date"
+            <DateInputVn
               value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
-              className="h-8 w-36 text-xs"
+              onChange={setToDate}
+              className="h-8 w-36"
+              aria-label="Đến ngày"
             />
             <Button
               variant="outline"

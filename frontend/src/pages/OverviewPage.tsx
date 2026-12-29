@@ -30,7 +30,7 @@ import { LoadingState } from '@/components/common/LoadingState';
 import { LeaveRequestStatusBadge } from '@/components/leave-requests/leave-request-status-badge';
 import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
-import { getTodayVietnamDate } from '@/lib/date-vn';
+import { formatDdMmYyyy, getTodayVietnamDate } from '@/lib/date-vn';
 import { evaluateShift } from '@/lib/shift-formula';
 import { employeeService } from '@/services/employee.service';
 import { leaveRequestService } from '@/services/leave-request.service';
@@ -325,7 +325,7 @@ export function OverviewPage() {
                         <div className="font-medium">{r.employee?.fullName ?? r.employeeId}</div>
                         <div className="text-[10px] text-slate-400">{r.leaveTypeLabel}</div>
                       </TableCell>
-                      <TableCell className="py-1.5 tabular-nums text-slate-600">{r.startDate}</TableCell>
+                      <TableCell className="py-1.5 tabular-nums text-slate-600">{formatDdMmYyyy(r.startDate)}</TableCell>
                       <TableCell className="py-1.5"><LeaveRequestStatusBadge status={r.status} /></TableCell>
                     </TableRow>
                   ))}

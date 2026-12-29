@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { DateInputVn } from '@/components/ui/date-input-vn';
 import { Input } from '@/components/ui/input';
 import {
   Table,
@@ -194,11 +195,10 @@ export function AttendancePage() {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-white px-3 py-2 shadow-xs">
         <div className="flex flex-wrap items-center gap-2">
-          <Input
-            type="date"
+          <DateInputVn
             value={selectedDate}
-            onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
-            className="h-8 w-38 text-xs"
+            onChange={(iso) => iso && setSelectedDate(iso)}
+            className="h-8 w-36"
           />
           <Button variant="outline" size="sm" className="h-8 text-xs gap-1" onClick={() => setSelectedDate(todayVn)}>
             <RotateCcw className="h-3.5 w-3.5" /> Hôm nay

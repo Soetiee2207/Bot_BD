@@ -25,6 +25,7 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { DateInputVn } from '@/components/ui/date-input-vn';
 import {
   Dialog,
   DialogContent,
@@ -703,7 +704,7 @@ export function OvertimePage() {
     const rangeText = rec.startTime && rec.endTime ? ` (${rec.startTime}-${rec.endTime})` : '';
     if (
       !window.confirm(
-        `Xác nhận xóa bản ghi tăng ca +${rec.hours}h${rangeText} ngày ${rec.workDate} của ${label}?`,
+        `Xác nhận xóa bản ghi tăng ca +${rec.hours}h${rangeText} ngày ${formatDdMmYyyy(rec.workDate)} của ${label}?`,
       )
     ) {
       return;
@@ -1039,25 +1040,23 @@ export function OvertimePage() {
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Input
-              type="date"
+            <DateInputVn
               value={fromDate}
-              onChange={(e) => {
-                setFromDate(e.target.value);
+              onChange={(iso) => {
+                setFromDate(iso);
                 setPage(1);
               }}
-              className="w-36 bg-background"
+              className="w-36"
               aria-label="Từ ngày"
             />
             <span className="text-xs text-muted-foreground">→</span>
-            <Input
-              type="date"
+            <DateInputVn
               value={toDate}
-              onChange={(e) => {
-                setToDate(e.target.value);
+              onChange={(iso) => {
+                setToDate(iso);
                 setPage(1);
               }}
-              className="w-36 bg-background"
+              className="w-36"
               aria-label="Đến ngày"
             />
             <div className="flex flex-wrap items-center gap-1 pl-1">
@@ -1162,7 +1161,7 @@ export function OvertimePage() {
                         <div className="min-w-0">
                           <div className="truncate text-sm font-semibold">{rec.employee?.fullName ?? rec.employeeId}</div>
                           <div className="text-xs text-muted-foreground">
-                            {rec.employee?.employeeCode ?? '—'} • {rec.workDate}
+                            {rec.employee?.employeeCode ?? '—'} • {formatDdMmYyyy(rec.workDate)}
                           </div>
                         </div>
                       </div>
@@ -1568,10 +1567,10 @@ export function OvertimePage() {
             <div className="grid grid-cols-3 gap-3">
               <div className="space-y-1">
                 <label className="block text-xs font-medium">Ngày tăng ca *</label>
-                <Input
-                  type="date"
+                <DateInputVn
                   value={workDate}
-                  onChange={(e) => setWorkDate(e.target.value)}
+                  onChange={setWorkDate}
+                  className="w-full"
                   required
                 />
               </div>
@@ -1748,10 +1747,10 @@ export function OvertimePage() {
             <div className="grid grid-cols-3 gap-3">
               <div className="space-y-1">
                 <label className="block text-xs font-medium">Ngày tăng ca *</label>
-                <Input
-                  type="date"
+                <DateInputVn
                   value={editDate}
-                  onChange={(e) => setEditDate(e.target.value)}
+                  onChange={setEditDate}
+                  className="w-full"
                   required
                 />
               </div>

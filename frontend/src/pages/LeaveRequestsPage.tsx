@@ -24,7 +24,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Input } from '@/components/ui/input';
+import { DateInputVn } from '@/components/ui/date-input-vn';
+import { formatDdMmYyyy } from '@/lib/date-vn';
 import {
   Select,
   SelectContent,
@@ -375,7 +376,7 @@ export function LeaveRequestsPage() {
       ? `${req.employee.employeeCode} - ${req.employee.fullName}`
       : req.employeeId;
     const reason = window.prompt(
-      `Nhập lý do hủy đơn nghỉ của "${label}" (${req.startDate}):`,
+      `Nhập lý do hủy đơn nghỉ của "${label}" (${formatDdMmYyyy(req.startDate)}):`,
       'Quản trị viên hủy đơn',
     );
     if (reason === null) return;
@@ -392,7 +393,7 @@ export function LeaveRequestsPage() {
     const label = req.employee
       ? `${req.employee.employeeCode} - ${req.employee.fullName}`
       : req.employeeId;
-    if (!window.confirm(`Xác nhận xóa đơn xin nghỉ của "${label}" (${req.startDate})?`)) {
+    if (!window.confirm(`Xác nhận xóa đơn xin nghỉ của "${label}" (${formatDdMmYyyy(req.startDate)})?`)) {
       return;
     }
     try {
@@ -699,25 +700,23 @@ export function LeaveRequestsPage() {
         </Select>
 
         <div className="flex items-center gap-1.5">
-          <Input
-            type="date"
+          <DateInputVn
             value={fromDate}
-            onChange={(e) => {
-              setFromDate(e.target.value);
+            onChange={(iso) => {
+              setFromDate(iso);
               setPage(1);
             }}
-            className="w-36 bg-background"
+            className="w-36"
             aria-label="Từ ngày"
           />
           <span className="text-xs text-muted-foreground">–</span>
-          <Input
-            type="date"
+          <DateInputVn
             value={toDate}
-            onChange={(e) => {
-              setToDate(e.target.value);
+            onChange={(iso) => {
+              setToDate(iso);
               setPage(1);
             }}
-            className="w-36 bg-background"
+            className="w-36"
             aria-label="Đến ngày"
           />
         </div>
@@ -801,8 +800,8 @@ export function LeaveRequestsPage() {
                     <Badge variant="secondary">{formatLeaveDuration(req)}</Badge>
                     <span className="text-muted-foreground">
                       {req.startDate === req.endDate
-                        ? req.startDate
-                        : `${req.startDate} → ${req.endDate}`}{' '}
+                        ? formatDdMmYyyy(req.startDate)
+                        : `${formatDdMmYyyy(req.startDate)} → ${formatDdMmYyyy(req.endDate)}`}{' '}
                       ({req.sessionLabel})
                     </span>
                   </div>
@@ -905,8 +904,8 @@ export function LeaveRequestsPage() {
                     <TableCell className="py-1.5 tabular-nums whitespace-nowrap">
                       <div>
                         {req.startDate === req.endDate
-                          ? req.startDate
-                          : `${req.startDate} → ${req.endDate}`}
+                          ? formatDdMmYyyy(req.startDate)
+                          : `${formatDdMmYyyy(req.startDate)} → ${formatDdMmYyyy(req.endDate)}`}
                       </div>
                       <div className="text-[10px] text-muted-foreground">{req.sessionLabel}</div>
                     </TableCell>

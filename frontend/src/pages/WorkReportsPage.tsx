@@ -23,6 +23,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { DateInputVn } from '@/components/ui/date-input-vn';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -413,13 +414,12 @@ export function WorkReportsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-medium text-muted-foreground">Ngày báo cáo:</span>
-          <Input
-            type="date"
+          <DateInputVn
             value={selectedDate}
-            onChange={(e) => {
-              if (e.target.value) setSelectedDate(e.target.value);
+            onChange={(iso) => {
+              if (iso) setSelectedDate(iso);
             }}
-            className="w-40 bg-background"
+            className="w-38"
           />
           {data && (
             <Badge variant="outline" className="text-xs font-medium">

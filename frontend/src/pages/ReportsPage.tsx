@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download, FileText, RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { DateInputVn } from '@/components/ui/date-input-vn';
 import { Input } from '@/components/ui/input';
+import { formatDdMmYyyy } from '@/lib/date-vn';
 import {
   Select,
   SelectContent,
@@ -263,30 +265,28 @@ export function ReportsPage() {
 
             {periodMode === 'range' && (
               <div className="flex items-center gap-1.5">
-                <Input
-                  type="date"
+                <DateInputVn
                   value={fromDate}
-                  onChange={(e) => {
-                    if (e.target.value) setFromDate(e.target.value);
+                  onChange={(iso) => {
+                    if (iso) setFromDate(iso);
                   }}
-                  className="w-36 bg-background"
+                  className="w-36"
                   aria-label="Từ ngày"
                 />
                 <span className="text-xs text-muted-foreground">–</span>
-                <Input
-                  type="date"
+                <DateInputVn
                   value={toDate}
-                  onChange={(e) => {
-                    if (e.target.value) setToDate(e.target.value);
+                  onChange={(iso) => {
+                    if (iso) setToDate(iso);
                   }}
-                  className="w-36 bg-background"
+                  className="w-36"
                   aria-label="Đến ngày"
                 />
               </div>
             )}
 
             <Badge variant="outline" className="bg-background">
-              Kỳ: {fromDate} → {toDate}
+              Kỳ: {formatDdMmYyyy(fromDate)} → {formatDdMmYyyy(toDate)}
             </Badge>
           </div>
 

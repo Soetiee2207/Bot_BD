@@ -26,6 +26,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { DateInputVn } from '@/components/ui/date-input-vn';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -470,7 +471,7 @@ export function LeaveLedgerPage() {
                 </div>
                 <div>
                   <label className="mb-1 block font-medium text-slate-600">Ngày ký HĐLĐ</label>
-                  <Input type="date" value={cfgContract} onChange={(e) => setCfgContract(e.target.value)} className="h-8 text-xs" />
+                  <DateInputVn value={cfgContract} onChange={setCfgContract} className="h-8 w-full" />
                 </div>
               </div>
               <div>

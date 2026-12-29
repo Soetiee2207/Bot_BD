@@ -32,6 +32,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { DateInputVn } from '@/components/ui/date-input-vn';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -732,11 +733,10 @@ export function WorkSchedulesPage() {
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
-            <Input
-              type="date"
+            <DateInputVn
               value={selectedDate}
-              onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
-              className="h-8 w-34 border-0 text-xs focus-visible:ring-0"
+              onChange={(iso) => iso && setSelectedDate(iso)}
+              className="h-8 w-36 border-0"
             />
             <button
               type="button"
