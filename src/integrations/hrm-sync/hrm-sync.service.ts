@@ -2,6 +2,7 @@ import type { SyncTopic } from '../../domain/entities.js';
 import { getWorkScheduleWeekRangeForDate } from '../work-schedules/work-schedule.calendar.js';
 import { buildPeriodKey } from '../timesheets/timesheet.calendar.js';
 import type { EmployeeRepository } from '../../repositories/employee.repository.js';
+import type { OvertimeRepository } from '../../repositories/overtime.repository.js';
 import type { SyncRepository } from '../../repositories/sync.repository.js';
 import type { ActorContext } from '../../services/audit.service.js';
 import type { HrmLockService } from '../../services/hrm-lock.service.js';
@@ -16,9 +17,11 @@ import type { HrmSyncClient } from './hrm-sync.client.js';
 import {
   isIgnoredEmployeeCode,
   lockEventPayloadSchema,
+  overtimeBatchPayloadSchema,
   timesheetBatchPayloadSchema,
   workScheduleBatchPayloadSchema,
   type LockEventPayload,
+  type OvertimeSyncItemPayload,
   type SyncEventEnvelope,
   type TimesheetCellEventPayload,
   type WorkScheduleCellEventPayload,
@@ -64,6 +67,7 @@ export class HrmSyncService {
     private readonly clock: Clock,
     private readonly config: HrmSyncServiceConfig,
     private readonly client: HrmSyncClient | null,
+    private readonly overtimeRepo?: OvertimeRepository,
   ) {
     this.defaultDept = config.departmentCode?.trim() || 'BD';
   }
@@ -108,6 +112,12 @@ export class HrmSyncService {
     const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
     if (filtered.length === 0) return;
     await this.enqueueOutbound('TIMESHEET', { items: filtered });
+  }
+
+  async enqueueOvertimeChanges(items: OvertimeSyncItemPayload[]): Promise<void> {
+    const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
+    if (filtered.length === 0) return;
+    await this.enqueueOutbound('OVERTIME', { items: filtered });
   }
 
   async flushOutbox(limit = 50): Promise<{ sent: number; failed: number; remaining: number }> {
@@ -180,7 +190,7 @@ export class HrmSyncService {
 
   async handleInboundEvents(events: SyncEventEnvelope[]): Promise<InboundEventResult[]> {
     const results: InboundEventResult[] = [];
-    const touchedTopics = new Set<'work_schedules' | 'timesheets'>();
+    const touchedTopics = new Set<'work_schedules' | 'timesheets' | 'overtime'>();
 
     for (const env of events) {
       const isNew = await this.syncRepo.tryRecordInboxEvent({
@@ -207,6 +217,14 @@ export class HrmSyncService {
         } else if (env.topic === 'TIMESHEET') {
           const appliedCount = await this.applyInboundTimesheet(env.payload);
           if (appliedCount > 0) touchedTopics.add('timesheets');
+          results.push({ eventId: env.eventId, topic: env.topic, status: 'APPLIED', appliedCount });
+        } else if (env.topic === 'OVERTIME') {
+          const appliedCount = await this.applyInboundOvertime(env.payload);
+          if (appliedCount > 0) {
+            touchedTopics.add('overtime');
+            touchedTopics.add('work_schedules');
+            touchedTopics.add('timesheets');
+          }
           results.push({ eventId: env.eventId, topic: env.topic, status: 'APPLIED', appliedCount });
         } else {
           results.push({
@@ -355,6 +373,151 @@ export class HrmSyncService {
     return applied;
   }
 
+  private async applyInboundOvertime(rawPayload: unknown): Promise<number> {
+    if (!this.overtimeRepo) return 0;
+    const { items } = overtimeBatchPayloadSchema.parse(rawPayload);
+    const nowIso = this.clock.now().toISOString();
+    let applied = 0;
+
+    for (const item of items) {
+      if (isIgnoredEmployeeCode(item.employeeCode)) continue;
+      const emp = await this.employees.findByCode(item.employeeCode);
+      if (!emp) {
+        syncLogger.warn({ employeeCode: item.employeeCode }, 'Skip inbound overtime sync: employee not found');
+        continue;
+      }
+
+      if (item.kind === 'CARRYOVER') {
+        const tag = `[SYNC:carryover:${item.year}]`;
+        const current = await this.overtimeRepo.sumCompHourTransactionsByReasonTag(emp.id, tag);
+        const diff = Math.round((item.carryOverHours - current) * 100) / 100;
+        if (Math.abs(diff) >= 0.001) {
+          await this.overtimeRepo.insertTransaction({
+            id: newId(),
+            employeeId: emp.id,
+            deltaHours: diff,
+            reason: `${tag} Đồng bộ tồn giờ bù năm ${item.year}${item.note ? `: ${item.note}` : ''}`,
+            refOvertimeId: null,
+            refLeaveRequestId: null,
+            createdBy: null,
+            createdAt: nowIso,
+          });
+          applied += 1;
+        }
+        continue;
+      }
+
+      await this.hrmLocks.assertOvertimePeriodUnlocked(emp.department?.trim() || this.defaultDept, item.workDate);
+
+      if (item.kind === 'COMP_OFF_DEDUCT') {
+        const tag = `[SYNC:${item.externalSyncId}]`;
+        const currentSigned = await this.overtimeRepo.sumCompHourTransactionsByReasonTag(emp.id, tag);
+        const targetSigned = !item.deleted && item.status === 'APPROVED' ? -Math.abs(item.hours) : 0;
+        const diff = Math.round((targetSigned - currentSigned) * 100) / 100;
+        if (Math.abs(diff) >= 0.001) {
+          await this.overtimeRepo.insertTransaction({
+            id: newId(),
+            employeeId: emp.id,
+            deltaHours: diff,
+            reason: `${tag} Trừ bù giờ ${item.workDate}: ${item.reason}`,
+            refOvertimeId: null,
+            refLeaveRequestId: null,
+            createdBy: null,
+            createdAt: nowIso,
+          });
+          applied += 1;
+        }
+        continue;
+      }
+
+      const existing = await this.overtimeRepo.findByExternalSyncId(item.externalSyncId);
+      if (item.deleted) {
+        if (existing) {
+          const credited = await this.overtimeRepo.sumCreditsForOvertimeRecord(existing.id);
+          if (Math.abs(credited) >= 0.001) {
+            await this.overtimeRepo.insertTransaction({
+              id: newId(),
+              employeeId: emp.id,
+              deltaHours: -credited,
+              reason: `[SYNC:${item.externalSyncId}] Hoàn giờ do xóa tăng ca bên HRM (${existing.workDate})`,
+              refOvertimeId: existing.id,
+              refLeaveRequestId: null,
+              createdBy: null,
+              createdAt: nowIso,
+            });
+          }
+          await this.overtimeRepo.softDeleteRecord(existing.id);
+          applied += 1;
+        }
+        continue;
+      }
+
+      let recordId: string;
+      if (!existing) {
+        recordId = newId();
+        await this.overtimeRepo.insertRecord({
+          id: recordId,
+          employeeId: emp.id,
+          workDate: item.workDate,
+          startTime: item.startTime ?? null,
+          endTime: item.endTime ?? null,
+          hours: item.hours,
+          workDescription: item.workDescription,
+          status: item.status,
+          decidedBy: null,
+          decidedAt: item.status === 'PENDING' ? null : nowIso,
+          rejectionReason: item.rejectionReason ?? null,
+          recordedByEmployeeId: null,
+          source: 'ADMIN',
+          sourceMessageId: null,
+          zaloGroupId: null,
+          zaloBotId: null,
+          externalSyncId: item.externalSyncId,
+          createdAt: nowIso,
+        });
+      } else {
+        recordId = existing.id;
+        await this.overtimeRepo.updateRecord({
+          id: existing.id,
+          workDate: item.workDate,
+          startTime: item.startTime ?? null,
+          endTime: item.endTime ?? null,
+          hours: item.hours,
+          workDescription: item.workDescription,
+        });
+        if (existing.status !== item.status) {
+          await this.overtimeRepo.transitionStatus({
+            id: existing.id,
+            expectedStatus: existing.status,
+            newStatus: item.status,
+            decidedBy: null,
+            decidedAt: nowIso,
+            rejectionReason: item.rejectionReason ?? null,
+          });
+        }
+      }
+
+      const alreadyCredited = await this.overtimeRepo.sumCreditsForOvertimeRecord(recordId);
+      const targetCredit = item.status === 'APPROVED' ? Math.round(item.hours * 100) / 100 : 0;
+      const diff = Math.round((targetCredit - alreadyCredited) * 100) / 100;
+      if (Math.abs(diff) >= 0.001) {
+        await this.overtimeRepo.insertTransaction({
+          id: newId(),
+          employeeId: emp.id,
+          deltaHours: diff,
+          reason: `[SYNC:${item.externalSyncId}] Tăng ca ${item.workDate}: ${item.workDescription}`,
+          refOvertimeId: recordId,
+          refLeaveRequestId: null,
+          createdBy: null,
+          createdAt: nowIso,
+        });
+      }
+      applied += 1;
+    }
+
+    return applied;
+  }
+
   async getStatus() {
     const stats = await this.syncRepo.getOutboxStats();
     return {
@@ -370,6 +533,7 @@ export class HrmSyncService {
     locksApplied: number;
     schedulesApplied: number;
     timesheetsApplied: number;
+    overtimeApplied: number;
     skippedLocked: number;
   }> {
     if (!this.isEnabled() || !this.client) {
@@ -379,6 +543,7 @@ export class HrmSyncService {
     let locksApplied = 0;
     let schedulesApplied = 0;
     let timesheetsApplied = 0;
+    let overtimeApplied = 0;
     let skippedLocked = 0;
 
     for (const wl of snap.weekLocks) {
@@ -486,7 +651,16 @@ export class HrmSyncService {
       }
     }
 
-    this.realtime.publish(['work_schedules', 'timesheets']);
-    return { locksApplied, schedulesApplied, timesheetsApplied, skippedLocked };
+    if (snap.overtime && snap.overtime.length > 0) {
+      try {
+        overtimeApplied = await this.applyInboundOvertime({ items: snap.overtime });
+      } catch (err) {
+        if (err instanceof LockedError) skippedLocked += 1;
+        else throw err;
+      }
+    }
+
+    this.realtime.publish(['work_schedules', 'timesheets', 'overtime']);
+    return { locksApplied, schedulesApplied, timesheetsApplied, overtimeApplied, skippedLocked };
   }
 }

@@ -27,6 +27,7 @@ interface OvertimeRow {
   zalo_bot_id: string | null;
   exported_at: string | null;
   exported_by: string | null;
+  external_sync_id?: string | null;
   created_at: string;
 }
 
@@ -183,6 +184,7 @@ function mapOvertime(r: OvertimeRow): OvertimeRecord {
     zaloBotId: r.zalo_bot_id ?? null,
     exportedAt: r.exported_at ?? null,
     exportedBy: r.exported_by ?? null,
+    externalSyncId: r.external_sync_id ?? null,
     createdAt: r.created_at,
   };
 }
@@ -234,6 +236,37 @@ export class OvertimeRepository {
       [id],
     );
     return row ? mapOvertime(row) : null;
+  }
+
+  async findByExternalSyncId(externalSyncId: string): Promise<OvertimeRecord | null> {
+    const row = await this.db.queryOne<OvertimeRow>(
+      'SELECT * FROM overtime_records WHERE external_sync_id = ? AND is_deleted = 0 LIMIT 1',
+      [externalSyncId],
+    );
+    return row ? mapOvertime(row) : null;
+  }
+
+  async setExternalSyncId(id: string, externalSyncId: string): Promise<void> {
+    await this.db.execute(
+      'UPDATE overtime_records SET external_sync_id = ? WHERE id = ?',
+      [externalSyncId, id],
+    );
+  }
+
+  async sumCompHourTransactionsByReasonTag(employeeId: string, tag: string): Promise<number> {
+    const row = await this.db.queryOne<{ total: string }>(
+      'SELECT COALESCE(SUM(delta_hours), 0)::text AS total FROM comp_hour_transactions WHERE employee_id = ? AND reason LIKE ?',
+      [employeeId, `%${tag}%`],
+    );
+    return roundHours(Number(row?.total ?? 0));
+  }
+
+  async sumCreditsForOvertimeRecord(overtimeId: string): Promise<number> {
+    const row = await this.db.queryOne<{ total: string }>(
+      'SELECT COALESCE(SUM(delta_hours), 0)::text AS total FROM comp_hour_transactions WHERE ref_overtime_id = ?',
+      [overtimeId],
+    );
+    return roundHours(Number(row?.total ?? 0));
   }
 
   async findBySourceMessageAndEmployee(
@@ -324,13 +357,13 @@ export class OvertimeRepository {
       `INSERT INTO overtime_records (
          id, employee_id, work_date, start_time, end_time, hours, work_description,
          status, decided_by, decided_at, rejection_reason,
-         recorded_by_employee_id, source, source_message_id, zalo_group_id, zalo_bot_id, created_at
+         recorded_by_employee_id, source, source_message_id, zalo_group_id, zalo_bot_id, external_sync_id, created_at
        ) VALUES (
          @id, @employeeId, @workDate, @startTime, @endTime, @hours, @workDescription,
          @status, @decidedBy, @decidedAt, @rejectionReason,
-         @recordedByEmployeeId, @source, @sourceMessageId, @zaloGroupId, @zaloBotId, @createdAt
+         @recordedByEmployeeId, @source, @sourceMessageId, @zaloGroupId, @zaloBotId, @externalSyncId, @createdAt
        )`,
-      { ...rec },
+      { ...rec, externalSyncId: rec.externalSyncId ?? null },
     );
   }
 

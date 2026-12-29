@@ -96,6 +96,51 @@ export const timesheetBatchPayloadSchema = z.object({
   items: z.array(timesheetCellEventSchema).min(1).max(500),
 });
 
+export const overtimeSyncItemSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('OVERTIME_RECORD'),
+    externalSyncId: z.string().trim().min(1).max(120),
+    employeeCode: z.string().trim().min(1),
+    fullName: z.string().trim().min(1).optional(),
+    workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    startTime: z.string().max(10).nullish(),
+    endTime: z.string().max(10).nullish(),
+    hours: z.number().nonnegative().max(24),
+    workDescription: z.string().max(500),
+    status: z.enum(['PENDING', 'APPROVED', 'REJECTED']),
+    rejectionReason: z.string().max(500).nullish(),
+    deleted: z.boolean().optional(),
+    updatedAt: z.string(),
+  }),
+  z.object({
+    kind: z.literal('COMP_OFF_DEDUCT'),
+    externalSyncId: z.string().trim().min(1).max(120),
+    employeeCode: z.string().trim().min(1),
+    fullName: z.string().trim().min(1).optional(),
+    workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    hours: z.number().nonnegative().max(200),
+    reason: z.string().max(500),
+    status: z.enum(['PENDING', 'APPROVED', 'REJECTED']),
+    rejectionReason: z.string().max(500).nullish(),
+    deleted: z.boolean().optional(),
+    updatedAt: z.string(),
+  }),
+  z.object({
+    kind: z.literal('CARRYOVER'),
+    employeeCode: z.string().trim().min(1),
+    fullName: z.string().trim().min(1).optional(),
+    year: z.number().int().min(2000).max(2100),
+    carryOverHours: z.number().min(-500).max(500),
+    note: z.string().max(255).nullish(),
+    updatedAt: z.string(),
+  }),
+]);
+export type OvertimeSyncItemPayload = z.infer<typeof overtimeSyncItemSchema>;
+
+export const overtimeBatchPayloadSchema = z.object({
+  items: z.array(overtimeSyncItemSchema).min(1).max(500),
+});
+
 export interface HrmSnapshotResponse {
   departmentCode: string;
   from: string;
@@ -124,6 +169,7 @@ export interface HrmSnapshotResponse {
   }>;
   schedules: WorkScheduleCellEventPayload[];
   timesheets: TimesheetCellEventPayload[];
+  overtime?: OvertimeSyncItemPayload[];
 }
 
 export function isIgnoredEmployeeCode(code: string | null | undefined): boolean {

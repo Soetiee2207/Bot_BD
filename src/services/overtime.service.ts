@@ -38,6 +38,7 @@ import { newId } from '../shared/ids.js';
 import { employeeCodeSchema, isoDateSchema, paginationSchema, parseOrThrow } from '../validators/common.js';
 import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.service.js';
 import type { HrmLockService } from './hrm-lock.service.js';
+import type { OvertimeSyncItemPayload } from '../integrations/hrm-sync/hrm-sync.types.js';
 
 const overtimeClockStringSchema = z.string().trim().min(1).max(10);
 
@@ -142,6 +143,7 @@ export interface OvertimeRecordOutcome {
 
 export class OvertimeService {
   private syncHook: ((employeeId: string, dates: string[]) => void) | null = null;
+  private onHrmSyncHook: ((items: OvertimeSyncItemPayload[]) => Promise<void> | void) | null = null;
 
   constructor(
     private readonly db: AsyncDb,
@@ -154,6 +156,17 @@ export class OvertimeService {
 
   setSyncHook(hook: (employeeId: string, dates: string[]) => void): void {
     this.syncHook = hook;
+  }
+
+  setOnHrmSyncHook(
+    hook: ((items: OvertimeSyncItemPayload[]) => Promise<void> | void) | null,
+  ): void {
+    this.onHrmSyncHook = hook;
+  }
+
+  private async emitHrmSync(items: OvertimeSyncItemPayload[]): Promise<void> {
+    if (!this.onHrmSyncHook || items.length === 0) return;
+    await this.onHrmSyncHook(items);
   }
 
   private notifySync(employeeId: string, dates: string[]): void {
@@ -455,8 +468,9 @@ export class OvertimeService {
         }
 
         const initialStatus: OvertimeStatus = input.source === 'ZALO' ? 'PENDING' : 'APPROVED';
+        const recId = newId();
         const record: OvertimeRecord = {
-          id: newId(),
+          id: recId,
           employeeId: employee.id,
           workDate: input.workDate,
           startTime,
@@ -472,6 +486,7 @@ export class OvertimeService {
           sourceMessageId: input.sourceMessageId ?? null,
           zaloGroupId: input.zaloGroupId ?? null,
           zaloBotId: input.zaloBotId ?? null,
+          externalSyncId: `bot-ot:${recId}`,
           createdAt: now,
         };
         await this.overtimeRepo.insertRecord(record);
@@ -522,6 +537,23 @@ export class OvertimeService {
         this.notifySync(outcome.employee.id, [outcome.record.workDate]);
       }
     }
+    const syncItems: OvertimeSyncItemPayload[] = result.succeeded
+      .filter((o) => !o.duplicate)
+      .map((o) => ({
+        kind: 'OVERTIME_RECORD',
+        externalSyncId: o.record.externalSyncId ?? `bot-ot:${o.record.id}`,
+        employeeCode: o.employee.employeeCode,
+        fullName: o.employee.fullName,
+        workDate: o.record.workDate,
+        startTime: o.record.startTime,
+        endTime: o.record.endTime,
+        hours: o.record.hours,
+        workDescription: o.record.workDescription,
+        status: o.record.status,
+        rejectionReason: o.record.rejectionReason,
+        updatedAt: this.clock.now().toISOString(),
+      }));
+    await this.emitHrmSync(syncItems);
 
     return result;
   }
@@ -628,6 +660,22 @@ export class OvertimeService {
     });
 
     this.notifySync(out.record.employeeId, [out.record.workDate]);
+    await this.emitHrmSync([
+      {
+        kind: 'OVERTIME_RECORD',
+        externalSyncId: out.record.externalSyncId ?? `bot-ot:${out.record.id}`,
+        employeeCode: out.employee.employeeCode,
+        fullName: out.employee.fullName,
+        workDate: out.record.workDate,
+        startTime: out.record.startTime,
+        endTime: out.record.endTime,
+        hours: out.record.hours,
+        workDescription: out.record.workDescription,
+        status: out.record.status,
+        rejectionReason: out.record.rejectionReason,
+        updatedAt: this.clock.now().toISOString(),
+      },
+    ]);
     return out;
   }
 
@@ -692,6 +740,26 @@ export class OvertimeService {
       );
 
       return { record: updated, employee: emp };
+    }).then(async (out) => {
+      if (out.employee) {
+        await this.emitHrmSync([
+          {
+            kind: 'OVERTIME_RECORD',
+            externalSyncId: out.record.externalSyncId ?? `bot-ot:${out.record.id}`,
+            employeeCode: out.employee.employeeCode,
+            fullName: out.employee.fullName,
+            workDate: out.record.workDate,
+            startTime: out.record.startTime,
+            endTime: out.record.endTime,
+            hours: out.record.hours,
+            workDescription: out.record.workDescription,
+            status: out.record.status,
+            rejectionReason: out.record.rejectionReason,
+            updatedAt: this.clock.now().toISOString(),
+          },
+        ]);
+      }
+      return out;
     });
   }
 
@@ -803,7 +871,41 @@ export class OvertimeService {
         },
       );
 
-      return { transaction: tx, summary };
+      return { transaction: tx, summary, employee: emp };
+    }).then(async ({ transaction, summary, employee }) => {
+      const workDate = transaction.createdAt.slice(0, 10);
+      if (deltaHours < 0) {
+        await this.emitHrmSync([
+          {
+            kind: 'COMP_OFF_DEDUCT',
+            externalSyncId: `bot-adj:${transaction.id}`,
+            employeeCode: employee.employeeCode,
+            fullName: employee.fullName,
+            workDate,
+            hours: Math.abs(deltaHours),
+            reason: input.reason,
+            status: 'APPROVED',
+            updatedAt: transaction.createdAt,
+          },
+        ]);
+      } else {
+        await this.emitHrmSync([
+          {
+            kind: 'OVERTIME_RECORD',
+            externalSyncId: `bot-adj:${transaction.id}`,
+            employeeCode: employee.employeeCode,
+            fullName: employee.fullName,
+            workDate,
+            startTime: '00:00',
+            endTime: '00:00',
+            hours: deltaHours,
+            workDescription: input.reason,
+            status: 'APPROVED',
+            updatedAt: transaction.createdAt,
+          },
+        ]);
+      }
+      return { transaction, summary };
     });
   }
 
@@ -945,6 +1047,25 @@ export class OvertimeService {
     if (updated.status === 'APPROVED') {
       this.notifySync(updated.employeeId, [oldWorkDate, updated.workDate]);
     }
+    const updatedEmp = await this.employees.findById(updated.employeeId);
+    if (updatedEmp) {
+      await this.emitHrmSync([
+        {
+          kind: 'OVERTIME_RECORD',
+          externalSyncId: updated.externalSyncId ?? `bot-ot:${updated.id}`,
+          employeeCode: updatedEmp.employeeCode,
+          fullName: updatedEmp.fullName,
+          workDate: updated.workDate,
+          startTime: updated.startTime,
+          endTime: updated.endTime,
+          hours: updated.hours,
+          workDescription: updated.workDescription,
+          status: updated.status,
+          rejectionReason: updated.rejectionReason,
+          updatedAt: this.clock.now().toISOString(),
+        },
+      ]);
+    }
     return updated;
   }
 
@@ -1003,6 +1124,25 @@ export class OvertimeService {
 
     if (deleted.status === 'APPROVED') {
       this.notifySync(deleted.employeeId, [deleted.workDate]);
+    }
+    const deletedEmp = await this.employees.findById(deleted.employeeId);
+    if (deletedEmp) {
+      await this.emitHrmSync([
+        {
+          kind: 'OVERTIME_RECORD',
+          externalSyncId: deleted.externalSyncId ?? `bot-ot:${deleted.id}`,
+          employeeCode: deletedEmp.employeeCode,
+          fullName: deletedEmp.fullName,
+          workDate: deleted.workDate,
+          startTime: deleted.startTime,
+          endTime: deleted.endTime,
+          hours: deleted.hours,
+          workDescription: deleted.workDescription,
+          status: deleted.status,
+          deleted: true,
+          updatedAt: this.clock.now().toISOString(),
+        },
+      ]);
     }
     return deleted;
   }
