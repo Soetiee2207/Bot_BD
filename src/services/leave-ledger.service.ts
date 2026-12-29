@@ -8,6 +8,7 @@ import {
   isOffShiftEvaluation,
 } from '../domain/shift-formula.js';
 import type { ShiftRuleService } from './shift-rule.service.js';
+import type { LeaveConfigSyncItemPayload } from '../integrations/hrm-sync/hrm-sync.types.js';
 import {
   sortEmployeesByTemplateOrder,
   type ParsedWorkScheduleTemplate,
@@ -143,6 +144,16 @@ function isOffCode(rawCode: string): boolean {
 }
 
 export class LeaveLedgerService {
+  private onConfigChangedHook:
+    | ((item: LeaveConfigSyncItemPayload) => Promise<void> | void)
+    | null = null;
+
+  setOnConfigChangedHook(
+    hook: ((item: LeaveConfigSyncItemPayload) => Promise<void> | void) | null,
+  ): void {
+    this.onConfigChangedHook = hook;
+  }
+
   constructor(
     private readonly db: AsyncDb,
     private readonly employees: EmployeeRepository,
@@ -431,6 +442,7 @@ export class LeaveLedgerService {
       notes?: string | null;
     },
     ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
   ): Promise<LeaveLedgerConfig> {
     const emp = await this.employees.findById(employeeId);
     if (!emp) throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
@@ -513,6 +525,21 @@ export class LeaveLedgerService {
       { type: 'leave_ledger_config', id: `${emp.employeeCode}:${payload.year}` },
       { employeeCode: emp.employeeCode, year: payload.year, carryOverDays: record.carryOverDays },
     );
+
+    if (!options?.fromExternalSync && this.onConfigChangedHook) {
+      await this.onConfigChangedHook({
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        year: record.year,
+        contractDate: record.contractDate,
+        annualEntitlementDays: record.annualEntitlementDays,
+        seniorityDaysOverride: record.seniorityDaysOverride,
+        carryOverDays: record.carryOverDays,
+        carryOverExpiryDate: record.carryOverExpiryDate,
+        notes: record.notes,
+        updatedAt: record.updatedAt,
+      });
+    }
 
     return record;
   }

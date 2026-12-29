@@ -141,6 +141,58 @@ export const overtimeBatchPayloadSchema = z.object({
   items: z.array(overtimeSyncItemSchema).min(1).max(500),
 });
 
+export const leaveRequestSyncItemSchema = z.object({
+  externalSyncId: z.string().trim().min(1).max(120),
+  employeeCode: z.string().trim().min(1),
+  fullName: z.string().trim().min(1).optional(),
+  workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  requestedShiftCode: z.string().trim().min(1).max(40),
+  leaveType: z
+    .enum([
+      'WEEKLY',
+      'ANNUAL',
+      'UNPAID',
+      'COMPENSATORY',
+      'HOLIDAY_COMP',
+      'WEEKLY_COMP',
+      'INSURANCE',
+      'MATERNITY',
+      'BUSINESS_TRIP',
+      'HOLIDAY',
+    ])
+    .optional(),
+  session: z.enum(['MORNING', 'AFTERNOON', 'FULL_DAY']).optional(),
+  compOffHours: z.number().nonnegative().max(24).nullish(),
+  reason: z.string().max(1000).nullish(),
+  status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED']),
+  reviewNote: z.string().max(500).nullish(),
+  deleted: z.boolean().optional(),
+  updatedAt: z.string(),
+});
+export type LeaveRequestSyncItemPayload = z.infer<typeof leaveRequestSyncItemSchema>;
+
+export const leaveRequestBatchPayloadSchema = z.object({
+  items: z.array(leaveRequestSyncItemSchema).min(1).max(500),
+});
+
+export const leaveConfigSyncItemSchema = z.object({
+  employeeCode: z.string().trim().min(1),
+  fullName: z.string().trim().min(1).optional(),
+  year: z.number().int().min(2000).max(2100),
+  contractDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+  annualEntitlementDays: z.number().min(0).max(40).optional(),
+  seniorityDaysOverride: z.number().min(0).max(20).nullish(),
+  carryOverDays: z.number().min(0).max(10).optional(),
+  carryOverExpiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+  notes: z.string().max(500).nullish(),
+  updatedAt: z.string(),
+});
+export type LeaveConfigSyncItemPayload = z.infer<typeof leaveConfigSyncItemSchema>;
+
+export const leaveConfigBatchPayloadSchema = z.object({
+  items: z.array(leaveConfigSyncItemSchema).min(1).max(500),
+});
+
 export interface HrmSnapshotResponse {
   departmentCode: string;
   from: string;
@@ -170,6 +222,8 @@ export interface HrmSnapshotResponse {
   schedules: WorkScheduleCellEventPayload[];
   timesheets: TimesheetCellEventPayload[];
   overtime?: OvertimeSyncItemPayload[];
+  leaveRequests?: LeaveRequestSyncItemPayload[];
+  leaveConfigs?: LeaveConfigSyncItemPayload[];
 }
 
 export function isIgnoredEmployeeCode(code: string | null | undefined): boolean {
@@ -193,4 +247,88 @@ export function verifySyncSecretConstantTime(
     diff |= a[i]! ^ b[i]!;
   }
   return diff === 0;
+}
+
+export function mapBotLeaveToHrmShiftCode(
+  leaveType: string,
+  session: 'MORNING' | 'AFTERNOON' | 'FULL_DAY',
+): string {
+  const half = session !== 'FULL_DAY';
+  switch (leaveType) {
+    case 'WEEKLY':
+      return half ? '1/2 NT' : 'NT';
+    case 'ANNUAL':
+      return half ? '1/2 NP' : 'NP';
+    case 'UNPAID':
+      return half ? '1/2 NKL' : 'NKL';
+    case 'COMPENSATORY':
+      return 'NBG';
+    case 'HOLIDAY':
+      return half ? '1/2 NL' : 'NL';
+    case 'HOLIDAY_COMP':
+      return half ? '1/2 NBL' : 'NBL';
+    case 'WEEKLY_COMP':
+      return half ? '1/2 NBT' : 'NBT';
+    case 'INSURANCE':
+      return 'NBH';
+    case 'MATERNITY':
+      return 'NTS';
+    case 'BUSINESS_TRIP':
+      return 'CT';
+    default:
+      return half ? '1/2 NP' : 'NP';
+  }
+}
+
+export function mapHrmShiftCodeToBotLeaveType(code: string): {
+  leaveType: NonNullable<LeaveRequestSyncItemPayload['leaveType']>;
+  session: 'MORNING' | 'AFTERNOON' | 'FULL_DAY';
+} {
+  const up = code.trim().toUpperCase().replace(/\s+/g, ' ');
+  const isHalf = up.startsWith('1/2');
+  const base = isHalf ? up.slice(3).trim() : up;
+  const session = isHalf ? 'MORNING' : 'FULL_DAY';
+  switch (base) {
+    case 'NT':
+      return { leaveType: 'WEEKLY', session };
+    case 'NP':
+    case 'P':
+      return { leaveType: 'ANNUAL', session };
+    case 'NKL':
+    case 'OL':
+      return { leaveType: 'UNPAID', session };
+    case 'NBG':
+    case 'NB':
+      return { leaveType: 'COMPENSATORY', session };
+    case 'NL':
+    case 'L':
+      return { leaveType: 'HOLIDAY', session };
+    case 'NBL':
+    case 'BL':
+      return { leaveType: 'HOLIDAY_COMP', session };
+    case 'NBT':
+    case 'BT':
+      return { leaveType: 'WEEKLY_COMP', session };
+    case 'NBH':
+    case 'BH':
+      return { leaveType: 'INSURANCE', session };
+    case 'NTS':
+    case 'TS':
+      return { leaveType: 'MATERNITY', session };
+    case 'CT':
+      return { leaveType: 'BUSINESS_TRIP', session };
+    default:
+      return { leaveType: 'ANNUAL', session };
+  }
+}
+
+export function expandIsoDateRange(startDate: string, endDate: string): string[] {
+  const dates: string[] = [];
+  let cur = new Date(`${startDate}T00:00:00.000Z`);
+  const end = new Date(`${endDate}T00:00:00.000Z`);
+  while (cur.getTime() <= end.getTime() && dates.length < 366) {
+    dates.push(cur.toISOString().slice(0, 10));
+    cur = new Date(cur.getTime() + 86_400_000);
+  }
+  return dates;
 }

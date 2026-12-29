@@ -43,6 +43,11 @@ import type { HrmLockService } from './hrm-lock.service.js';
 import type { LeaveBalanceService } from './leave-balance.service.js';
 import type { OvertimeService } from './overtime.service.js';
 import type { WorkScheduleService } from './work-schedule.service.js';
+import {
+  expandIsoDateRange,
+  mapBotLeaveToHrmShiftCode,
+  type LeaveRequestSyncItemPayload,
+} from '../integrations/hrm-sync/hrm-sync.types.js';
 
 export type CreateOutcome =
   | 'WEEKLY_AUTO_APPROVED'
@@ -87,6 +92,51 @@ function isWeeklyUniqueViolation(err: unknown): boolean {
  * even across processes sharing the same SQLite file.
  */
 export class LeaveRequestService {
+  private onHrmSyncHook:
+    | ((items: LeaveRequestSyncItemPayload[]) => Promise<void> | void)
+    | null = null;
+
+  setOnHrmSyncHook(
+    hook: ((items: LeaveRequestSyncItemPayload[]) => Promise<void> | void) | null,
+  ): void {
+    this.onHrmSyncHook = hook;
+  }
+
+  private async emitLeaveSync(
+    req: LeaveRequest,
+    options?: { deleted?: boolean; overrideDates?: string[] },
+  ): Promise<void> {
+    if (!this.onHrmSyncHook) return;
+    const emp = (await this.employees.findByIds([req.employeeId])).get(req.employeeId);
+    if (!emp) return;
+    const dates = options?.overrideDates ?? expandIsoDateRange(req.startDate, req.endDate);
+    const shiftCode = mapBotLeaveToHrmShiftCode(req.leaveType, req.session);
+    const status =
+      req.status === 'SUBMITTED' ? 'PENDING' : req.status;
+    const nowIso = this.clock.now().toISOString();
+    const perDayCompHours =
+      req.leaveType === 'COMPENSATORY' && req.compHours !== null
+        ? Math.round((req.compHours / Math.max(1, dates.length)) * 100) / 100
+        : null;
+    await this.onHrmSyncHook(
+      dates.map((workDate) => ({
+        externalSyncId: req.externalSyncId ?? `bot-lr:${req.id}:${workDate}`,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        workDate,
+        requestedShiftCode: shiftCode,
+        leaveType: req.leaveType,
+        session: req.session,
+        compOffHours: perDayCompHours,
+        reason: req.reason,
+        status,
+        reviewNote: req.rejectionReason ?? req.cancelReason ?? null,
+        deleted: options?.deleted,
+        updatedAt: nowIso,
+      })),
+    );
+  }
+
   constructor(
     private readonly db: AsyncDb,
     private readonly requests: LeaveRequestRepository,
@@ -244,6 +294,9 @@ export class LeaveRequestService {
 
     if (result.outcome === 'WEEKLY_AUTO_APPROVED') {
       await this.workSchedules?.scheduleLeaveSync(result.request);
+    }
+    if (result.outcome !== 'DUPLICATE_MESSAGE') {
+      await this.emitLeaveSync(result.request);
     }
     return result;
   }
@@ -649,6 +702,13 @@ export class LeaveRequestService {
       await this.workSchedules?.scheduleLeaveSync(result.previous);
       await this.workSchedules?.scheduleLeaveSync(result.updated);
     }
+    const oldDates = expandIsoDateRange(result.previous.startDate, result.previous.endDate);
+    const newDates = new Set(expandIsoDateRange(result.updated.startDate, result.updated.endDate));
+    const removedDates = oldDates.filter((d) => !newDates.has(d));
+    if (removedDates.length > 0) {
+      await this.emitLeaveSync(result.previous, { deleted: true, overrideDates: removedDates });
+    }
+    await this.emitLeaveSync(result.updated);
     return result;
   }
 
@@ -768,6 +828,7 @@ export class LeaveRequestService {
     if (result.previous.status === 'APPROVED') {
       await this.workSchedules?.scheduleLeaveSync(result.previous);
     }
+    await this.emitLeaveSync(result.cancelled);
     return result;
   }
 
@@ -986,6 +1047,13 @@ export class LeaveRequestService {
       await this.workSchedules?.scheduleLeaveSync(result.previous);
       await this.workSchedules?.scheduleLeaveSync(result.updated);
     }
+    const oldDates = expandIsoDateRange(result.previous.startDate, result.previous.endDate);
+    const newDates = new Set(expandIsoDateRange(result.updated.startDate, result.updated.endDate));
+    const removedDates = oldDates.filter((d) => !newDates.has(d));
+    if (removedDates.length > 0) {
+      await this.emitLeaveSync(result.previous, { deleted: true, overrideDates: removedDates });
+    }
+    await this.emitLeaveSync(result.updated);
     return result.updated;
   }
 
@@ -1071,6 +1139,7 @@ export class LeaveRequestService {
     if (result.previous.status === 'APPROVED') {
       await this.workSchedules?.scheduleLeaveSync(result.previous);
     }
+    await this.emitLeaveSync(result.cancelled);
     return result.cancelled;
   }
 
@@ -1135,6 +1204,7 @@ export class LeaveRequestService {
     if (previous.status === 'APPROVED') {
       await this.workSchedules?.scheduleLeaveSync(previous);
     }
+    await this.emitLeaveSync(previous, { deleted: true });
     return previous;
   }
 }

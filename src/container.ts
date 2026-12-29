@@ -753,6 +753,10 @@ export function createContainer(
     hrmSyncCfg,
     hrmSyncClient,
     overtimeRepo,
+    leaveRequestsRepo,
+    balances,
+    leaveLedger,
+    db,
   );
   const hrmSyncWorker = new HrmSyncWorker(hrmSync, 5_000);
 
@@ -762,6 +766,9 @@ export function createContainer(
   timesheets.setOnTimesheetCellsChangedHook((items) => hrmSync.enqueueTimesheetChanges(items));
   workSchedules.setOnCellChangesHook((items) => hrmSync.enqueueWorkScheduleChanges(items));
   overtime.setOnHrmSyncHook((items) => hrmSync.enqueueOvertimeChanges(items));
+  leaveRequests.setOnHrmSyncHook((items) => hrmSync.enqueueLeaveRequestChanges(items));
+  approvals.setOnHrmSyncHook((items) => hrmSync.enqueueLeaveRequestChanges(items));
+  leaveLedger.setOnConfigChangedHook((item) => hrmSync.enqueueLeaveConfigChanges([item]));
 
   const bootstrapDefaultBot = async (): Promise<ZaloBot | null> => {
     const bot = await bootstrapDefaultBotFromEnv(db, zaloBotsRepo, zaloGroupsRepo, config, clock);

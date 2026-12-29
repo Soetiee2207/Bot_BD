@@ -25,6 +25,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { EmptyState } from '@/components/common/EmptyState';
+import { HrmSyncPanel } from '@/components/common/HrmSyncPanel';
 import { LoadingState } from '@/components/common/LoadingState';
 import { LeaveRequestStatusBadge } from '@/components/leave-requests/leave-request-status-badge';
 import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
@@ -334,6 +335,8 @@ export function OverviewPage() {
           </CardContent>
         </Card>
       </div>
+
+      <HrmSyncPanel />
     </div>
   );
 }

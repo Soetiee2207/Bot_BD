@@ -17,6 +17,11 @@ import type { HrmLockService } from './hrm-lock.service.js';
 import type { LeaveBalanceService } from './leave-balance.service.js';
 import type { OvertimeService } from './overtime.service.js';
 import type { WorkScheduleService } from './work-schedule.service.js';
+import {
+  expandIsoDateRange,
+  mapBotLeaveToHrmShiftCode,
+  type LeaveRequestSyncItemPayload,
+} from '../integrations/hrm-sync/hrm-sync.types.js';
 
 export interface ApprovalResult {
   request: LeaveRequest;
@@ -33,6 +38,46 @@ export interface ApprovalResult {
  * can never be APPROVED without its deduction or deducted twice.
  */
 export class LeaveApprovalService {
+  private onHrmSyncHook:
+    | ((items: LeaveRequestSyncItemPayload[]) => Promise<void> | void)
+    | null = null;
+
+  setOnHrmSyncHook(
+    hook: ((items: LeaveRequestSyncItemPayload[]) => Promise<void> | void) | null,
+  ): void {
+    this.onHrmSyncHook = hook;
+  }
+
+  private async emitLeaveSync(req: LeaveRequest): Promise<void> {
+    if (!this.onHrmSyncHook || !this.employees) return;
+    const emp = await this.employees.findById(req.employeeId);
+    if (!emp) return;
+    const dates = expandIsoDateRange(req.startDate, req.endDate);
+    const shiftCode = mapBotLeaveToHrmShiftCode(req.leaveType, req.session);
+    const status = req.status === 'SUBMITTED' ? 'PENDING' : req.status;
+    const nowIso = this.clock.now().toISOString();
+    const perDayCompHours =
+      req.leaveType === 'COMPENSATORY' && req.compHours !== null
+        ? Math.round((req.compHours / Math.max(1, dates.length)) * 100) / 100
+        : null;
+    await this.onHrmSyncHook(
+      dates.map((workDate) => ({
+        externalSyncId: req.externalSyncId ?? `bot-lr:${req.id}:${workDate}`,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        workDate,
+        requestedShiftCode: shiftCode,
+        leaveType: req.leaveType,
+        session: req.session,
+        compOffHours: perDayCompHours,
+        reason: req.reason,
+        status,
+        reviewNote: req.rejectionReason ?? req.cancelReason ?? null,
+        updatedAt: nowIso,
+      })),
+    );
+  }
+
   constructor(
     private readonly db: AsyncDb,
     private readonly requests: LeaveRequestRepository,
@@ -201,6 +246,7 @@ export class LeaveApprovalService {
     });
 
     await this.workSchedules?.scheduleLeaveSync(result.request);
+    await this.emitLeaveSync(result.request);
     return result;
   }
 
@@ -252,6 +298,9 @@ export class LeaveApprovalService {
           rejectionReason: rejected.rejectionReason,
         },
       );
+      return rejected;
+    }).then(async (rejected) => {
+      await this.emitLeaveSync(rejected);
       return rejected;
     });
   }

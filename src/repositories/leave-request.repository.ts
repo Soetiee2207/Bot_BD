@@ -28,6 +28,7 @@ interface LeaveRequestRow {
   cancel_reason: string | null;
   exported_at: string | null;
   exported_by: string | null;
+  external_sync_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -59,6 +60,7 @@ function map(r: LeaveRequestRow): LeaveRequest {
     cancelReason: r.cancel_reason ?? null,
     exportedAt: r.exported_at ?? null,
     exportedBy: r.exported_by ?? null,
+    externalSyncId: r.external_sync_id ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -86,13 +88,26 @@ export class LeaveRequestRepository {
       `INSERT INTO leave_requests (
          id, employee_id, zalo_group_id, zalo_bot_id, source, source_message_id, raw_message, leave_type, session,
          start_date, end_date, day_count, duration_units, comp_hours, week_key, reason, status,
-         decided_by, decided_at, rejection_reason, created_at, updated_at)
+         decided_by, decided_at, rejection_reason, external_sync_id, created_at, updated_at)
        VALUES (
          @id, @employeeId, @zaloGroupId, @zaloBotId, @source, @sourceMessageId, @rawMessage, @leaveType, @session,
          @startDate, @endDate, @dayCount, @durationUnits, @compHours, @weekKey, @reason, @status,
-         @decidedBy, @decidedAt, @rejectionReason, @createdAt, @updatedAt)`,
-      { ...r, zaloBotId: r.zaloBotId ?? null, compHours: r.compHours ?? null },
+         @decidedBy, @decidedAt, @rejectionReason, @externalSyncId, @createdAt, @updatedAt)`,
+      {
+        ...r,
+        zaloBotId: r.zaloBotId ?? null,
+        compHours: r.compHours ?? null,
+        externalSyncId: r.externalSyncId ?? null,
+      },
     );
+  }
+
+  async findByExternalSyncId(externalSyncId: string): Promise<LeaveRequest | null> {
+    const row = await this.db.queryOne<LeaveRequestRow>(
+      'SELECT * FROM leave_requests WHERE external_sync_id = ? AND is_deleted = 0 LIMIT 1',
+      [externalSyncId],
+    );
+    return row ? map(row) : null;
   }
 
   async findById(id: string): Promise<LeaveRequest | null> {
