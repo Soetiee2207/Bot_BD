@@ -48,6 +48,8 @@ import {
   type LeaveLedgerResponse,
   type LeaveLedgerRow,
 } from '@/services/leave-ledger.service';
+import { shiftRuleService } from '@/services/shift-rule.service';
+import type { DepartmentShiftRule } from '@/types/shift-rule.types';
 import { cn } from '@/lib/utils';
 
 function fmt(v: number): string {
@@ -72,6 +74,7 @@ export function LeaveLedgerPage() {
   const [riskFilter, setRiskFilter] = useState<RiskFilter>('ALL');
 
   const [data, setData] = useState<LeaveLedgerResponse | null>(null);
+  const [shiftRules, setShiftRules] = useState<DepartmentShiftRule[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -98,13 +101,17 @@ export function LeaveLedgerPage() {
       setErrorMessage(null);
     }
     try {
-      const res = await leaveLedgerService.getLedger({
-        year,
-        month,
-        department,
-        status: 'ACTIVE',
-      });
+      const [res, rulesBundle] = await Promise.all([
+        leaveLedgerService.getLedger({
+          year,
+          month,
+          department,
+          status: 'ACTIVE',
+        }),
+        shiftRuleService.getBundle(department).catch(() => null),
+      ]);
       setData(res);
+      if (rulesBundle) setShiftRules(rulesBundle.rules);
     } catch (err) {
       if (!silent) {
         setErrorMessage(normalizeApiError(err).message);
@@ -376,6 +383,7 @@ export function LeaveLedgerPage() {
                       <td key={ymd} className="border-r border-slate-200 p-0">
                         <LeaveLedgerCellEditor
                           entry={row.monthDays[ymd]}
+                          shiftRules={shiftRules}
                           canEdit={true}
                           rowIndex={rowIdx}
                           colIndex={colIdx}

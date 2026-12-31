@@ -2,12 +2,14 @@ import { inAsyncTransaction, type AsyncDb } from '../database/async-db.js';
 import type { DepartmentMealConfig, DepartmentShiftRule } from '../domain/entities.js';
 import {
   DEFAULT_BD_SHIFT_RULES,
+  compactUpperCode,
   deriveTimesheetCellFromEvaluation,
   evaluateShift,
   normalizeShiftCode,
   type ShiftCategory,
   type ShiftEvaluationResult,
 } from '../domain/shift-formula.js';
+import type { ShiftRulesSyncPayload } from '../integrations/hrm-sync/hrm-sync.types.js';
 import type { EmployeeRepository } from '../repositories/employee.repository.js';
 import type { ShiftRuleRepository } from '../repositories/shift-rule.repository.js';
 import type { Clock } from '../shared/clock.js';
@@ -32,6 +34,49 @@ export interface ShiftRulesBundleResponse {
 
 export class ShiftRuleService {
   private readonly cache = new Map<string, { config: DepartmentMealConfig; rules: DepartmentShiftRule[] }>();
+  private onShiftRulesChangedHook:
+    | ((payload: ShiftRulesSyncPayload) => Promise<void> | void)
+    | null = null;
+
+  setOnShiftRulesChangedHook(
+    hook: ((payload: ShiftRulesSyncPayload) => Promise<void> | void) | null,
+  ): void {
+    this.onShiftRulesChangedHook = hook;
+  }
+
+  private async emitShiftRulesSync(
+    department: string,
+    mode: 'REPLACE_ALL' | 'MEAL_CONFIG_ONLY',
+  ): Promise<void> {
+    if (!this.onShiftRulesChangedHook) return;
+    const dept = (department || 'BD').trim().toUpperCase() || 'BD';
+    const config = await this.repo.findMealConfig(dept);
+    const rules = mode === 'REPLACE_ALL' ? await this.repo.listByDepartment(dept) : undefined;
+    await this.onShiftRulesChangedHook({
+      departmentCode: dept,
+      mode,
+      mealConfig: config
+        ? {
+            extraLunchPerDay: config.extraLunchPerDay,
+            extraDinnerPerDay: config.extraDinnerPerDay,
+          }
+        : undefined,
+      rules: rules?.map((r) => ({
+        shiftCode: r.shiftCode,
+        category: r.category,
+        countsAsWork: r.countsAsWork,
+        workDaysWeight: r.workDaysWeight,
+        countsAsLunch: r.countsAsLunch,
+        countsAsDinner: r.countsAsDinner,
+        timesheetSymbol: r.timesheetSymbol,
+        leaveLedgerBucket: r.leaveLedgerBucket,
+        description: r.description,
+        sortOrder: r.sortOrder,
+        isActive: r.isActive,
+      })),
+      updatedAt: this.clock.now().toISOString(),
+    });
+  }
 
   constructor(
     private readonly db: AsyncDb,
@@ -145,6 +190,7 @@ export class ShiftRuleService {
       extraDinnerPerDay: number;
     },
     ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
   ): Promise<DepartmentMealConfig> {
     const dept = (input.department || 'BD').trim().toUpperCase() || 'BD';
     const { config: current } = await this.ensureSeeded(dept);
@@ -178,6 +224,9 @@ export class ShiftRuleService {
     });
 
     this.invalidateCache(dept);
+    if (!options?.fromExternalSync) {
+      await this.emitShiftRulesSync(dept, 'MEAL_CONFIG_ONLY');
+    }
     return updated;
   }
 
@@ -197,6 +246,7 @@ export class ShiftRuleService {
       isActive?: boolean;
     },
     ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
   ): Promise<DepartmentShiftRule> {
     const dept = (input.department || 'BD').trim().toUpperCase() || 'BD';
     await this.ensureSeeded(dept);
@@ -236,6 +286,9 @@ export class ShiftRuleService {
     });
 
     this.invalidateCache(dept);
+    if (!options?.fromExternalSync) {
+      await this.emitShiftRulesSync(dept, 'REPLACE_ALL');
+    }
     return rule;
   }
 
@@ -255,6 +308,7 @@ export class ShiftRuleService {
       isActive?: boolean;
     },
     ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
   ): Promise<DepartmentShiftRule> {
     const existing = await this.repo.findById(id);
     if (!existing) {
@@ -328,10 +382,17 @@ export class ShiftRuleService {
     });
 
     this.invalidateCache(existing.department);
+    if (!options?.fromExternalSync) {
+      await this.emitShiftRulesSync(existing.department, 'REPLACE_ALL');
+    }
     return updated;
   }
 
-  async deleteRule(id: string, ctx: ActorContext): Promise<{ deleted: true }> {
+  async deleteRule(
+    id: string,
+    ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
+  ): Promise<{ deleted: true }> {
     const existing = await this.repo.findById(id);
     if (!existing) {
       throw new NotFoundError('Không tìm thấy quy tắc mã ca.');
@@ -348,10 +409,17 @@ export class ShiftRuleService {
     });
 
     this.invalidateCache(existing.department);
+    if (!options?.fromExternalSync) {
+      await this.emitShiftRulesSync(existing.department, 'REPLACE_ALL');
+    }
     return { deleted: true };
   }
 
-  async resetDefaults(department: string, ctx: ActorContext): Promise<ShiftRulesBundleResponse> {
+  async resetDefaults(
+    department: string,
+    ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
+  ): Promise<ShiftRulesBundleResponse> {
     const dept = (department || 'BD').trim().toUpperCase() || 'BD';
     const now = this.clock.now().toISOString();
 
@@ -385,7 +453,111 @@ export class ShiftRuleService {
     });
 
     this.invalidateCache(dept);
+    if (!options?.fromExternalSync) {
+      await this.emitShiftRulesSync(dept, 'REPLACE_ALL');
+    }
     return this.getBundle(dept);
+  }
+
+  /**
+   * Applies inbound shift rules & meal config pushed from HRM_System without emitting back.
+   * Preserves Bot-only `timesheetSymbol` and `leaveLedgerBucket` when HRM omits them.
+   */
+  async applyExternalShiftRulesSync(
+    payload: ShiftRulesSyncPayload,
+    ctx: ActorContext,
+  ): Promise<{ rulesApplied: number; mealConfigUpdated: boolean }> {
+    const dept = (payload.departmentCode || 'BD').trim().toUpperCase() || 'BD';
+    const now = this.clock.now().toISOString();
+    let rulesApplied = 0;
+    let mealConfigUpdated = false;
+
+    await inAsyncTransaction(this.db, async () => {
+      if (payload.mealConfig) {
+        const existingCfg = await this.repo.findMealConfig(dept);
+        await this.repo.upsertMealConfig({
+          department: dept,
+          displayName: existingCfg?.displayName ?? this.defaultDisplayName(dept),
+          extraLunchPerDay: Math.max(0, Math.round(payload.mealConfig.extraLunchPerDay)),
+          extraDinnerPerDay: Math.max(0, Math.round(payload.mealConfig.extraDinnerPerDay)),
+          updatedBy: ctx.adminId,
+          updatedAt: now,
+        });
+        mealConfigUpdated = true;
+      }
+
+      if (payload.mode === 'REPLACE_ALL' && payload.rules && payload.rules.length > 0) {
+        const existingRules = await this.repo.listByDepartment(dept);
+        const existingByCompact = new Map<string, DepartmentShiftRule>();
+        for (const er of existingRules) {
+          existingByCompact.set(compactUpperCode(er.shiftCode), er);
+        }
+
+        const seenIds = new Set<string>();
+        for (const incoming of payload.rules) {
+          const cleanCode = normalizeShiftCode(incoming.shiftCode);
+          if (!cleanCode) continue;
+          const key = compactUpperCode(cleanCode);
+          const prev = existingByCompact.get(key);
+          const rule: DepartmentShiftRule = {
+            id: prev?.id ?? newId(),
+            department: dept,
+            shiftCode: cleanCode,
+            category: incoming.category,
+            countsAsWork: incoming.countsAsWork,
+            workDaysWeight: Math.round(incoming.workDaysWeight * 10) / 10,
+            countsAsLunch: incoming.countsAsLunch,
+            countsAsDinner: incoming.countsAsDinner,
+            timesheetSymbol:
+              incoming.timesheetSymbol !== undefined
+                ? (incoming.timesheetSymbol?.trim() || null)
+                : (prev?.timesheetSymbol ?? null),
+            leaveLedgerBucket:
+              incoming.leaveLedgerBucket !== undefined
+                ? (incoming.leaveLedgerBucket?.trim() || null)
+                : (prev?.leaveLedgerBucket ?? null),
+            description:
+              incoming.description !== undefined
+                ? (incoming.description?.trim() || null)
+                : (prev?.description ?? null),
+            sortOrder: incoming.sortOrder ?? prev?.sortOrder ?? 0,
+            isActive: incoming.isActive ?? prev?.isActive ?? true,
+            createdAt: prev?.createdAt ?? now,
+            updatedAt: now,
+          };
+
+          if (prev) {
+            await this.repo.update(rule);
+            seenIds.add(prev.id);
+          } else {
+            await this.repo.insert(rule);
+            seenIds.add(rule.id);
+          }
+          rulesApplied += 1;
+        }
+
+        for (const oldRule of existingRules) {
+          if (!seenIds.has(oldRule.id)) {
+            await this.repo.deleteById(oldRule.id);
+          }
+        }
+      }
+
+      await this.audit.record(
+        ctx,
+        AUDIT_ACTIONS.SHIFT_RULE_UPDATED,
+        { type: 'department_shift_rules', id: dept },
+        {
+          source: 'HRM_SYSTEM',
+          mode: payload.mode,
+          rulesApplied,
+          mealConfigUpdated,
+        },
+      );
+    });
+
+    this.invalidateCache(dept);
+    return { rulesApplied, mealConfigUpdated };
   }
 
   async simulate(input: {

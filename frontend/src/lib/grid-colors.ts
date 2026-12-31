@@ -37,6 +37,7 @@ export const BD_LEAVE_SHIFT_CODES = [
   { code: 'BH', desc: 'Nghỉ bảo hiểm' },
   { code: 'TS', desc: 'Nghỉ thai sản' },
   { code: 'NỐ', desc: 'Nghỉ ốm' },
+  { code: 'NCD', desc: 'Nghỉ chế độ' },
 ] as const;
 
 export function getScheduleCellClass(code: string): string {
@@ -51,6 +52,9 @@ export function getScheduleCellClass(code: string): string {
   if (up.startsWith('NB') || up === 'BT' || up === 'NBT') return 'bg-amber-200 text-amber-950 font-semibold';
   if (up === 'OL' || up === '1/2OL' || up === 'NKL' || up === '1/2NKL' || up === 'BH' || up === 'NBH' || up === 'TS' || up === 'NTS' || up === 'NỐ' || up === 'NO' || up === 'NCỐ') {
     return 'bg-rose-200 text-rose-950 font-semibold';
+  }
+  if (up === 'NCD' || up === '1/2NCD' || up === 'CĐ' || up === 'CD') {
+    return 'bg-purple-200 text-purple-950 font-bold';
   }
   if (up === '1/2A') return 'bg-orange-100 text-orange-950 font-semibold';
   if (up === 'G5-9') return 'bg-lime-100 text-lime-950 font-medium';
@@ -79,6 +83,9 @@ export function isScheduleWorkingCode(code: string): boolean {
     up === 'NỐ' ||
     up === 'NO' ||
     up === 'NCỐ' ||
+    up === 'NCD' ||
+    up === 'CĐ' ||
+    up === 'CD' ||
     up === 'NB' ||
     up.startsWith('NB-')
   ) {
@@ -90,7 +97,7 @@ export function isScheduleWorkingCode(code: string): boolean {
 export function isOffShiftCode(code: string): boolean {
   const up = code.trim().toUpperCase().replace(/\s+/g, '');
   if (!up) return false;
-  return !isScheduleWorkingCode(up) || up.startsWith('1/2NP') || up.startsWith('1/2P') || up.startsWith('1/2L') || up.startsWith('1/2OL') || up.startsWith('1/2NT');
+  return !isScheduleWorkingCode(up) || up.startsWith('1/2NP') || up.startsWith('1/2P') || up.startsWith('1/2L') || up.startsWith('1/2OL') || up.startsWith('1/2NT') || up.startsWith('1/2NCD');
 }
 
 export function getTimesheetCellClass(
@@ -116,8 +123,9 @@ export function getTimesheetCellClass(
   if (/^P(?:\s|$)/.test(v)) return 'bg-green-600 text-white font-bold';
   if (/^O(?:\s|$)/.test(v) && src === 'NT') return 'bg-emerald-600 text-white font-bold';
   if (/^O(?:\s|$)/.test(v)) return 'bg-rose-200 text-rose-950 font-semibold';
-  if (/^(?:L|1\/2L|BL)(?:\s|$)/.test(v)) return 'bg-sky-200 text-sky-950 font-bold';
-  if (/^(?:BT|B)(?:\s|$)/.test(v)) return 'bg-amber-200 text-amber-950 font-semibold';
+  if (/^(?:L|1\/2L|BL|1\/2BL)(?:\s|$)/.test(v)) return 'bg-sky-200 text-sky-950 font-bold';
+  if (/^(?:NCD|1\/2NCD|CĐ)(?:\s|$)/.test(v)) return 'bg-purple-200 text-purple-950 font-bold';
+  if (/^(?:BT|B|NBG)(?:\s|$)/.test(v)) return 'bg-amber-200 text-amber-950 font-semibold';
   if (/^-\d+(?:\.\d+)?\s+\+\d+(?:\.\d+)?/.test(v)) return 'bg-sky-100 text-sky-900 font-bold';
   if (/^\+\d/.test(v)) return 'bg-teal-100 text-teal-900 font-bold';
   if (/^-\d/.test(v)) return 'bg-amber-100 text-amber-900 font-bold';

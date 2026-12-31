@@ -77,6 +77,7 @@ export function computeReportOverview(requests: LeaveRequest[]): ReportOverviewS
       MATERNITY: 0,
       BUSINESS_TRIP: 0,
       HOLIDAY: 0,
+      REGIME: 0,
     },
   };
 

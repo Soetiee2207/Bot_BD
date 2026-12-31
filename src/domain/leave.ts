@@ -18,6 +18,7 @@ export const LEAVE_TYPES = [
   'MATERNITY',
   'BUSINESS_TRIP',
   'HOLIDAY',
+  'REGIME',
 ] as const;
 export type LeaveType = (typeof LEAVE_TYPES)[number];
 
@@ -47,6 +48,7 @@ export const LEAVE_TYPE_LABELS: Record<LeaveType, string> = {
   MATERNITY: 'Nghỉ thai sản',
   BUSINESS_TRIP: 'Công tác',
   HOLIDAY: 'Nghỉ lễ',
+  REGIME: 'Nghỉ chế độ',
 };
 
 export const LEAVE_TYPE_EXCEL_CODES: Record<LeaveType, string> = {
@@ -60,6 +62,7 @@ export const LEAVE_TYPE_EXCEL_CODES: Record<LeaveType, string> = {
   MATERNITY: 'TS',
   BUSINESS_TRIP: 'CT',
   HOLIDAY: 'L',
+  REGIME: 'NCD',
 };
 
 /** Formats compensatory hours cleanly without trailing `.0` (e.g. `4`, `2.5`). */
@@ -129,6 +132,7 @@ export const TYPES_NOT_REQUIRING_REASON: readonly LeaveType[] = [
   'HOLIDAY',
   'HOLIDAY_COMP',
   'WEEKLY_COMP',
+  'REGIME',
 ];
 /** Leave types for which a reason is mandatory. */
 export const TYPES_REQUIRING_REASON: readonly LeaveType[] = LEAVE_TYPES.filter(

@@ -838,6 +838,10 @@ export class OvertimeService {
       if (!emp) {
         throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
       }
+      if (this.hrmLocks) {
+        const todayIso = this.clock.now().toISOString().slice(0, 10);
+        await this.hrmLocks.assertOvertimePeriodUnlocked(emp.department?.trim() || 'BD', todayIso);
+      }
       const current = await this.overtimeRepo.getBalance(employeeId);
       if (current.availableHours + deltaHours < -0.001) {
         throw new ValidationError(

@@ -21,6 +21,18 @@ import { AUDIT_ACTIONS, type ActorContext, type AuditService } from './audit.ser
  * not confirmed them – carry-over is posted explicitly (CARRY_OVER).
  */
 export class LeaveBalanceService {
+  private onLimitsChangedHook:
+    | ((params: { employeeId: string; year: number; annualLimitDays: number }) => Promise<void> | void)
+    | null = null;
+
+  setOnLimitsChangedHook(
+    hook:
+      | ((params: { employeeId: string; year: number; annualLimitDays: number }) => Promise<void> | void)
+      | null,
+  ): void {
+    this.onLimitsChangedHook = hook;
+  }
+
   constructor(
     private readonly db: AsyncDb,
     private readonly balances: LeaveBalanceRepository,
@@ -81,6 +93,15 @@ export class LeaveBalanceService {
         after: { annualLimitUnits: annual, monthlyLimitUnits: monthly },
       });
       return this.requireSummary(employeeId, year);
+    }).then(async (summary) => {
+      if (input.annualLimitDays !== undefined && this.onLimitsChangedHook) {
+        await this.onLimitsChangedHook({
+          employeeId,
+          year,
+          annualLimitDays: input.annualLimitDays,
+        });
+      }
+      return summary;
     });
   }
 

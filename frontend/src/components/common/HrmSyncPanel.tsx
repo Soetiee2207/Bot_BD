@@ -82,6 +82,8 @@ export function HrmSyncPanel() {
     try {
       const res = await apiClient.post<{
         data: {
+          shiftRulesApplied: number;
+          employeesApplied: number;
           locksApplied: number;
           schedulesApplied: number;
           timesheetsApplied: number;
@@ -93,7 +95,7 @@ export function HrmSyncPanel() {
       }>('/integrations/hrm/reconcile', { from: fromDate, to: toDate });
       const d = res.data.data;
       toast.success(
-        `Đối soát hoàn tất: ${d.locksApplied} khóa, ${d.schedulesApplied} lịch, ${d.timesheetsApplied} công, ${d.overtimeApplied} tăng ca, ${d.leaveRequestsApplied} đơn nghỉ, ${d.leaveConfigsApplied} cấu hình phép${d.skippedLocked > 0 ? ` (bỏ qua ${d.skippedLocked} mục đang khóa)` : ''}.`,
+        `Đối soát hoàn tất: ${d.shiftRulesApplied} mã ca, ${d.employeesApplied} nhân sự, ${d.locksApplied} khóa, ${d.schedulesApplied} lịch, ${d.timesheetsApplied} công, ${d.overtimeApplied} tăng ca, ${d.leaveRequestsApplied} đơn nghỉ, ${d.leaveConfigsApplied} cấu hình phép${d.skippedLocked > 0 ? ` (bỏ qua ${d.skippedLocked} mục đang khóa)` : ''}.`,
       );
       await loadStatus();
     } catch (err) {

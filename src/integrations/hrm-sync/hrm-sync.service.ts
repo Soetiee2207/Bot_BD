@@ -1,5 +1,6 @@
 import { inAsyncTransaction, type AsyncDb } from '../../database/async-db.js';
-import type { SyncTopic } from '../../domain/entities.js';
+import type { Employee, SyncTopic } from '../../domain/entities.js';
+import { isCompHoursEnforced } from '../../domain/comp-hours-policy.js';
 import { getWorkScheduleWeekRangeForDate } from '../work-schedules/work-schedule.calendar.js';
 import { buildPeriodKey } from '../timesheets/timesheet.calendar.js';
 import type { EmployeeRepository } from '../../repositories/employee.repository.js';
@@ -7,13 +8,15 @@ import type { LeaveRequestRepository } from '../../repositories/leave-request.re
 import type { OvertimeRepository } from '../../repositories/overtime.repository.js';
 import type { SyncRepository } from '../../repositories/sync.repository.js';
 import type { ActorContext } from '../../services/audit.service.js';
+import type { EmployeeService } from '../../services/employee.service.js';
 import type { HrmLockService } from '../../services/hrm-lock.service.js';
 import type { LeaveBalanceService } from '../../services/leave-balance.service.js';
 import type { LeaveLedgerService } from '../../services/leave-ledger.service.js';
 import type { RealtimeBus } from '../../services/realtime.service.js';
+import type { ShiftRuleService } from '../../services/shift-rule.service.js';
 import type { TimesheetService } from '../../services/timesheet.service.js';
 import type { WorkScheduleService } from '../../services/work-schedule.service.js';
-import { isoWeekKey } from '../../domain/calendar.js';
+import { addDaysIso, isoWeekKey } from '../../domain/calendar.js';
 import { durationUnits, durationUnitsByYear } from '../../domain/leave.js';
 import type { Clock } from '../../shared/clock.js';
 import { LockedError } from '../../shared/errors.js';
@@ -21,18 +24,22 @@ import { newId } from '../../shared/ids.js';
 import { createLogger } from '../../shared/logger.js';
 import type { HrmSyncClient } from './hrm-sync.client.js';
 import {
+  employeesBatchPayloadSchema,
   isIgnoredEmployeeCode,
   leaveConfigBatchPayloadSchema,
   leaveRequestBatchPayloadSchema,
   lockEventPayloadSchema,
   mapHrmShiftCodeToBotLeaveType,
   overtimeBatchPayloadSchema,
+  shiftRulesPayloadSchema,
   timesheetBatchPayloadSchema,
   workScheduleBatchPayloadSchema,
+  type EmployeeSyncItemPayload,
   type LeaveConfigSyncItemPayload,
   type LeaveRequestSyncItemPayload,
   type LockEventPayload,
   type OvertimeSyncItemPayload,
+  type ShiftRulesSyncPayload,
   type SyncEventEnvelope,
   type TimesheetCellEventPayload,
   type WorkScheduleCellEventPayload,
@@ -65,6 +72,29 @@ export interface InboundEventResult {
   message?: string;
 }
 
+function normalizePersonNameKey(name: string | null | undefined): string {
+  if (!name) return '';
+  return name.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('vi-VN');
+}
+
+/**
+ * Strips Bot-only overtime/comp suffixes (`+2`, `-4`, `1/2P +2`, `P +2`, ...)
+ * into HRM_System's canonical manual timesheet symbol so inbound sync never throws.
+ */
+export function normalizeTimesheetSymbolForHrm(raw: string | undefined): string | undefined {
+  if (!raw) return raw;
+  const trimmed = raw.trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!trimmed) return trimmed;
+  if (/^\+\d+(?:\.\d+)?$/.test(trimmed)) return '+';
+  if (/^-\d+(?:\.\d+)?(?:\s+\+\d+(?:\.\d+)?)?$/.test(trimmed)) return 'NBG';
+  if (/^1\/2\s+\+\d+(?:\.\d+)?$/.test(trimmed)) return '1/2';
+  const stripped = trimmed.replace(/\s+[+-]\d+(?:\.\d+)?$/, '').trim();
+  if (stripped === 'B' || stripped === 'NB') return 'NBG';
+  if (stripped === 'CĐ' || stripped === 'CD') return 'NCD';
+  if (stripped === '1/2CĐ' || stripped === '1/2CD') return '1/2NCD';
+  return stripped || trimmed;
+}
+
 export class HrmSyncService {
   private readonly defaultDept: string;
 
@@ -83,8 +113,31 @@ export class HrmSyncService {
     private readonly leaveBalances?: LeaveBalanceService,
     private readonly leaveLedger?: LeaveLedgerService,
     private readonly db?: AsyncDb,
+    private readonly shiftRules?: ShiftRuleService,
+    private readonly employeeService?: EmployeeService,
   ) {
     this.defaultDept = config.departmentCode?.trim() || 'BD';
+  }
+
+  private async resolveEmployeeByCodeOrName(
+    employeeCode: string,
+    fullName?: string,
+  ): Promise<Employee | null> {
+    const byCode = await this.employees.findByCode(employeeCode.trim());
+    if (byCode) return byCode;
+    if (fullName?.trim()) {
+      const target = normalizePersonNameKey(fullName);
+      const all = await this.employees.listAll(false);
+      const matches = all.filter((e) => normalizePersonNameKey(e.fullName) === target);
+      if (matches.length === 1) {
+        syncLogger.warn(
+          { incomingCode: employeeCode, matchedCode: matches[0]!.employeeCode, fullName },
+          'HRM sync matched employee by normalized fullName (code mismatch)',
+        );
+        return matches[0]!;
+      }
+    }
+    return null;
   }
 
   isEnabled(): boolean {
@@ -124,7 +177,12 @@ export class HrmSyncService {
   }
 
   async enqueueTimesheetChanges(items: TimesheetCellEventPayload[]): Promise<void> {
-    const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
+    const filtered = items
+      .filter((it) => !isIgnoredEmployeeCode(it.employeeCode))
+      .map((it) => ({
+        ...it,
+        symbol: it.deleted ? it.symbol : normalizeTimesheetSymbolForHrm(it.symbol),
+      }));
     if (filtered.length === 0) return;
     await this.enqueueOutbound('TIMESHEET', { items: filtered });
   }
@@ -145,6 +203,16 @@ export class HrmSyncService {
     const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
     if (filtered.length === 0) return;
     await this.enqueueOutbound('LEAVE_CONFIG', { items: filtered });
+  }
+
+  async enqueueShiftRulesChange(payload: ShiftRulesSyncPayload): Promise<void> {
+    await this.enqueueOutbound('SHIFT_RULES', payload);
+  }
+
+  async enqueueEmployeeChanges(items: EmployeeSyncItemPayload[]): Promise<void> {
+    const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
+    if (filtered.length === 0) return;
+    await this.enqueueOutbound('EMPLOYEES', { items: filtered });
   }
 
   async flushOutbox(limit = 50): Promise<{ sent: number; failed: number; remaining: number }> {
@@ -217,7 +285,9 @@ export class HrmSyncService {
 
   async handleInboundEvents(events: SyncEventEnvelope[]): Promise<InboundEventResult[]> {
     const results: InboundEventResult[] = [];
-    const touchedTopics = new Set<'work_schedules' | 'timesheets' | 'overtime' | 'leave_requests' | 'leave_ledger'>();
+    const touchedTopics = new Set<
+      'work_schedules' | 'timesheets' | 'overtime' | 'leave_requests' | 'leave_ledger' | 'shift_rules' | 'employees'
+    >();
 
     for (const env of events) {
       const isNew = await this.syncRepo.tryRecordInboxEvent({
@@ -265,6 +335,24 @@ export class HrmSyncService {
         } else if (env.topic === 'LEAVE_CONFIG') {
           const appliedCount = await this.applyInboundLeaveConfig(env.payload);
           if (appliedCount > 0) touchedTopics.add('leave_ledger');
+          results.push({ eventId: env.eventId, topic: env.topic, status: 'APPLIED', appliedCount });
+        } else if (env.topic === 'SHIFT_RULES') {
+          const appliedCount = await this.applyInboundShiftRules(env.payload);
+          if (appliedCount > 0) {
+            touchedTopics.add('shift_rules');
+            touchedTopics.add('work_schedules');
+            touchedTopics.add('timesheets');
+            touchedTopics.add('leave_ledger');
+          }
+          results.push({ eventId: env.eventId, topic: env.topic, status: 'APPLIED', appliedCount });
+        } else if (env.topic === 'EMPLOYEES') {
+          const appliedCount = await this.applyInboundEmployees(env.payload);
+          if (appliedCount > 0) {
+            touchedTopics.add('employees');
+            touchedTopics.add('work_schedules');
+            touchedTopics.add('timesheets');
+            touchedTopics.add('leave_ledger');
+          }
           results.push({ eventId: env.eventId, topic: env.topic, status: 'APPLIED', appliedCount });
         } else {
           results.push({
@@ -349,7 +437,7 @@ export class HrmSyncService {
     let applied = 0;
     for (const item of items) {
       if (isIgnoredEmployeeCode(item.employeeCode)) continue;
-      const emp = await this.employees.findByCode(item.employeeCode);
+      const emp = await this.resolveEmployeeByCodeOrName(item.employeeCode, item.fullName);
       if (!emp) {
         syncLogger.warn({ employeeCode: item.employeeCode }, 'Skip inbound schedule sync: employee not found');
         continue;
@@ -379,7 +467,7 @@ export class HrmSyncService {
     let applied = 0;
     for (const item of items) {
       if (isIgnoredEmployeeCode(item.employeeCode)) continue;
-      const emp = await this.employees.findByCode(item.employeeCode);
+      const emp = await this.resolveEmployeeByCodeOrName(item.employeeCode, item.fullName);
       if (!emp) {
         syncLogger.warn({ employeeCode: item.employeeCode }, 'Skip inbound timesheet sync: employee not found');
         continue;
@@ -421,7 +509,7 @@ export class HrmSyncService {
 
     for (const item of items) {
       if (isIgnoredEmployeeCode(item.employeeCode)) continue;
-      const emp = await this.employees.findByCode(item.employeeCode);
+      const emp = await this.resolveEmployeeByCodeOrName(item.employeeCode, item.fullName);
       if (!emp) {
         syncLogger.warn({ employeeCode: item.employeeCode }, 'Skip inbound overtime sync: employee not found');
         continue;
@@ -558,6 +646,37 @@ export class HrmSyncService {
     return applied;
   }
 
+  private async syncCompHoursForLeave(params: {
+    employeeId: string;
+    leaveRequestId: string;
+    externalSyncId: string;
+    leaveType: string;
+    workDate: string;
+    compHours: number | null;
+    status: string;
+    deleted?: boolean;
+    nowIso: string;
+  }): Promise<void> {
+    if (!this.overtimeRepo) return;
+    const enforced = params.leaveType === 'COMPENSATORY' && isCompHoursEnforced(params.workDate);
+    const shouldDeduct = enforced && !params.deleted && params.status === 'APPROVED';
+    const targetDeduct = shouldDeduct ? Math.round(Math.max(0, params.compHours ?? 0) * 100) / 100 : 0;
+    const alreadyDeducted = await this.overtimeRepo.netDeductedForLeaveRequest(params.leaveRequestId);
+    const delta = Math.round((alreadyDeducted - targetDeduct) * 100) / 100;
+    if (Math.abs(delta) >= 0.001) {
+      await this.overtimeRepo.insertTransaction({
+        id: newId(),
+        employeeId: params.employeeId,
+        deltaHours: delta,
+        reason: `[SYNC:${params.externalSyncId}] ${delta < 0 ? 'Trừ' : 'Hoàn'} giờ nghỉ bù ${params.workDate} (đồng bộ từ HRM)`,
+        refOvertimeId: null,
+        refLeaveRequestId: params.leaveRequestId,
+        createdBy: null,
+        createdAt: params.nowIso,
+      });
+    }
+  }
+
   private async applyInboundLeaveRequest(rawPayload: unknown): Promise<number> {
     if (!this.leaveRequestsRepo) return 0;
     const { items } = leaveRequestBatchPayloadSchema.parse(rawPayload);
@@ -566,7 +685,7 @@ export class HrmSyncService {
 
     for (const item of items) {
       if (isIgnoredEmployeeCode(item.employeeCode)) continue;
-      const emp = await this.employees.findByCode(item.employeeCode);
+      const emp = await this.resolveEmployeeByCodeOrName(item.employeeCode, item.fullName);
       if (!emp) continue;
 
       await this.hrmLocks.assertDateRangeUnlockedForLeave(
@@ -589,21 +708,34 @@ export class HrmSyncService {
       if (item.deleted) {
         if (existing) {
           const runDelete = async () => {
-            if (existing.status === 'APPROVED' && existing.leaveType === 'ANNUAL' && this.leaveBalances) {
-              const perYear = durationUnitsByYear(existing.startDate, existing.endDate, existing.session);
+            if (existing!.status === 'APPROVED' && existing!.leaveType === 'ANNUAL' && this.leaveBalances) {
+              const perYear = durationUnitsByYear(existing!.startDate, existing!.endDate, existing!.session);
               for (const [year, units] of perYear) {
                 await this.leaveBalances.post(
-                  existing.employeeId,
+                  existing!.employeeId,
                   year,
                   'ADJUSTMENT',
                   units,
                   `[SYNC:${item.externalSyncId}] Hoàn phép do xóa đơn bên HRM`,
                   SYNC_SYSTEM_ACTOR,
-                  existing.id,
+                  existing!.id,
                 );
               }
             }
-            await this.leaveRequestsRepo!.softDelete(existing.id, nowIso);
+            if (existing!.leaveType === 'COMPENSATORY') {
+              await this.syncCompHoursForLeave({
+                employeeId: existing!.employeeId,
+                leaveRequestId: existing!.id,
+                externalSyncId: item.externalSyncId,
+                leaveType: existing!.leaveType,
+                workDate: existing!.startDate,
+                compHours: existing!.compHours,
+                status: 'CANCELLED',
+                deleted: true,
+                nowIso,
+              });
+            }
+            await this.leaveRequestsRepo!.softDelete(existing!.id, nowIso);
           };
           if (this.db) await inAsyncTransaction(this.db, runDelete);
           else await runDelete();
@@ -618,9 +750,11 @@ export class HrmSyncService {
       const session = item.session ?? mapped.session;
       const safeReason =
         item.reason?.trim() ||
-        (['WEEKLY', 'HOLIDAY', 'HOLIDAY_COMP', 'WEEKLY_COMP'].includes(leaveType)
+        (['WEEKLY', 'HOLIDAY', 'HOLIDAY_COMP', 'WEEKLY_COMP', 'REGIME'].includes(leaveType)
           ? null
           : 'Đồng bộ từ HRM_System');
+      const nextCompHours =
+        leaveType === 'COMPENSATORY' ? (item.compOffHours ?? (session === 'FULL_DAY' ? 8 : 4)) : null;
 
       if (!existing) {
         const units = durationUnits(item.workDate, item.workDate, session);
@@ -639,7 +773,7 @@ export class HrmSyncService {
           endDate: item.workDate,
           dayCount: 1,
           durationUnits: units,
-          compHours: leaveType === 'COMPENSATORY' ? (item.compOffHours ?? (session === 'FULL_DAY' ? 8 : 4)) : null,
+          compHours: nextCompHours,
           weekKey: leaveType === 'WEEKLY' ? isoWeekKey(item.workDate) : null,
           reason: safeReason,
           status: item.status,
@@ -669,6 +803,18 @@ export class HrmSyncService {
               );
             }
           }
+          if (created.leaveType === 'COMPENSATORY') {
+            await this.syncCompHoursForLeave({
+              employeeId: created.employeeId,
+              leaveRequestId: created.id,
+              externalSyncId: item.externalSyncId,
+              leaveType: created.leaveType,
+              workDate: created.startDate,
+              compHours: created.compHours,
+              status: created.status,
+              nowIso,
+            });
+          }
         };
         if (this.db) await inAsyncTransaction(this.db, runCreate);
         else await runCreate();
@@ -680,19 +826,110 @@ export class HrmSyncService {
         continue;
       }
 
+      // Multi-day split guard: if HRM updates a single day inside a multi-day Bot request with a different status
+      if (
+        existing.startDate !== existing.endDate &&
+        item.workDate >= existing.startDate &&
+        item.workDate <= existing.endDate &&
+        existing.status !== item.status &&
+        (item.workDate === existing.startDate || item.workDate === existing.endDate)
+      ) {
+        const trimmedStart = item.workDate === existing.startDate ? addDaysIso(existing.startDate, 1) : existing.startDate;
+        const trimmedEnd = item.workDate === existing.endDate ? addDaysIso(existing.endDate, -1) : existing.endDate;
+        const newDayCount =
+          Math.floor(
+            (Date.parse(`${trimmedEnd}T00:00:00Z`) - Date.parse(`${trimmedStart}T00:00:00Z`)) / 86_400_000,
+          ) + 1;
+        const runSplit = async () => {
+          await this.leaveRequestsRepo!.updateAdminFields({
+            id: existing!.id,
+            leaveType: existing!.leaveType,
+            session: existing!.session,
+            startDate: trimmedStart,
+            endDate: trimmedEnd,
+            dayCount: newDayCount,
+            durationUnits: durationUnits(trimmedStart, trimmedEnd, existing!.session),
+            compHours: existing!.compHours,
+            weekKey: existing!.weekKey,
+            reason: existing!.reason,
+            updatedAt: nowIso,
+          });
+          if (existing!.status === 'APPROVED' && existing!.leaveType === 'ANNUAL' && this.leaveBalances) {
+            const refundUnits = existing!.session === 'FULL_DAY' ? 2 : 1;
+            const y = Number(item.workDate.slice(0, 4));
+            await this.leaveBalances.post(
+              existing!.employeeId,
+              y,
+              'ADJUSTMENT',
+              refundUnits,
+              `[SYNC:${item.externalSyncId}] Hoàn 1 ngày tách từ đơn nhiều ngày bên HRM`,
+              SYNC_SYSTEM_ACTOR,
+              existing!.id,
+            );
+          }
+          const splitUnits = durationUnits(item.workDate, item.workDate, session);
+          const splitRecord = {
+            id: newId(),
+            employeeId: emp.id,
+            zaloGroupId: existing!.zaloGroupId,
+            zaloBotId: existing!.zaloBotId,
+            source: existing!.source,
+            sourceMessageId: null,
+            rawMessage: null,
+            leaveType,
+            session,
+            startDate: item.workDate,
+            endDate: item.workDate,
+            dayCount: 1,
+            durationUnits: splitUnits,
+            compHours: nextCompHours,
+            weekKey: leaveType === 'WEEKLY' ? isoWeekKey(item.workDate) : null,
+            reason: safeReason,
+            status: item.status,
+            decidedBy: existing!.decidedBy,
+            decidedAt: item.status === 'APPROVED' || item.status === 'REJECTED' ? nowIso : null,
+            rejectionReason: item.status === 'REJECTED' ? (item.reviewNote?.trim() || 'Từ chối từ HRM') : null,
+            cancelledBy: null,
+            cancelledAt: item.status === 'CANCELLED' ? nowIso : null,
+            cancelReason: item.status === 'CANCELLED' ? (item.reviewNote?.trim() || 'Hủy từ HRM') : null,
+            externalSyncId: item.externalSyncId,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await this.leaveRequestsRepo!.insert(splitRecord);
+          if (splitRecord.leaveType === 'COMPENSATORY') {
+            await this.syncCompHoursForLeave({
+              employeeId: splitRecord.employeeId,
+              leaveRequestId: splitRecord.id,
+              externalSyncId: item.externalSyncId,
+              leaveType: splitRecord.leaveType,
+              workDate: splitRecord.startDate,
+              compHours: splitRecord.compHours,
+              status: splitRecord.status,
+              nowIso,
+            });
+          }
+        };
+        if (this.db) await inAsyncTransaction(this.db, runSplit);
+        else await runSplit();
+        await this.workSchedules.scheduleLeaveSync(existing);
+        applied += 1;
+        continue;
+      }
+
       if (existing.status !== item.status) {
         const prevStatus = existing.status;
         let updated = existing;
         let didTransition = false;
         const runTransition = async () => {
           const transitioned = await this.leaveRequestsRepo!.transitionStatus({
-            id: existing.id,
-            expectedStatus: existing.status,
+            id: existing!.id,
+            expectedStatus: existing!.status,
             newStatus: item.status,
-            decidedBy: existing.decidedBy,
-            decidedAt: existing.decidedAt ?? nowIso,
+            decidedBy: existing!.decidedBy,
+            decidedAt: existing!.decidedAt ?? nowIso,
             rejectionReason:
-              item.status === 'REJECTED' ? (item.reviewNote?.trim() || 'Từ chối từ HRM') : existing.rejectionReason,
+              item.status === 'REJECTED' ? (item.reviewNote?.trim() || 'Từ chối từ HRM') : existing!.rejectionReason,
             cancelledBy: null,
             cancelledAt: item.status === 'CANCELLED' ? nowIso : null,
             cancelReason:
@@ -700,7 +937,7 @@ export class HrmSyncService {
           });
           if (!transitioned) return;
           didTransition = true;
-          updated = (await this.leaveRequestsRepo!.findById(existing.id))!;
+          updated = (await this.leaveRequestsRepo!.findById(existing!.id))!;
           if (prevStatus !== 'APPROVED' && item.status === 'APPROVED' && updated.leaveType === 'ANNUAL' && this.leaveBalances) {
             const perYear = durationUnitsByYear(updated.startDate, updated.endDate, updated.session);
             for (const [year, u] of perYear) {
@@ -728,6 +965,18 @@ export class HrmSyncService {
               );
             }
           }
+          if (updated.leaveType === 'COMPENSATORY' || prevStatus === 'APPROVED') {
+            await this.syncCompHoursForLeave({
+              employeeId: updated.employeeId,
+              leaveRequestId: updated.id,
+              externalSyncId: item.externalSyncId,
+              leaveType: updated.leaveType,
+              workDate: updated.startDate,
+              compHours: nextCompHours ?? updated.compHours,
+              status: item.status,
+              nowIso,
+            });
+          }
         };
         if (this.db) await inAsyncTransaction(this.db, runTransition);
         else await runTransition();
@@ -736,6 +985,51 @@ export class HrmSyncService {
           await this.workSchedules.scheduleLeaveSync(updated);
           applied += 1;
         }
+        continue;
+      }
+
+      // Same status — still sync changed shiftCode / compHours / reason on single-day requests
+      const fieldsChanged =
+        existing.startDate === existing.endDate &&
+        (existing.leaveType !== leaveType ||
+          existing.session !== session ||
+          (existing.compHours ?? null) !== (nextCompHours ?? null) ||
+          (existing.reason ?? null) !== safeReason);
+      if (fieldsChanged) {
+        const runFieldUpdate = async () => {
+          const newUnits = durationUnits(item.workDate, item.workDate, session);
+          await this.leaveRequestsRepo!.updateAdminFields({
+            id: existing!.id,
+            leaveType,
+            session,
+            startDate: item.workDate,
+            endDate: item.workDate,
+            dayCount: 1,
+            durationUnits: newUnits,
+            compHours: nextCompHours,
+            weekKey: leaveType === 'WEEKLY' ? isoWeekKey(item.workDate) : null,
+            reason: safeReason,
+            updatedAt: nowIso,
+          });
+          await this.syncCompHoursForLeave({
+            employeeId: existing!.employeeId,
+            leaveRequestId: existing!.id,
+            externalSyncId: item.externalSyncId,
+            leaveType,
+            workDate: item.workDate,
+            compHours: nextCompHours,
+            status: existing!.status,
+            nowIso,
+          });
+        };
+        if (this.db) await inAsyncTransaction(this.db, runFieldUpdate);
+        else await runFieldUpdate();
+        const refreshed = (await this.leaveRequestsRepo.findById(existing.id))!;
+        if (refreshed.status === 'APPROVED') {
+          await this.workSchedules.clearOverridesForLeave?.(refreshed);
+          await this.workSchedules.scheduleLeaveSync(refreshed);
+        }
+        applied += 1;
       }
     }
     return applied;
@@ -747,7 +1041,7 @@ export class HrmSyncService {
     let applied = 0;
     for (const item of items) {
       if (isIgnoredEmployeeCode(item.employeeCode)) continue;
-      const emp = await this.employees.findByCode(item.employeeCode);
+      const emp = await this.resolveEmployeeByCodeOrName(item.employeeCode, item.fullName);
       if (!emp) continue;
       await this.leaveLedger.updateConfig(
         emp.id,
@@ -768,6 +1062,102 @@ export class HrmSyncService {
     return applied;
   }
 
+  private async applyInboundShiftRules(rawPayload: unknown): Promise<number> {
+    if (!this.shiftRules) return 0;
+    const p = shiftRulesPayloadSchema.parse(rawPayload);
+    const res = await this.shiftRules.applyExternalShiftRulesSync(
+      { ...p, departmentCode: this.defaultDept },
+      SYNC_SYSTEM_ACTOR,
+    );
+    return res.rulesApplied + (res.mealConfigUpdated ? 1 : 0);
+  }
+
+  private async applyInboundEmployees(rawPayload: unknown): Promise<number> {
+    const { items } = employeesBatchPayloadSchema.parse(rawPayload);
+    const nowIso = this.clock.now().toISOString();
+    let applied = 0;
+
+    for (const item of items) {
+      if (isIgnoredEmployeeCode(item.employeeCode)) continue;
+      let existing: Employee | null = null;
+      if (item.previousEmployeeCode?.trim()) {
+        existing = await this.employees.findByCode(item.previousEmployeeCode.trim());
+      }
+      if (!existing) {
+        existing = await this.resolveEmployeeByCodeOrName(item.employeeCode, item.fullName);
+      }
+
+      if (item.deleted) {
+        if (existing && this.employeeService) {
+          await this.employeeService.delete(existing.id, SYNC_SYSTEM_ACTOR, {
+            fromExternalSync: true,
+          });
+          applied += 1;
+        }
+        continue;
+      }
+
+      if (!existing) {
+        if (this.employeeService) {
+          const created = await this.employeeService.create(
+            {
+              employeeCode: item.employeeCode.trim(),
+              fullName: item.fullName.trim(),
+              department: this.defaultDept,
+              position: item.position?.trim() || null,
+              teamName: item.teamName?.trim() || null,
+              phone: item.phone?.trim() || null,
+              isActive: item.isActive,
+              includeInLunch: item.includeInLunch ?? true,
+              includeInDinner: item.includeInDinner ?? true,
+            },
+            SYNC_SYSTEM_ACTOR,
+            { fromExternalSync: true },
+          );
+          if (item.contractDate && this.leaveLedger) {
+            await this.leaveLedger.updateConfig(
+              created.id,
+              { year: Number(nowIso.slice(0, 4)), contractDate: item.contractDate },
+              SYNC_SYSTEM_ACTOR,
+              { fromExternalSync: true },
+            );
+          }
+          applied += 1;
+        }
+        continue;
+      }
+
+      if (this.employeeService) {
+        await this.employeeService.update(
+          existing.id,
+          {
+            employeeCode: item.employeeCode.trim(),
+            fullName: item.fullName.trim(),
+            ...(item.position !== undefined ? { position: item.position?.trim() || null } : {}),
+            ...(item.teamName !== undefined ? { teamName: item.teamName?.trim() || null } : {}),
+            ...(item.phone !== undefined ? { phone: item.phone?.trim() || null } : {}),
+            ...(item.includeInLunch !== undefined ? { includeInLunch: item.includeInLunch } : {}),
+            ...(item.includeInDinner !== undefined ? { includeInDinner: item.includeInDinner } : {}),
+            isActive: item.isActive,
+          },
+          SYNC_SYSTEM_ACTOR,
+          { fromExternalSync: true },
+        );
+        if (item.contractDate !== undefined && this.leaveLedger) {
+          await this.leaveLedger.updateConfig(
+            existing.id,
+            { year: Number(nowIso.slice(0, 4)), contractDate: item.contractDate },
+            SYNC_SYSTEM_ACTOR,
+            { fromExternalSync: true },
+          );
+        }
+        applied += 1;
+      }
+    }
+
+    return applied;
+  }
+
   async getStatus() {
     const stats = await this.syncRepo.getOutboxStats();
     return {
@@ -780,6 +1170,8 @@ export class HrmSyncService {
   }
 
   async reconcileFromHrm(params: { from: string; to: string }): Promise<{
+    shiftRulesApplied: number;
+    employeesApplied: number;
     locksApplied: number;
     schedulesApplied: number;
     timesheetsApplied: number;
@@ -792,6 +1184,8 @@ export class HrmSyncService {
       throw new Error('Đồng bộ HRM chưa được bật hoặc thiếu cấu hình HRM_SYNC_BASE_URL / HRM_SYNC_SECRET.');
     }
     const snap = await this.client.fetchSnapshot(params);
+    let shiftRulesApplied = 0;
+    let employeesApplied = 0;
     let locksApplied = 0;
     let schedulesApplied = 0;
     let timesheetsApplied = 0;
@@ -800,6 +1194,32 @@ export class HrmSyncService {
     let leaveConfigsApplied = 0;
     let skippedLocked = 0;
 
+    // 1. Shift rules & meal config FIRST so all subsequent schedule/timesheet evaluations know custom codes (e.g. NCD)
+    if (this.shiftRules && ((snap.shiftRules && snap.shiftRules.length > 0) || snap.mealConfig)) {
+      const srRes = await this.shiftRules.applyExternalShiftRulesSync(
+        {
+          departmentCode: this.defaultDept,
+          mode: snap.shiftRules && snap.shiftRules.length > 0 ? 'REPLACE_ALL' : 'MEAL_CONFIG_ONLY',
+          mealConfig: snap.mealConfig
+            ? {
+                extraLunchPerDay: snap.mealConfig.extraLunchPerDay,
+                extraDinnerPerDay: snap.mealConfig.extraDinnerPerDay,
+              }
+            : undefined,
+          rules: snap.shiftRules,
+          updatedAt: this.clock.now().toISOString(),
+        },
+        SYNC_SYSTEM_ACTOR,
+      );
+      shiftRulesApplied = srRes.rulesApplied + (srRes.mealConfigUpdated ? 1 : 0);
+    }
+
+    // 2. Employees SECOND so new/renamed staff resolve properly for schedules/timesheets/leaves/overtime
+    if (snap.employees && snap.employees.length > 0) {
+      employeesApplied = await this.applyInboundEmployees({ items: snap.employees });
+    }
+
+    // 3. Locks
     for (const wl of snap.weekLocks) {
       const weekRange = getWorkScheduleWeekRangeForDate(wl.weekStart);
       await this.hrmLocks.setWeekLock(
@@ -842,9 +1262,10 @@ export class HrmSyncService {
       locksApplied += 1;
     }
 
+    // 4. Schedules (per-item lock skip)
     for (const item of snap.schedules) {
       if (isIgnoredEmployeeCode(item.employeeCode)) continue;
-      const emp = await this.employees.findByCode(item.employeeCode);
+      const emp = await this.resolveEmployeeByCodeOrName(item.employeeCode, item.fullName);
       if (!emp) continue;
       try {
         await this.workSchedules.setCellOverride(
@@ -869,9 +1290,10 @@ export class HrmSyncService {
       }
     }
 
+    // 5. Timesheets (per-item lock skip)
     for (const item of snap.timesheets) {
       if (isIgnoredEmployeeCode(item.employeeCode)) continue;
-      const emp = await this.employees.findByCode(item.employeeCode);
+      const emp = await this.resolveEmployeeByCodeOrName(item.employeeCode, item.fullName);
       if (!emp) continue;
       try {
         if (item.deleted || !item.symbol?.trim()) {
@@ -905,28 +1327,47 @@ export class HrmSyncService {
       }
     }
 
+    // 6. Overtime (per-item lock skip so 1 locked record never aborts the batch)
     if (snap.overtime && snap.overtime.length > 0) {
-      try {
-        overtimeApplied = await this.applyInboundOvertime({ items: snap.overtime });
-      } catch (err) {
-        if (err instanceof LockedError) skippedLocked += 1;
-        else throw err;
+      for (const otItem of snap.overtime) {
+        try {
+          overtimeApplied += await this.applyInboundOvertime({ items: [otItem] });
+        } catch (err) {
+          if (err instanceof LockedError) skippedLocked += 1;
+          else throw err;
+        }
       }
     }
+
+    // 7. Leave requests (per-item lock skip)
     if (snap.leaveRequests && snap.leaveRequests.length > 0) {
-      try {
-        leaveRequestsApplied = await this.applyInboundLeaveRequest({ items: snap.leaveRequests });
-      } catch (err) {
-        if (err instanceof LockedError) skippedLocked += 1;
-        else throw err;
+      for (const lrItem of snap.leaveRequests) {
+        try {
+          leaveRequestsApplied += await this.applyInboundLeaveRequest({ items: [lrItem] });
+        } catch (err) {
+          if (err instanceof LockedError) skippedLocked += 1;
+          else throw err;
+        }
       }
     }
+
+    // 8. Leave configs
     if (snap.leaveConfigs && snap.leaveConfigs.length > 0) {
       leaveConfigsApplied = await this.applyInboundLeaveConfig({ items: snap.leaveConfigs });
     }
 
-    this.realtime.publish(['work_schedules', 'timesheets', 'overtime', 'leave_requests', 'leave_ledger']);
+    this.realtime.publish([
+      'shift_rules',
+      'employees',
+      'work_schedules',
+      'timesheets',
+      'overtime',
+      'leave_requests',
+      'leave_ledger',
+    ]);
     return {
+      shiftRulesApplied,
+      employeesApplied,
       locksApplied,
       schedulesApplied,
       timesheetsApplied,

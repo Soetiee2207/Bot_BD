@@ -34,6 +34,7 @@ export interface EmployeeChangedEvent {
   action: 'CREATE' | 'UPDATE' | 'DELETE';
   employee: Employee;
   previous?: Employee;
+  fromExternalSync?: boolean;
 }
 
 function normalizePersonName(name: string): string {
@@ -64,7 +65,11 @@ export class EmployeeService {
   }
 
   /** Creates an employee and (optionally) its leave balance for a year, atomically. */
-  async create(rawInput: unknown, ctx: ActorContext): Promise<Employee> {
+  async create(
+    rawInput: unknown,
+    ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
+  ): Promise<Employee> {
     const input = parseOrThrow(employeeCreateSchema, rawInput);
     const employee = await inAsyncTransaction(this.db, async () => {
       await this.assertUniqueCode(input.employeeCode, null);
@@ -125,11 +130,16 @@ export class EmployeeService {
       }
       return employee;
     });
-    this.emitEmployeeChanged({ action: 'CREATE', employee });
+    this.emitEmployeeChanged({ action: 'CREATE', employee, fromExternalSync: options?.fromExternalSync });
     return employee;
   }
 
-  async update(id: string, rawInput: unknown, ctx: ActorContext): Promise<Employee> {
+  async update(
+    id: string,
+    rawInput: unknown,
+    ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
+  ): Promise<Employee> {
     const input = parseOrThrow(employeeUpdateSchema, rawInput);
     const { previous, updated } = await inAsyncTransaction(this.db, async () => {
       const current = await this.employees.findById(id);
@@ -207,7 +217,12 @@ export class EmployeeService {
       await this.audit.record(ctx, AUDIT_ACTIONS.EMPLOYEE_UPDATED, { type: 'employee', id }, { changes });
       return { previous: current, updated };
     });
-    this.emitEmployeeChanged({ action: 'UPDATE', employee: updated, previous });
+    this.emitEmployeeChanged({
+      action: 'UPDATE',
+      employee: updated,
+      previous,
+      fromExternalSync: options?.fromExternalSync,
+    });
     return updated;
   }
 
@@ -217,7 +232,11 @@ export class EmployeeService {
     return e;
   }
 
-  async delete(id: string, ctx: ActorContext): Promise<Employee> {
+  async delete(
+    id: string,
+    ctx: ActorContext,
+    options?: { fromExternalSync?: boolean },
+  ): Promise<Employee> {
     const deleted = await inAsyncTransaction(this.db, async () => {
       const current = await this.employees.findById(id);
       if (!current) throw new NotFoundError('Không tìm thấy nhân viên.', 'EMPLOYEE_NOT_FOUND');
@@ -232,7 +251,12 @@ export class EmployeeService {
       );
       return current;
     });
-    this.emitEmployeeChanged({ action: 'DELETE', employee: deleted, previous: deleted });
+    this.emitEmployeeChanged({
+      action: 'DELETE',
+      employee: deleted,
+      previous: deleted,
+      fromExternalSync: options?.fromExternalSync,
+    });
     return deleted;
   }
 

@@ -481,6 +481,8 @@ export const SYNC_TOPICS = [
   'OVERTIME',
   'LEAVE_REQUEST',
   'LEAVE_CONFIG',
+  'SHIFT_RULES',
+  'EMPLOYEES',
 ] as const;
 export type SyncTopic = (typeof SYNC_TOPICS)[number];
 

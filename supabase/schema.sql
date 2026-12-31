@@ -181,7 +181,7 @@ CREATE TABLE IF NOT EXISTS leave_requests (
   raw_message       TEXT,
   leave_type        TEXT NOT NULL CHECK (leave_type IN (
     'WEEKLY', 'ANNUAL', 'UNPAID', 'COMPENSATORY', 'HOLIDAY_COMP',
-    'WEEKLY_COMP', 'INSURANCE', 'MATERNITY', 'BUSINESS_TRIP', 'HOLIDAY'
+    'WEEKLY_COMP', 'INSURANCE', 'MATERNITY', 'BUSINESS_TRIP', 'HOLIDAY', 'REGIME'
   )),
   session           TEXT NOT NULL CHECK (session IN ('MORNING', 'AFTERNOON', 'FULL_DAY')),
   start_date        TEXT NOT NULL,
@@ -208,7 +208,7 @@ CREATE TABLE IF NOT EXISTS leave_requests (
   CHECK (duration_units = day_count * (CASE session WHEN 'FULL_DAY' THEN 2 ELSE 1 END)),
   CHECK (leave_type <> 'WEEKLY' OR (start_date = end_date AND week_key IS NOT NULL)),
   CHECK (leave_type = 'WEEKLY' OR week_key IS NULL),
-  CHECK (leave_type IN ('WEEKLY', 'HOLIDAY', 'HOLIDAY_COMP', 'WEEKLY_COMP')
+  CHECK (leave_type IN ('WEEKLY', 'HOLIDAY', 'HOLIDAY_COMP', 'WEEKLY_COMP', 'REGIME')
          OR (reason IS NOT NULL AND length(trim(reason)) > 0)),
   CHECK (status NOT IN ('APPROVED', 'REJECTED') OR decided_at IS NOT NULL),
   CHECK (status <> 'REJECTED' OR (rejection_reason IS NOT NULL AND length(trim(rejection_reason)) > 0))
@@ -713,9 +713,7 @@ CREATE INDEX IF NOT EXISTS idx_overtime_period_locks_dept_ym
 CREATE TABLE IF NOT EXISTS sync_outbox_events (
   id            TEXT PRIMARY KEY,
   event_id      TEXT NOT NULL UNIQUE,
-  topic         TEXT NOT NULL CHECK (topic IN (
-    'LOCKS', 'WORK_SCHEDULE', 'TIMESHEET', 'OVERTIME', 'LEAVE_REQUEST', 'LEAVE_CONFIG'
-  )),
+  topic         TEXT NOT NULL CHECK (length(trim(topic)) > 0),
   payload_json  TEXT NOT NULL,
   status        TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN (
     'PENDING', 'PROCESSING', 'SENT', 'FAILED', 'DEAD_LETTER'
@@ -733,9 +731,7 @@ CREATE INDEX IF NOT EXISTS idx_sync_outbox_status_retry
 CREATE TABLE IF NOT EXISTS sync_inbox_events (
   event_id    TEXT PRIMARY KEY,
   origin      TEXT NOT NULL CHECK (origin IN ('BOT_BAODUONG', 'HRM_SYSTEM')),
-  topic       TEXT NOT NULL CHECK (topic IN (
-    'LOCKS', 'WORK_SCHEDULE', 'TIMESHEET', 'OVERTIME', 'LEAVE_REQUEST', 'LEAVE_CONFIG'
-  )),
+  topic       TEXT NOT NULL CHECK (length(trim(topic)) > 0),
   received_at TEXT NOT NULL
 );
 

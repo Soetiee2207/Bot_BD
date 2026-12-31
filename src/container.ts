@@ -427,7 +427,7 @@ export function createContainer(
     timesheets.scheduleDateRangeSync(department, startDate, endDate);
     workReportsService.scheduleSyncForDateRange(startDate, endDate);
   });
-  // 4) Employee created/updated/deleted -> sync WorkSchedule, Timesheet, and Daily Work Report / Plan
+  // 4) Employee created/updated/deleted -> sync WorkSchedule, Timesheet, Daily Work Report / Plan, and HRM_System
   employees.setOnEmployeeChangedHook((evt) => {
     const depts = new Set<string>();
     if (evt.employee.department?.trim()) depts.add(evt.employee.department.trim());
@@ -443,6 +443,30 @@ export function createContainer(
     const todayIso = todayIn(config.businessTimezone, clock.now());
     const tomorrowIso = addDaysIso(todayIso, 1);
     workReportsService.scheduleSyncForDateRange(todayIso, tomorrowIso);
+
+    if (!evt.fromExternalSync) {
+      const emp = evt.employee;
+      void hrmSync
+        .enqueueEmployeeChanges([
+          {
+            employeeCode: emp.employeeCode,
+            previousEmployeeCode:
+              evt.previous && evt.previous.employeeCode !== emp.employeeCode
+                ? evt.previous.employeeCode
+                : null,
+            fullName: emp.fullName,
+            position: emp.position,
+            teamName: emp.teamName,
+            phone: emp.phone,
+            includeInLunch: emp.includeInLunch ?? true,
+            includeInDinner: emp.includeInDinner ?? true,
+            isActive: emp.isActive,
+            deleted: evt.action === 'DELETE',
+            updatedAt: emp.updatedAt,
+          },
+        ])
+        .catch(() => undefined);
+    }
   });
   const zaloGroups = new ZaloGroupService(db, zaloGroupsRepo, audit, clock, zaloBotsRepo);
 
@@ -757,6 +781,8 @@ export function createContainer(
     balances,
     leaveLedger,
     db,
+    shiftRules,
+    employees,
   );
   const hrmSyncWorker = new HrmSyncWorker(hrmSync, 5_000);
 
@@ -769,6 +795,14 @@ export function createContainer(
   leaveRequests.setOnHrmSyncHook((items) => hrmSync.enqueueLeaveRequestChanges(items));
   approvals.setOnHrmSyncHook((items) => hrmSync.enqueueLeaveRequestChanges(items));
   leaveLedger.setOnConfigChangedHook((item) => hrmSync.enqueueLeaveConfigChanges([item]));
+  shiftRules.setOnShiftRulesChangedHook((payload) => hrmSync.enqueueShiftRulesChange(payload));
+  balances.setOnLimitsChangedHook(async ({ employeeId, year, annualLimitDays }) => {
+    await leaveLedger.updateConfig(
+      employeeId,
+      { year, annualEntitlementDays: annualLimitDays },
+      { actorType: 'SYSTEM', adminId: null, ipAddress: null, role: 'SUPER_ADMIN' },
+    );
+  });
 
   const bootstrapDefaultBot = async (): Promise<ZaloBot | null> => {
     const bot = await bootstrapDefaultBotFromEnv(db, zaloBotsRepo, zaloGroupsRepo, config, clock);

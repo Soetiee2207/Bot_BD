@@ -2,6 +2,7 @@ import ExcelJS from 'exceljs';
 import type { AsyncDb } from '../database/async-db.js';
 import type { LeaveLedgerConfig } from '../domain/entities.js';
 import { formatLeaveExcelSymbol } from '../domain/leave.js';
+import { calculateEmployeeLeaveLedger } from '../domain/leave-ledger.js';
 import {
   addEvaluatedShiftToLeaveLedger,
   evaluateShift,
@@ -39,6 +40,7 @@ export interface LeaveLedgerCounters {
   BH: number;
   TS: number;
   NO: number;
+  NCO?: number;
 }
 
 export interface LeaveLedgerRowDto {
@@ -311,20 +313,29 @@ export class LeaveLedgerService {
 
     const rows: LeaveLedgerRowDto[] = orderedEmps.map((emp) => {
       const cfg = configsMap.get(emp.id);
-      const annualEntitlementDays = cfg?.annualEntitlementDays ?? 12;
-      const seniorityDays =
-        cfg?.seniorityDaysOverride !== null && cfg?.seniorityDaysOverride !== undefined
-          ? cfg.seniorityDaysOverride
-          : this.computeSeniorityDays(cfg?.contractDate ?? null, year);
-      const carryOverDays = cfg?.carryOverDays ?? 0;
-      const carryOverExpiryDate = cfg?.carryOverExpiryDate ?? `${year}-03-31`;
-      const totalEntitlementDays = round1(annualEntitlementDays + seniorityDays + carryOverDays);
-
       const dayEntries = empDayMap.get(emp.id) ?? new Map<string, LeaveLedgerDayEntry>();
+      const entryInputs = Array.from(dayEntries.entries()).map(([workDate, entry]) => ({
+        workDate,
+        shiftCode: entry.shiftCode,
+        note: entry.note,
+      }));
+
+      const calc = calculateEmployeeLeaveLedger(
+        {
+          year,
+          contractDateYMD: cfg?.contractDate ?? null,
+          annualEntitlement: cfg?.annualEntitlementDays ?? null,
+          seniorityDaysOverride: cfg?.seniorityDaysOverride ?? null,
+          carryOverDays: cfg?.carryOverDays ?? 0,
+          carryOverExpiryDateYMD: cfg?.carryOverExpiryDate ?? `${year}-03-31`,
+          asOfDateYMD: `${year}-12-31`,
+        },
+        entryInputs,
+      );
+
       const monthDays: Record<string, LeaveLedgerDayEntry> = {};
       const monthCounters = emptyCounters();
       const ytdUpToMonthCounters = emptyCounters();
-      const monthlyTn = Array<number>(12).fill(0);
 
       for (const [dateIso, entry] of dayEntries) {
         const mNum = Number(dateIso.slice(5, 7));
@@ -344,23 +355,16 @@ export class LeaveLedgerService {
           if (activeShiftRules) addEvaluatedShiftToLeaveLedger(ytdUpToMonthCounters, ev);
           else addCodeToCounters(ytdUpToMonthCounters, entry.shiftCode);
         }
-
-        if (ev.leaveLedgerBucket === 'TN' && ev.leaveLedgerWeight > 0) {
-          monthlyTn[mNum - 1] = (monthlyTn[mNum - 1] ?? 0) + ev.leaveLedgerWeight;
-        }
       }
 
-      // Compute carry-over expiry after month 3 (or configured expiry date)
-      let cumulative = 0;
-      const monthlyBreakdown = monthlyTn.map((tn, idx) => {
-        cumulative = round1(cumulative + tn);
-        const remaining = round1(totalEntitlementDays - cumulative);
-        return { month: idx + 1, tn: round1(tn), cumulativeTn: cumulative, remaining };
-      });
-
-      const remainingEndOfMonth = round1(totalEntitlementDays - ytdUpToMonthCounters.TN);
-      const totalYearTn = monthlyBreakdown[11]?.cumulativeTn ?? 0;
-      const remainingEndOfYear = round1(totalEntitlementDays - totalYearTn);
+      const selSnap = calc.months[month - 1]!;
+      const decSnap = calc.months[11]!;
+      const monthlyBreakdown = calc.months.map((ms) => ({
+        month: ms.month,
+        tn: ms.usedAnnualInMonth,
+        cumulativeTn: ms.cumulativeUsedAnnual,
+        remaining: ms.availableEndOfMonth,
+      }));
 
       return {
         employeeId: emp.id,
@@ -370,22 +374,24 @@ export class LeaveLedgerService {
         position: emp.position,
         isActive: emp.isActive,
         contractDate: cfg?.contractDate ?? null,
-        annualEntitlementDays,
-        seniorityDays,
-        carryOverDays,
-        carryOverExpiryDate,
-        totalEntitlementDays,
+        annualEntitlementDays: calc.annualEntitlement,
+        seniorityDays: calc.seniorityDays,
+        carryOverDays: calc.carryOverDays,
+        carryOverExpiryDate: calc.carryOverExpiryDateYMD,
+        totalEntitlementDays: calc.totalEntitlement,
         notes: cfg?.notes ?? null,
         monthDays,
         monthSummary: {
           ...monthCounters,
-          remainingEndOfMonth,
-          isOverdrawn: remainingEndOfMonth < 0,
+          NCO: selSnap.counts.NCO,
+          remainingEndOfMonth: selSnap.availableEndOfMonth,
+          isOverdrawn: selSnap.isOverdrawn,
         },
         ytdSummary: {
           ...ytdUpToMonthCounters,
-          remainingEndOfYear,
-          isOverdrawn: remainingEndOfYear < 0,
+          NCO: calc.ytdTotals.NCO,
+          remainingEndOfYear: decSnap.fullYearRemainingEndOfMonth,
+          isOverdrawn: decSnap.isOverdrawn,
         },
         monthlyBreakdown,
       };
@@ -518,6 +524,25 @@ export class LeaveLedgerService {
         record.updatedAt,
       ],
     );
+
+    // Keep Bot leave_balances annual limit aligned with leave_ledger_configs (for Zalo lookup)
+    if (payload.annualEntitlementDays !== undefined || payload.seniorityDaysOverride !== undefined) {
+      try {
+        const seniority =
+          record.seniorityDaysOverride !== null && record.seniorityDaysOverride !== undefined
+            ? record.seniorityDaysOverride
+            : this.computeSeniorityDays(record.contractDate, record.year);
+        const annualUnits = Math.round((record.annualEntitlementDays + seniority) * 2);
+        await this.db.execute(
+          `UPDATE leave_balances
+           SET annual_limit_units = ?, updated_at = ?
+           WHERE employee_id = ? AND year = ?`,
+          [annualUnits, now, employeeId, record.year],
+        );
+      } catch {
+        // Non-fatal if leave_balances row does not exist yet for that year
+      }
+    }
 
     await this.audit.record(
       ctx,

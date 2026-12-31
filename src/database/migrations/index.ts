@@ -31,6 +31,7 @@ import { MIGRATION_028_SQL } from './028_relax_leave_reason_check.js';
 import { MIGRATION_029_SQL } from './029_cancelled_status_and_interactive_grids.js';
 import { MIGRATION_030_SQL } from './030_shift_formula_and_meals.js';
 import { MIGRATION_031_SQL } from './031_hrm_sync_and_locks.js';
+import { MIGRATION_032_SQL } from './032_extend_sync_topics.js';
 
 export interface Migration {
   version: number;
@@ -72,6 +73,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 29, name: 'cancelled_status_and_interactive_grids', sql: MIGRATION_029_SQL, disableForeignKeys: true },
   { version: 30, name: 'shift_formula_and_meals', sql: MIGRATION_030_SQL },
   { version: 31, name: 'hrm_sync_and_locks', sql: MIGRATION_031_SQL },
+  { version: 32, name: 'extend_sync_topics', sql: MIGRATION_032_SQL, disableForeignKeys: true },
 ];
 
 export interface MigrationResult {

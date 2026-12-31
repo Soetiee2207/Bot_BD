@@ -24,6 +24,8 @@ describe('Phase 2: Bidirectional HRM Sync (LOCKS, WORK_SCHEDULE, TIMESHEET)', ()
         },
       },
     });
+    // Admin employee mutation MUST NOT enqueue outbox; clear setup EMPLOYEES event for emp 2056 first
+    await ctx.container.db.execute("DELETE FROM sync_outbox_events WHERE topic = 'EMPLOYEES'");
     const app = await buildApp(ctx.container);
     try {
       const noHeader = await app.inject({
@@ -86,6 +88,8 @@ describe('Phase 2: Bidirectional HRM Sync (LOCKS, WORK_SCHEDULE, TIMESHEET)', ()
       superAdmin,
     );
 
+    // Admin employee mutation MUST NOT enqueue outbox; clear setup EMPLOYEES event for emp 2056 first
+    await ctx.container.db.execute("DELETE FROM sync_outbox_events WHERE topic = 'EMPLOYEES'");
     const app = await buildApp(ctx.container);
     try {
       // 1. Inbound WEEK lock from HRM (using weekStart='2026-12-28' which HRM calls 2027 W1 and ISO calls 2026-W53)
@@ -279,6 +283,9 @@ describe('Phase 2: Bidirectional HRM Sync (LOCKS, WORK_SCHEDULE, TIMESHEET)', ()
       { employeeCode: 'Admin', fullName: 'Nguyễn Nhật Minh', department: 'BD', position: 'Admin' },
       superAdmin,
     );
+    // Clear the setup EMPLOYEES event for regular employee 2057 so we strictly assert Admin is ignored
+    await new Promise((r) => setTimeout(r, 20));
+    await ctx.container.db.execute("DELETE FROM sync_outbox_events WHERE topic = 'EMPLOYEES'");
 
     await ctx.container.services.workSchedules.setCellOverride(
       { department: 'BD', employeeId: adminEmp.id, workDate: '2026-11-25', shiftCode: 'HC' },

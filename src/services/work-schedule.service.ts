@@ -1348,6 +1348,7 @@ export class WorkScheduleService {
 
     const now = this.clock.now().toISOString();
     let affected = 0;
+    const changedEvents: WorkScheduleCellEventPayload[] = [];
 
     if (params.mode === 'CLEAR_ROW') {
       affected = await this.workSchedules.deleteCellOverridesForRange(
@@ -1356,6 +1357,16 @@ export class WorkScheduleService {
         weekRange.weekEnd,
         emp.id,
       );
+      for (const d of weekRange.dates) {
+        changedEvents.push({
+          employeeCode: emp.employeeCode,
+          fullName: emp.fullName,
+          workDate: d,
+          shiftCode: '',
+          deleted: true,
+          updatedAt: now,
+        });
+      }
     } else if (params.mode === 'FILL_SHIFT_PATTERN') {
       const shiftCode = (params.workShiftCode || 'HC').trim();
       await inAsyncTransaction(this.db, async () => {
@@ -1373,6 +1384,14 @@ export class WorkScheduleService {
             createdAt: now,
             updatedAt: now,
           });
+          changedEvents.push({
+            employeeCode: emp.employeeCode,
+            fullName: emp.fullName,
+            workDate: d,
+            shiftCode: code,
+            cellNote: null,
+            updatedAt: now,
+          });
           affected += 1;
         }
       });
@@ -1386,15 +1405,24 @@ export class WorkScheduleService {
           for (let i = 0; i < 7; i += 1) {
             const code = prevRow.cells[i]?.effectiveValue?.trim() ?? '';
             if (!code) continue;
+            const d = weekRange.dates[i]!;
             await this.workSchedules.upsertCellOverride({
               id: newId(),
               department: dept,
               employeeId: emp.id,
-              workDate: weekRange.dates[i]!,
+              workDate: d,
               shiftCode: code,
               cellNote: null,
               updatedBy: ctx.adminId,
               createdAt: now,
+              updatedAt: now,
+            });
+            changedEvents.push({
+              employeeCode: emp.employeeCode,
+              fullName: emp.fullName,
+              workDate: d,
+              shiftCode: code,
+              cellNote: null,
               updatedAt: now,
             });
             affected += 1;
@@ -1409,6 +1437,9 @@ export class WorkScheduleService {
       { type: 'work_schedule_row', id: `${dept}:${weekRange.weekKey}:${emp.employeeCode}` },
       { department: dept, weekKey: weekRange.weekKey, mode: params.mode, affected },
     );
+    if (this.onCellChangesHook && changedEvents.length > 0) {
+      await this.onCellChangesHook(changedEvents);
+    }
     this.onScheduleRangeChangedHook?.(dept, weekRange.weekStart, weekRange.weekEnd);
     return { affected };
   }
@@ -1427,13 +1458,32 @@ export class WorkScheduleService {
 
     let affected = 0;
     const now = this.clock.now().toISOString();
+    const changedEvents: WorkScheduleCellEventPayload[] = [];
 
     if (params.mode === 'CLEAR_WEEK') {
+      const existingOverrides = await this.workSchedules.listCellOverridesForRange(
+        dept,
+        weekRange.weekStart,
+        weekRange.weekEnd,
+      );
+      const empMap = await this.employees.findByIds(existingOverrides.map((o) => o.employeeId));
       affected = await this.workSchedules.deleteCellOverridesForRange(
         dept,
         weekRange.weekStart,
         weekRange.weekEnd,
       );
+      for (const ov of existingOverrides) {
+        const emp = empMap.get(ov.employeeId);
+        if (!emp) continue;
+        changedEvents.push({
+          employeeCode: emp.employeeCode,
+          fullName: emp.fullName,
+          workDate: ov.workDate,
+          shiftCode: '',
+          deleted: true,
+          updatedAt: now,
+        });
+      }
     } else if (params.mode === 'COPY_PREVIOUS_WEEK') {
       const prevDate = addDaysIso(weekRange.weekStart, -7);
       const prevView = await this.getWeekView({ department: dept, date: prevDate });
@@ -1443,15 +1493,26 @@ export class WorkScheduleService {
           for (let i = 0; i < 7; i += 1) {
             const cell = r.cells[i];
             if (!cell || !cell.effectiveValue.trim()) continue;
+            const d = weekRange.dates[i]!;
+            const code = cell.effectiveValue.trim();
+            const note = cell.cellNote ?? null;
             await this.workSchedules.upsertCellOverride({
               id: newId(),
               department: dept,
               employeeId: r.employeeId,
-              workDate: weekRange.dates[i]!,
-              shiftCode: cell.effectiveValue.trim(),
-              cellNote: cell.cellNote ?? null,
+              workDate: d,
+              shiftCode: code,
+              cellNote: note,
               updatedBy: ctx.adminId,
               createdAt: now,
+              updatedAt: now,
+            });
+            changedEvents.push({
+              employeeCode: r.employeeCode,
+              fullName: r.fullName,
+              workDate: d,
+              shiftCode: code,
+              cellNote: note,
               updatedAt: now,
             });
             affected += 1;
@@ -1466,6 +1527,9 @@ export class WorkScheduleService {
       { type: 'work_schedule_week', id: `${dept}:${weekRange.weekKey}` },
       { department: dept, weekKey: weekRange.weekKey, mode: params.mode, affected },
     );
+    if (this.onCellChangesHook && changedEvents.length > 0) {
+      await this.onCellChangesHook(changedEvents);
+    }
     this.onScheduleRangeChangedHook?.(dept, weekRange.weekStart, weekRange.weekEnd);
     return { affected };
   }
@@ -1578,6 +1642,7 @@ export class WorkScheduleService {
     let updatedCells = 0;
     let matchedEmployees = 0;
     const unmatchedNames: string[] = [];
+    const changedEvents: WorkScheduleCellEventPayload[] = [];
 
     await inAsyncTransaction(this.db, async () => {
       for (const row of parsed.rows) {
@@ -1598,15 +1663,24 @@ export class WorkScheduleService {
             : weekRange.dates[i]!;
           const code = (row.defaultShifts[i]?.value ?? '').trim();
           if (!code) continue;
+          const note = row.defaultNote || null;
           await this.workSchedules.upsertCellOverride({
             id: newId(),
             department: dept,
             employeeId: emp.id,
             workDate: dateIso,
             shiftCode: code,
-            cellNote: row.defaultNote || null,
+            cellNote: note,
             updatedBy: ctx.adminId,
             createdAt: now,
+            updatedAt: now,
+          });
+          changedEvents.push({
+            employeeCode: emp.employeeCode,
+            fullName: emp.fullName,
+            workDate: dateIso,
+            shiftCode: code,
+            cellNote: note,
             updatedAt: now,
           });
           updatedCells += 1;
@@ -1628,6 +1702,9 @@ export class WorkScheduleService {
     );
     });
 
+    if (this.onCellChangesHook && changedEvents.length > 0) {
+      await this.onCellChangesHook(changedEvents);
+    }
     await this.syncWeekCopy(dept, weekRange.weekKey, ctx).catch((err) => {
       workScheduleLogger.warn({ err, weekKey: weekRange.weekKey }, 'Failed to regenerate week copy after import');
     });

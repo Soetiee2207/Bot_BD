@@ -126,8 +126,13 @@ describe('Phase 4: Bidirectional LEAVE_REQUEST & LEAVE_CONFIG Sync', () => {
       expect(Number(cfgRows[0]!.carry_over_days)).toBe(2);
       expect(cfgRows[0]!.notes).toBe('Cấu hình phép 2027');
 
-      // Zero outbound echo / sync loop!
-      expect((await ctx.container.repositories.sync.getOutboxStats()).PENDING).toBe(0);
+      // Zero outbound echo / sync loop (ignore setup EMPLOYEES event for emp 2056)!
+      const nonEmpPending = (
+        await ctx.container.db.queryOne<{ c: number }>(
+          "SELECT COUNT(*) AS c FROM sync_outbox_events WHERE status = 'PENDING' AND topic <> 'EMPLOYEES'",
+        )
+      )?.c;
+      expect(Number(nonEmpPending ?? 0)).toBe(0);
 
       // 4. Outbound check: creating a local leave request enqueues LEAVE_REQUEST event
       await ctx.container.services.leaveRequests.create(
@@ -142,7 +147,12 @@ describe('Phase 4: Bidirectional LEAVE_REQUEST & LEAVE_CONFIG Sync', () => {
         },
         superAdmin,
       );
-      expect((await ctx.container.repositories.sync.getOutboxStats()).PENDING).toBe(1);
+      const lrPending = (
+        await ctx.container.db.queryOne<{ c: number }>(
+          "SELECT COUNT(*) AS c FROM sync_outbox_events WHERE status = 'PENDING' AND topic = 'LEAVE_REQUEST'",
+        )
+      )?.c;
+      expect(Number(lrPending ?? 0)).toBe(1);
     } finally {
       await app.close();
     }

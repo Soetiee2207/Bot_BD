@@ -10,6 +10,8 @@ export const SYNC_TOPIC_SCHEMA = z.enum([
   'OVERTIME',
   'LEAVE_REQUEST',
   'LEAVE_CONFIG',
+  'SHIFT_RULES',
+  'EMPLOYEES',
 ]);
 export type SyncTopicType = z.infer<typeof SYNC_TOPIC_SCHEMA>;
 
@@ -159,6 +161,7 @@ export const leaveRequestSyncItemSchema = z.object({
       'MATERNITY',
       'BUSINESS_TRIP',
       'HOLIDAY',
+      'REGIME',
     ])
     .optional(),
   session: z.enum(['MORNING', 'AFTERNOON', 'FULL_DAY']).optional(),
@@ -193,6 +196,66 @@ export const leaveConfigBatchPayloadSchema = z.object({
   items: z.array(leaveConfigSyncItemSchema).min(1).max(500),
 });
 
+export const shiftRuleSyncItemSchema = z.object({
+  shiftCode: z.string().trim().min(1).max(40),
+  category: z.enum([
+    'WORK',
+    'WEEKLY_OFF',
+    'ANNUAL_LEAVE',
+    'COMP_OFF',
+    'HOLIDAY',
+    'UNPAID_LEAVE',
+    'SICK_LEAVE',
+    'BUSINESS_TRIP',
+  ]),
+  countsAsWork: z.boolean(),
+  workDaysWeight: z.number().min(0).max(3),
+  countsAsLunch: z.boolean(),
+  countsAsDinner: z.boolean(),
+  timesheetSymbol: z.string().max(20).nullish(),
+  leaveLedgerBucket: z.string().max(20).nullish(),
+  description: z.string().max(255).nullish(),
+  sortOrder: z.number().int().min(0).max(9999).default(0),
+  isActive: z.boolean().optional(),
+});
+export type ShiftRuleSyncItemPayload = z.infer<typeof shiftRuleSyncItemSchema>;
+
+export const shiftRulesPayloadSchema = z.object({
+  departmentCode: z.string().trim().min(1),
+  mode: z.enum(['REPLACE_ALL', 'MEAL_CONFIG_ONLY']).default('REPLACE_ALL'),
+  mealConfig: z
+    .object({
+      extraLunchPerDay: z.number().int().min(0).max(500),
+      extraDinnerPerDay: z.number().int().min(0).max(500),
+    })
+    .optional(),
+  rules: z.array(shiftRuleSyncItemSchema).optional(),
+  updatedAt: z.string(),
+});
+export type ShiftRulesSyncPayload = z.infer<typeof shiftRulesPayloadSchema>;
+
+export const employeeSyncItemSchema = z.object({
+  employeeCode: z.string().trim().min(1).max(40),
+  previousEmployeeCode: z.string().trim().max(40).nullish(),
+  fullName: z.string().trim().min(1).max(150),
+  position: z.string().max(120).nullish(),
+  teamName: z.string().max(100).nullish(),
+  phone: z.string().max(30).nullish(),
+  contractDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+  includeInLunch: z.boolean().optional(),
+  includeInDinner: z.boolean().optional(),
+  isActive: z.boolean(),
+  hrmStatus: z.enum(['ACTIVE', 'MATERNITY_LEAVE', 'INACTIVE', 'RESIGNED']).optional(),
+  sortOrder: z.number().int().min(0).optional(),
+  deleted: z.boolean().optional(),
+  updatedAt: z.string(),
+});
+export type EmployeeSyncItemPayload = z.infer<typeof employeeSyncItemSchema>;
+
+export const employeesBatchPayloadSchema = z.object({
+  items: z.array(employeeSyncItemSchema).min(1).max(500),
+});
+
 export interface HrmSnapshotResponse {
   departmentCode: string;
   from: string;
@@ -224,6 +287,13 @@ export interface HrmSnapshotResponse {
   overtime?: OvertimeSyncItemPayload[];
   leaveRequests?: LeaveRequestSyncItemPayload[];
   leaveConfigs?: LeaveConfigSyncItemPayload[];
+  mealConfig?: {
+    extraLunchPerDay: number;
+    extraDinnerPerDay: number;
+    updatedAt: string;
+  };
+  shiftRules?: ShiftRuleSyncItemPayload[];
+  employees?: EmployeeSyncItemPayload[];
 }
 
 export function isIgnoredEmployeeCode(code: string | null | undefined): boolean {
@@ -275,6 +345,8 @@ export function mapBotLeaveToHrmShiftCode(
       return 'NTS';
     case 'BUSINESS_TRIP':
       return 'CT';
+    case 'REGIME':
+      return half ? '1/2 NCD' : 'NCD';
     default:
       return half ? '1/2 NP' : 'NP';
   }
@@ -317,8 +389,13 @@ export function mapHrmShiftCodeToBotLeaveType(code: string): {
       return { leaveType: 'MATERNITY', session };
     case 'CT':
       return { leaveType: 'BUSINESS_TRIP', session };
+    case 'NCD':
+    case 'CĐ':
+    case 'CD':
+      return { leaveType: 'REGIME', session };
     default:
-      return { leaveType: 'ANNUAL', session };
+      // Never default unknown custom leave codes to ANNUAL (which would wrongly deduct annual leave)
+      return { leaveType: 'REGIME', session };
   }
 }
 

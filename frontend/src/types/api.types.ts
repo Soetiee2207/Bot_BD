@@ -22,5 +22,6 @@ export type LeaveType =
   | 'INSURANCE'
   | 'MATERNITY'
   | 'BUSINESS_TRIP'
-  | 'HOLIDAY';
+  | 'HOLIDAY'
+  | 'REGIME';
 export type LeaveSession = 'MORNING' | 'AFTERNOON' | 'FULL_DAY';

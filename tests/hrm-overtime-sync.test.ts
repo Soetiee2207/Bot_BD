@@ -159,8 +159,13 @@ describe('Phase 3: Bidirectional OVERTIME, COMP_OFF_DEDUCT & CARRYOVER Sync', ()
       ]);
       expect(lockedRes.statusCode).toBe(423);
 
-      // Zero outbound sync loop events!
-      expect((await ctx.container.repositories.sync.getOutboxStats()).PENDING).toBe(0);
+      // Zero outbound sync loop events (ignore setup EMPLOYEES event for emp 2056)!
+      const nonEmpPending = (
+        await ctx.container.db.queryOne<{ c: number }>(
+          "SELECT COUNT(*) AS c FROM sync_outbox_events WHERE status = 'PENDING' AND topic <> 'EMPLOYEES'",
+        )
+      )?.c;
+      expect(Number(nonEmpPending ?? 0)).toBe(0);
     } finally {
       await app.close();
     }

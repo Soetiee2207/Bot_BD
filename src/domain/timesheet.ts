@@ -151,13 +151,22 @@ export function evaluateManualTimesheetSymbol(
     return { symbol: 'L', sourceCode: cleanSource ?? 'NL', workValue: 0, leaveValue: 0, holidayValue: 1 };
   }
   if (upper === 'BL' || upper === 'NBL') {
-    return { symbol: 'BL', sourceCode: cleanSource ?? 'NBL', workValue: 0, leaveValue: 0, holidayValue: 0 };
+    return { symbol: 'BL', sourceCode: cleanSource ?? 'NBL', workValue: 0, leaveValue: 0, holidayValue: 1 };
+  }
+  if (upper === '1/2BL' || upper === '1/2 BL' || upper === '1/2NBL' || upper === '1/2 NBL') {
+    return { symbol: '1/2BL', sourceCode: cleanSource ?? '1/2 NBL', workValue: 0.5, leaveValue: 0, holidayValue: 0.5 };
   }
   if (upper === 'BT' || upper === 'NBT') {
     return { symbol: 'BT', sourceCode: cleanSource ?? 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
   }
   if (upper === 'B' || upper === 'NB' || upper === 'NBG') {
-    return { symbol: 'B', sourceCode: cleanSource ?? 'NBG', workValue: 0, leaveValue: 0, holidayValue: 0 };
+    return { symbol: 'NBG', sourceCode: cleanSource ?? 'NBG', workValue: 1, leaveValue: 0, holidayValue: 0 };
+  }
+  if (upper === 'NCD' || upper === 'CĐ' || upper === 'CD') {
+    return { symbol: 'NCD', sourceCode: cleanSource ?? 'NCD', workValue: 0, leaveValue: 1, holidayValue: 0 };
+  }
+  if (upper === '1/2NCD' || upper === '1/2 NCD' || upper === '1/2CĐ' || upper === '1/2CD') {
+    return { symbol: '1/2NCD', sourceCode: cleanSource ?? '1/2 NCD', workValue: 0.5, leaveValue: 0.5, holidayValue: 0 };
   }
 
   // Workday with overtime hours (`+2`, `+2.5`, `+3`) — keep exact `+<hours>` symbol and count 1.0 work day
@@ -323,6 +332,7 @@ export function computeTimesheetCell(input: TimesheetCellComputeInput): Timeshee
   let businessTripUnits = 0;
   let holidayCompUnits = 0;
   let weeklyCompUnits = 0;
+  let regimeUnits = 0;
   let compHoursTotal = 0;
 
   for (const lv of input.approvedLeaves) {
@@ -342,6 +352,9 @@ export function computeTimesheetCell(input: TimesheetCellComputeInput): Timeshee
         break;
       case 'WEEKLY_COMP':
         weeklyCompUnits += units;
+        break;
+      case 'REGIME':
+        regimeUnits += units;
         break;
       case 'COMPENSATORY': {
         const hrs =
@@ -461,9 +474,12 @@ export function computeTimesheetCell(input: TimesheetCellComputeInput): Timeshee
     };
   }
 
-  // Priority 5: Holiday comp / Weekly comp full day (`BL`, `BT`) — stays workValue = 0
+  // Priority 5: Holiday comp / Weekly comp / Regime full day (`BL`, `BT`, `NCD`)
   if (holidayCompUnits >= 2) {
-    return { symbol: 'BL', sourceCode: 'NBL', workValue: 0, leaveValue: 0, holidayValue: 0 };
+    return { symbol: 'BL', sourceCode: 'NBL', workValue: 0, leaveValue: 0, holidayValue: 1 };
+  }
+  if (regimeUnits >= 2) {
+    return { symbol: 'NCD', sourceCode: 'NCD', workValue: 0, leaveValue: 1, holidayValue: 0 };
   }
   if (weeklyCompUnits >= 2) {
     return { symbol: 'BT', sourceCode: 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
@@ -481,9 +497,12 @@ export function computeTimesheetCell(input: TimesheetCellComputeInput): Timeshee
   }
 
   // Priority 7: Combined half-day non-annual non-comp leaves filling full day
-  if (unpaidUnits + holidayCompUnits + weeklyCompUnits >= 2) {
+  if (unpaidUnits + holidayCompUnits + weeklyCompUnits + regimeUnits >= 2) {
     if (holidayCompUnits > 0) {
-      return { symbol: 'BL', sourceCode: 'NBL', workValue: 0, leaveValue: 0, holidayValue: 0 };
+      return { symbol: 'BL', sourceCode: 'NBL', workValue: 0, leaveValue: 0, holidayValue: 1 };
+    }
+    if (regimeUnits > 0) {
+      return { symbol: 'NCD', sourceCode: 'NCD', workValue: 0, leaveValue: 1, holidayValue: 0 };
     }
     if (weeklyCompUnits > 0) {
       return { symbol: 'BT', sourceCode: 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
@@ -575,7 +594,10 @@ export function computeTimesheetCell(input: TimesheetCellComputeInput): Timeshee
     };
   }
   if (holidayCompUnits === 1) {
-    return { symbol: withOt('1/2'), sourceCode: '1/2NBL', workValue: 0.5, leaveValue: 0, holidayValue: 0 };
+    return { symbol: withOt('1/2BL'), sourceCode: '1/2NBL', workValue: 0.5, leaveValue: 0, holidayValue: 0.5 };
+  }
+  if (regimeUnits === 1) {
+    return { symbol: withOt('1/2NCD'), sourceCode: '1/2NCD', workValue: 0.5, leaveValue: 0.5, holidayValue: 0 };
   }
   if (weeklyCompUnits === 1) {
     return { symbol: withOt('1/2'), sourceCode: '1/2NBT', workValue: 0.5, leaveValue: 0, holidayValue: 0 };
@@ -634,7 +656,7 @@ export function computeEmployeeTimesheetTotals(
       if (src === 'NT' || !src) {
         ntDays += 1;
       }
-    } else if (sym === 'BL' || sym === 'BT' || sym === 'B' || sym === '1/2P/B' || sym === '1/2L/B') {
+    } else if (sym === 'BT' || sym === '1/2P/B' || sym === '1/2L/B') {
       otherOffDays += 1;
     } else if (sym === '1/2P/O' || sym === '1/2L/O') {
       unpaidOffDays += 0.5;

@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { LeaveLedgerDayEntry } from '@/services/leave-ledger.service';
+import type { DepartmentShiftRule } from '@/types/shift-rule.types';
 import { getScheduleCellClass } from '@/lib/grid-colors';
 import { cn } from '@/lib/utils';
 
@@ -24,10 +25,12 @@ const OTHER_CODES = [
   { code: 'OL', desc: 'Nghỉ không lương' },
   { code: 'BH', desc: 'Nghỉ bảo hiểm' },
   { code: 'TS', desc: 'Nghỉ thai sản' },
+  { code: 'NCD', desc: 'Nghỉ chế độ' },
 ];
 
 export interface LeaveLedgerCellEditorProps {
   entry?: LeaveLedgerDayEntry;
+  shiftRules?: DepartmentShiftRule[];
   canEdit: boolean;
   rowIndex: number;
   colIndex: number;
@@ -37,12 +40,24 @@ export interface LeaveLedgerCellEditorProps {
 
 export const LeaveLedgerCellEditor = memo(function LeaveLedgerCellEditor({
   entry,
+  shiftRules,
   canEdit,
   rowIndex,
   colIndex,
   onNavigate,
   onSave,
 }: LeaveLedgerCellEditorProps) {
+  const customOffCodes = shiftRules
+    ? shiftRules
+        .filter((r) => r.isActive && r.category !== 'WORK' && r.category !== 'BUSINESS_TRIP')
+        .filter(
+          (r) =>
+            !ANNUAL_CODES.some((a) => a.code.toUpperCase() === r.shiftCode.toUpperCase()) &&
+            !HOLIDAY_COMP_CODES.some((a) => a.code.toUpperCase() === r.shiftCode.toUpperCase()) &&
+            !OTHER_CODES.some((a) => a.code.toUpperCase() === r.shiftCode.toUpperCase()),
+        )
+        .map((r) => ({ code: r.shiftCode, desc: r.description ?? r.shiftCode }))
+    : [];
   const [editing, setEditing] = useState(false);
   const [note, setNote] = useState(entry?.note ?? '');
   const [coords, setCoords] = useState({ top: 0, left: 0, ready: false });
@@ -174,15 +189,15 @@ export const LeaveLedgerCellEditor = memo(function LeaveLedgerCellEditor({
                 </button>
               ))}
             </div>
-            <div className="grid grid-cols-5 gap-1">
-              {OTHER_CODES.map((it) => (
+            <div className="flex flex-wrap gap-1">
+              {[...OTHER_CODES, ...customOffCodes].map((it) => (
                 <button
                   key={it.code}
                   type="button"
                   title={it.desc}
                   onClick={() => commit(it.code)}
                   className={cn(
-                    'rounded border border-slate-200 py-1 text-[10px] font-semibold cursor-pointer',
+                    'rounded border border-slate-200 px-1.5 py-1 text-[10px] font-semibold cursor-pointer',
                     getScheduleCellClass(it.code)
                   )}
                 >

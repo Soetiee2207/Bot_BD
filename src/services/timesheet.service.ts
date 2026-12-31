@@ -47,6 +47,7 @@ import {
   type TimesheetExcelRowInput,
 } from '../integrations/timesheets/timesheet.excel.js';
 import {
+  getWorkScheduleWeekRangeForDate,
   listWeekKeysInRange,
   parseIsoWeekKeyToRange,
 } from '../integrations/work-schedules/work-schedule.calendar.js';
@@ -117,13 +118,22 @@ function mapWorkScheduleCodeToTimesheetCell(
     return { symbol: withOt('1/2'), sourceCode: up, workValue: 0.5, leaveValue: 0, holidayValue: 0 };
   }
   if (up === 'BL' || up === 'NBL') {
-    return { symbol: 'BL', sourceCode: 'NBL', workValue: 0, leaveValue: 0, holidayValue: 0 };
+    return { symbol: 'BL', sourceCode: 'NBL', workValue: 0, leaveValue: 0, holidayValue: 1 };
+  }
+  if (up === '1/2BL' || up === '1/2NBL') {
+    return { symbol: '1/2BL', sourceCode: '1/2 NBL', workValue: 0.5, leaveValue: 0, holidayValue: 0.5 };
   }
   if (up === 'BT' || up === 'NBT') {
     return { symbol: 'BT', sourceCode: 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
   }
   if (up === 'NB' || up === 'NBG') {
-    return { symbol: 'B', sourceCode: 'NBG', workValue: 0, leaveValue: 0, holidayValue: 0 };
+    return { symbol: 'NBG', sourceCode: 'NBG', workValue: 1, leaveValue: 0, holidayValue: 0 };
+  }
+  if (up === 'NCD' || up === 'CĐ' || up === 'CD') {
+    return { symbol: 'NCD', sourceCode: 'NCD', workValue: 0, leaveValue: 1, holidayValue: 0 };
+  }
+  if (up === '1/2NCD' || up === '1/2CĐ' || up === '1/2CD') {
+    return { symbol: '1/2NCD', sourceCode: '1/2 NCD', workValue: 0.5, leaveValue: 0.5, holidayValue: 0 };
   }
   const nbMatch = /^NB[-\s]?(\d+(?:\.\d+)?)$/.exec(up);
   if (nbMatch) {
@@ -469,6 +479,7 @@ export class TimesheetService {
   }): Promise<{ rows: TimesheetRowView[]; hiddenTemplateRowNumbers: number[] }> {
     const { department, period, parsedTemplate, fillFutureWorkdays = false } = params;
     const today = todayIn(this.options.businessTimezone, this.clock.now());
+    const currentWeekEnd = getWorkScheduleWeekRangeForDate(today).weekEnd;
 
     const deptEmployeesInclDeleted =
       await this.employees.listAllByDepartmentIncludingDeleted(department);
@@ -656,7 +667,7 @@ export class TimesheetService {
       let hasManualOverride = false;
 
       const cells: TimesheetDayCellView[] = period.days.map((d) => {
-        const isPastOrToday = d.date <= today;
+        const isPastOrToday = d.date <= currentWeekEnd;
         const empDateKey = seed.employeeId ? `${seed.employeeId}:${d.date}` : '';
         const dayLeaves = empDateKey ? (leavesByEmpDate.get(empDateKey) ?? []) : [];
         const dayOt = empDateKey ? (otByEmpDate.get(empDateKey) ?? []) : [];

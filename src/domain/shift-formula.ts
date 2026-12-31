@@ -155,6 +155,10 @@ const LEGACY_TO_STANDARD_OFF_MAP: Record<string, string> = {
   NTS: 'NTS',
   TS: 'NTS',
   CT: 'CT',
+  NCD: 'NCD',
+  '1/2NCD': '1/2 NCD',
+  'CĐ': 'NCD',
+  CD: 'NCD',
   OFF: 'NT',
   NGHITUAN: 'NT',
 };
@@ -209,6 +213,8 @@ const OFF_CODE_CATEGORIES: Record<string, ShiftCategory> = {
   BH: 'SICK_LEAVE',
   NTS: 'SICK_LEAVE',
   TS: 'SICK_LEAVE',
+  NCD: 'SICK_LEAVE',
+  '1/2NCD': 'SICK_LEAVE',
   'CĐ': 'SICK_LEAVE',
   CD: 'SICK_LEAVE',
 };
@@ -230,6 +236,10 @@ const OFF_DEFAULT_WORK_UNITS: Record<string, number> = {
   '1/2BL': 1.0,
   '1/2NKL': 0.5,
   '1/2OL': 0.5,
+  NCD: 1.0,
+  '1/2NCD': 1.0,
+  'CĐ': 1.0,
+  CD: 1.0,
 };
 
 function defaultBucketForCode(compactCode: string, category: ShiftCategory): {
@@ -271,6 +281,9 @@ function defaultBucketForCode(compactCode: string, category: ShiftCategory): {
     case 'SICK_LEAVE':
       if (compactCode === 'BH' || compactCode === 'NBH') return { bucket: 'BH', weight: 1.0 };
       if (compactCode === 'TS' || compactCode === 'NTS') return { bucket: 'TS', weight: 1.0 };
+      if (compactCode === 'NCD' || compactCode === '1/2NCD' || compactCode === 'CĐ' || compactCode === 'CD') {
+        return { bucket: null, weight: 0 };
+      }
       return { bucket: 'NO', weight: 1.0 };
     default:
       return { bucket: null, weight: 0 };
@@ -287,7 +300,12 @@ function defaultTimesheetSymbolForRule(compactCode: string, category: ShiftCateg
     case 'ANNUAL_LEAVE':
       return compactCode.startsWith('1/2') || compactCode === 'P1/2' ? '1/2P' : 'P';
     case 'WEEKLY_OFF':
+      return 'O';
     case 'SICK_LEAVE':
+      if (compactCode === 'NCD' || compactCode === '1/2NCD' || compactCode === 'CĐ' || compactCode === 'CD') {
+        if (workUnits <= 0) return 'O';
+        return compactCode.startsWith('1/2') ? '1/2NCD' : 'NCD';
+      }
       return 'O';
     case 'UNPAID_LEAVE':
       return compactCode.startsWith('1/2') ? '1/2' : 'O';
@@ -652,8 +670,28 @@ export function deriveTimesheetCellFromEvaluation(
     workValue = ev.workUnits;
   } else if (ev.category === 'WORK' || ev.category === 'BUSINESS_TRIP') {
     workValue = ev.workUnits;
+  } else if (ev.workUnits > 0) {
+    // Paid off/regime/comp codes configured with workDaysWeight > 0 (e.g. NBL, 1/2 NBL, NCD, 1/2 NCD)
+    if (compact === 'NBL' || compact === 'BL') {
+      holidayValue = ev.workUnits;
+    } else if (compact === '1/2NBL' || compact === '1/2BL') {
+      workValue = 0.5;
+      holidayValue = 0.5;
+    } else if (isHalf) {
+      workValue = 0.5;
+      leaveValue = Math.max(0, ev.workUnits - 0.5);
+    } else {
+      leaveValue = ev.workUnits;
+    }
+  } else if (compact === 'NBL' || compact === 'BL') {
+    holidayValue = 1;
+  } else if (compact === '1/2NBL' || compact === '1/2BL') {
+    workValue = 0.5;
+    holidayValue = 0.5;
+  } else if (compact === 'NBG' || compact === 'NB') {
+    workValue = 1;
   } else {
-    // WEEKLY_OFF, COMP_OFF, SICK_LEAVE
+    // WEEKLY_OFF, NBT, unpaid SICK_LEAVE (NBH, NTS, NỐ, NCỐ)
     workValue = 0;
   }
 
