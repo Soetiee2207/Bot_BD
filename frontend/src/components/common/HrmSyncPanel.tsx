@@ -35,6 +35,7 @@ export function HrmSyncPanel() {
   const today = getTodayVietnamDate();
 
   const [status, setStatus] = useState<HrmSyncStatus | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [flushing, setFlushing] = useState(false);
@@ -43,11 +44,14 @@ export function HrmSyncPanel() {
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
+    setErrorMessage(null);
     try {
       const res = await apiClient.get<{ data: HrmSyncStatus }>('/integrations/hrm/status');
       setStatus(res.data.data);
-    } catch {
-      // Quietly hide errors if endpoint unavailable
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Không tải được trạng thái đồng bộ HRM.',
+      );
     } finally {
       setLoading(false);
     }
@@ -105,7 +109,22 @@ export function HrmSyncPanel() {
     }
   };
 
-  if (!status) return null;
+  if (!status) {
+    if (!errorMessage) return null;
+    return (
+      <Card className="bg-amber-50/70 border-amber-200 shadow-xs">
+        <CardContent className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>Không kiểm tra được trạng thái đồng bộ HRM ↔ Bot BD: {errorMessage}</span>
+          </div>
+          <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => void loadStatus()}>
+            Thử lại
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
 
   const hasErrors = status.outbox.FAILED > 0 || status.outbox.DEAD_LETTER > 0;
 
@@ -158,6 +177,13 @@ export function HrmSyncPanel() {
             <strong className="tabular-nums text-rose-700">{status.outbox.DEAD_LETTER}</strong>
           </div>
         </div>
+
+        {isSuperAdmin && !status.enabled && (
+          <p className="text-xs text-amber-700">
+            Cần bật biến môi trường <code>HRM_SYNC_ENABLED=true</code> (và cấu hình{' '}
+            <code>HRM_SYNC_BASE_URL</code>, <code>HRM_SYNC_SECRET</code>) trên server để đồng bộ.
+          </p>
+        )}
 
         {isSuperAdmin && status.enabled && (
           <div className="flex flex-wrap items-center gap-2">

@@ -41,6 +41,7 @@ import {
 } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ErrorState } from '@/components/common/ErrorState';
+import { HrmSyncPanel } from '@/components/common/HrmSyncPanel';
 import { LoadingState } from '@/components/common/LoadingState';
 import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
@@ -403,6 +404,9 @@ export function ShiftRulesPage() {
           </Button>
         </div>
       </div>
+
+      {/* HRM Sync status & manual trigger */}
+      <HrmSyncPanel />
 
       {/* Meal Config & Stats Row */}
       <div className="grid gap-3 md:grid-cols-3">
