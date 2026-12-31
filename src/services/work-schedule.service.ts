@@ -1135,6 +1135,16 @@ export class WorkScheduleService {
     }
   }
 
+  async getCellOverride(department: string, employeeId: string, workDate: string) {
+    const dept = department.trim().toUpperCase();
+    const rows = await this.workSchedules.listCellOverridesForEmployeeRange(
+      employeeId,
+      workDate,
+      workDate,
+    );
+    return rows.find((r) => r.department.trim().toUpperCase() === dept) ?? null;
+  }
+
   async setCellOverride(
     params: {
       department: string;

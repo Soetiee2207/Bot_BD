@@ -18,6 +18,7 @@ import type { TimesheetService } from '../../services/timesheet.service.js';
 import type { WorkScheduleService } from '../../services/work-schedule.service.js';
 import { addDaysIso, isoWeekKey } from '../../domain/calendar.js';
 import { durationUnits, durationUnitsByYear } from '../../domain/leave.js';
+import { compactUpperCode, mapLegacyOffCode } from '../../domain/shift-formula.js';
 import type { Clock } from '../../shared/clock.js';
 import { LockedError } from '../../shared/errors.js';
 import { newId } from '../../shared/ids.js';
@@ -75,6 +76,29 @@ export interface InboundEventResult {
 function normalizePersonNameKey(name: string | null | undefined): string {
   if (!name) return '';
   return name.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('vi-VN');
+}
+
+/**
+ * Maps Bot BD legacy/short shift codes to HRM_System canonical codes
+ * (e.g. OL -> NKL, 1/2OL -> 1/2 NKL, L -> NL, P -> NP, NB-8 -> NBG, CĐ -> NCD).
+ */
+export function normalizeShiftCodeForHrm(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return mapLegacyOffCode(trimmed);
+}
+
+/**
+ * Checks whether two shift codes represent the same logical shift across BD <-> HRM
+ * (e.g. OL === NKL, 1/2OL === 1/2 NKL, L === NL, NB-8 === NBG, P === NP, CĐ === NCD).
+ */
+export function areEquivalentShiftCodes(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const normA = compactUpperCode(mapLegacyOffCode(a));
+  const normB = compactUpperCode(mapLegacyOffCode(b));
+  return Boolean(normA && normB && normA === normB);
 }
 
 /**
@@ -171,7 +195,12 @@ export class HrmSyncService {
   }
 
   async enqueueWorkScheduleChanges(items: WorkScheduleCellEventPayload[]): Promise<void> {
-    const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
+    const filtered = items
+      .filter((it) => !isIgnoredEmployeeCode(it.employeeCode))
+      .map((it) => ({
+        ...it,
+        shiftCode: it.deleted ? it.shiftCode : normalizeShiftCodeForHrm(it.shiftCode),
+      }));
     if (filtered.length === 0) return;
     await this.enqueueOutbound('WORK_SCHEDULE', { items: filtered });
   }
@@ -432,6 +461,21 @@ export class HrmSyncService {
     );
   }
 
+  private async resolveInboundScheduleShiftCode(
+    employeeId: string,
+    workDate: string,
+    incomingShiftCode: string,
+  ): Promise<string> {
+    const trimmed = incomingShiftCode.trim();
+    if (!trimmed) return '';
+    const existing = await this.workSchedules.getCellOverride(this.defaultDept, employeeId, workDate);
+    if (existing && areEquivalentShiftCodes(existing.shiftCode, trimmed)) {
+      // Preserve Bot-specific equivalent codes (e.g. NB-8 for NBG, OL for NKL, L for NL)
+      return existing.shiftCode;
+    }
+    return trimmed;
+  }
+
   private async applyInboundWorkSchedule(rawPayload: unknown): Promise<number> {
     const { items } = workScheduleBatchPayloadSchema.parse(rawPayload);
     let applied = 0;
@@ -442,17 +486,20 @@ export class HrmSyncService {
         syncLogger.warn({ employeeCode: item.employeeCode }, 'Skip inbound schedule sync: employee not found');
         continue;
       }
+      const shiftCode = item.deleted
+        ? ''
+        : await this.resolveInboundScheduleShiftCode(emp.id, item.workDate, item.shiftCode);
       await this.workSchedules.setCellOverride(
         {
           department: this.defaultDept,
           employeeId: emp.id,
           workDate: item.workDate,
-          shiftCode: item.deleted ? '' : item.shiftCode,
+          shiftCode,
           cellNote: item.cellNote ?? null,
           hasLunch: item.hasLunch ?? null,
           hasDinner: item.hasDinner ?? null,
           isManualMealOverride: item.isManualMealOverride,
-          resetToTemplate: Boolean(item.deleted || !item.shiftCode.trim()),
+          resetToTemplate: Boolean(item.deleted || !shiftCode.trim()),
         },
         SYNC_SYSTEM_ACTOR,
         { fromExternalSync: true },
@@ -1268,17 +1315,20 @@ export class HrmSyncService {
       const emp = await this.resolveEmployeeByCodeOrName(item.employeeCode, item.fullName);
       if (!emp) continue;
       try {
+        const shiftCode = item.deleted
+          ? ''
+          : await this.resolveInboundScheduleShiftCode(emp.id, item.workDate, item.shiftCode);
         await this.workSchedules.setCellOverride(
           {
             department: this.defaultDept,
             employeeId: emp.id,
             workDate: item.workDate,
-            shiftCode: item.shiftCode,
+            shiftCode,
             cellNote: item.cellNote ?? null,
             hasLunch: item.hasLunch ?? null,
             hasDinner: item.hasDinner ?? null,
             isManualMealOverride: item.isManualMealOverride,
-            resetToTemplate: Boolean(item.deleted || !item.shiftCode.trim()),
+            resetToTemplate: Boolean(item.deleted || !shiftCode.trim()),
           },
           SYNC_SYSTEM_ACTOR,
           { fromExternalSync: true },

@@ -15,7 +15,11 @@ import {
   computeTimesheetCell,
   evaluateManualTimesheetSymbol,
 } from '../src/domain/timesheet.js';
-import { normalizeTimesheetSymbolForHrm } from '../src/integrations/hrm-sync/hrm-sync.service.js';
+import {
+  areEquivalentShiftCodes,
+  normalizeShiftCodeForHrm,
+  normalizeTimesheetSymbolForHrm,
+} from '../src/integrations/hrm-sync/hrm-sync.service.js';
 import type { HrmSyncClient } from '../src/integrations/hrm-sync/hrm-sync.client.js';
 import {
   mapBotLeaveToHrmShiftCode,
@@ -437,5 +441,79 @@ describe('NCD, SHIFT_RULES, EMPLOYEES sync & full HRM parity', () => {
     expect(summary.employeesApplied).toBe(1);
     expect(summary.skippedLocked).toBe(1);
     expect(summary.overtimeApplied).toBe(1);
+  });
+
+  it('normalizes OL <-> NKL, L <-> NL, 1/2OL <-> 1/2 NKL, NB-8 <-> NBG bidirectionally', async () => {
+    expect(normalizeShiftCodeForHrm('OL')).toBe('NKL');
+    expect(normalizeShiftCodeForHrm('1/2OL')).toBe('1/2 NKL');
+    expect(normalizeShiftCodeForHrm('L')).toBe('NL');
+    expect(normalizeShiftCodeForHrm('1/2L')).toBe('1/2 NL');
+    expect(normalizeShiftCodeForHrm('NB-8')).toBe('NBG');
+    expect(normalizeShiftCodeForHrm('P')).toBe('NP');
+    expect(normalizeShiftCodeForHrm('1/2P')).toBe('1/2 NP');
+    expect(normalizeShiftCodeForHrm('CĐ')).toBe('NCD');
+    expect(normalizeShiftCodeForHrm('HC')).toBe('HC');
+
+    expect(areEquivalentShiftCodes('OL', 'NKL')).toBe(true);
+    expect(areEquivalentShiftCodes('1/2OL', '1/2 NKL')).toBe(true);
+    expect(areEquivalentShiftCodes('L', 'NL')).toBe(true);
+    expect(areEquivalentShiftCodes('NB-8', 'NBG')).toBe(true);
+    expect(areEquivalentShiftCodes('OL', 'NP')).toBe(false);
+
+    const { container, actor } = await setup();
+    const emp = await container.services.employees.create(
+      {
+        employeeCode: 'BD88',
+        fullName: 'Nguyễn Văn Tương Đương',
+        department: 'BD',
+        position: 'Nhân viên',
+      },
+      actor,
+    );
+
+    // Outbound OL -> NKL in outbox payload
+    await container.integrations.hrmSync.enqueueWorkScheduleChanges([
+      {
+        employeeCode: 'BD88',
+        workDate: '2026-12-30',
+        shiftCode: 'OL',
+        updatedAt: '2026-12-31T00:00:00.000Z',
+      },
+    ]);
+    const ready = await container.repositories.sync.listReadyOutboxEvents('2099-01-01T00:00:00.000Z', 50);
+    const wsEvent = ready.find((e) => e.topic === 'WORK_SCHEDULE');
+    expect(wsEvent).toBeTruthy();
+    const payload = JSON.parse(wsEvent!.payloadJson) as { payload: { items: Array<{ shiftCode: string }> } };
+    expect(payload.payload.items[0]?.shiftCode).toBe('NKL');
+
+    // Inbound NKL preserves existing OL; inbound NBG preserves existing NB-8
+    await container.services.workSchedules.setCellOverride(
+      { department: 'BD', employeeId: emp.id, workDate: '2026-12-28', shiftCode: 'OL' },
+      actor,
+      { fromExternalSync: true },
+    );
+    await container.services.workSchedules.setCellOverride(
+      { department: 'BD', employeeId: emp.id, workDate: '2026-12-29', shiftCode: 'NB-8' },
+      actor,
+      { fromExternalSync: true },
+    );
+    await container.integrations.hrmSync.handleInboundEvents([
+      {
+        eventId: 'hrm:equiv-test-1',
+        origin: 'HRM_SYSTEM',
+        topic: 'WORK_SCHEDULE',
+        occurredAt: '2026-12-31T01:00:00.000Z',
+        payload: {
+          items: [
+            { employeeCode: 'BD88', workDate: '2026-12-28', shiftCode: 'NKL', updatedAt: '2026-12-31T01:00:00.000Z' },
+            { employeeCode: 'BD88', workDate: '2026-12-29', shiftCode: 'NBG', updatedAt: '2026-12-31T01:00:00.000Z' },
+            { employeeCode: 'BD88', workDate: '2026-12-30', shiftCode: 'NKL', updatedAt: '2026-12-31T01:00:00.000Z' },
+          ],
+        },
+      },
+    ]);
+    expect((await container.services.workSchedules.getCellOverride('BD', emp.id, '2026-12-28'))?.shiftCode).toBe('OL');
+    expect((await container.services.workSchedules.getCellOverride('BD', emp.id, '2026-12-29'))?.shiftCode).toBe('NB-8');
+    expect((await container.services.workSchedules.getCellOverride('BD', emp.id, '2026-12-30'))?.shiftCode).toBe('NKL');
   });
 });
