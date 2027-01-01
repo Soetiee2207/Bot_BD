@@ -181,6 +181,49 @@ function exactAccentedNameKey(raw: string | null | undefined): string {
   return (raw ?? '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
+const LEAVE_ONLY_PLAN_TEXT_RE =
+  /^(?:nghi(?:\s+(?:tuan|phep|le|bu(?:\s*le|\s*tuan)?|khong\s*luong|bhxh|thai\s*san|che\s*do|om|phep\s*nam|nam))?(?:\s*\([^)]*\))?|bu\s*tuan|cong\s*tac|off|nt|np|nl|nb|nkl|nbg|ncd|ol|p|l)$/i;
+
+function isLeaveOnlyPlanText(raw: string | null | undefined): boolean {
+  const cleaned = normalizePlanName(raw).replace(/[.!?,;:]+$/g, '').trim();
+  if (!cleaned) return false;
+  return LEAVE_ONLY_PLAN_TEXT_RE.test(cleaned);
+}
+
+function planItemHasActualWork(item: DailyWorkPlanItem | null | undefined): boolean {
+  if (!item) return false;
+  return [item.task1, item.task2, item.task3].some((slot) => {
+    const trimmed = (slot ?? '').trim();
+    return trimmed.length > 0 && !isLeaveOnlyPlanText(trimmed);
+  });
+}
+
+function isScheduleDefaultWeeklyLeave(lv: DailyWorkApprovedLeave): boolean {
+  return (
+    lv.leaveType === 'WEEKLY' &&
+    Boolean(lv.isScheduleDefault || lv.id?.startsWith('schedule-nt-'))
+  );
+}
+
+function filterEffectiveLeavesForRow(
+  rowLeaves: DailyWorkApprovedLeave[],
+  savedItem: DailyWorkPlanItem | null | undefined,
+): {
+  effectiveLeaves: DailyWorkApprovedLeave[];
+  overriddenWeeklyLeaves: DailyWorkApprovedLeave[];
+} {
+  if (rowLeaves.length === 0 || !planItemHasActualWork(savedItem)) {
+    return { effectiveLeaves: rowLeaves, overriddenWeeklyLeaves: [] };
+  }
+  const effectiveLeaves: DailyWorkApprovedLeave[] = [];
+  const overriddenWeeklyLeaves: DailyWorkApprovedLeave[] = [];
+  for (const lv of rowLeaves) {
+    if (isScheduleDefaultWeeklyLeave(lv)) overriddenWeeklyLeaves.push(lv);
+    else effectiveLeaves.push(lv);
+  }
+  return { effectiveLeaves, overriddenWeeklyLeaves };
+}
+
 function findLeavesForRow(
   rowDef: DailyPlanTemplateRowDef | null,
   savedItem: DailyWorkPlanItem | null,
@@ -452,8 +495,23 @@ export function DailyPlanSpreadsheet({
     }
   }
 
+  const workingPlanEmpIds = new Set<string>();
+  for (const item of planItems) {
+    if (item.employeeId && planItemHasActualWork(item)) {
+      workingPlanEmpIds.add(item.employeeId);
+    }
+  }
   const uniqueHeaderLeaves = Array.from(
-    new Map(approvedLeaves.map((l) => [l.employeeId, l])).values(),
+    new Map(
+      approvedLeaves
+        .filter((l) => {
+          const code = (l.employeeCode ?? '').trim().toLowerCase();
+          if (code === 'admin') return false;
+          if (isScheduleDefaultWeeklyLeave(l) && workingPlanEmpIds.has(l.employeeId)) return false;
+          return true;
+        })
+        .map((l) => [l.employeeId, l]),
+    ).values(),
   );
 
   let excelRow = 1;
@@ -594,8 +652,12 @@ export function DailyPlanSpreadsheet({
                     </tr>
                   ) : (
                     rows.map(({ key, rowDef, savedItem }, rowIdx) => {
-                      const rowLeaves = findLeavesForRow(rowDef, savedItem, approvedLeaves);
+                      const rawRowLeaves = findLeavesForRow(rowDef, savedItem, approvedLeaves);
+                      const { effectiveLeaves: rowLeaves, overriddenWeeklyLeaves } =
+                        filterEffectiveLeavesForRow(rawRowLeaves, savedItem);
                       for (const lv of rowLeaves) renderedLeaveEmpIds.add(lv.employeeId);
+                      for (const lv of overriddenWeeklyLeaves) renderedLeaveEmpIds.add(lv.employeeId);
+                      const hasWeeklyMismatch = overriddenWeeklyLeaves.length > 0;
                       const fullLeaves = rowLeaves.filter((l) => l.session === 'FULL_DAY');
                       const morningLeaves = rowLeaves.filter((l) => l.session === 'MORNING');
                       const afternoonLeaves = rowLeaves.filter((l) => l.session === 'AFTERNOON');
@@ -623,7 +685,11 @@ export function DailyPlanSpreadsheet({
                         <tr
                           key={key}
                           className={`border-b border-slate-300 transition-colors ${
-                            leaveText ? 'bg-amber-50/80' : 'hover:bg-sky-50/40'
+                            leaveText
+                              ? 'bg-amber-50/80'
+                              : hasWeeklyMismatch
+                                ? 'bg-amber-50/40'
+                                : 'hover:bg-sky-50/40'
                           }`}
                         >
                           <td className="border-r border-slate-300 bg-slate-100 py-1 text-center text-[10px] text-slate-500">
@@ -670,6 +736,11 @@ export function DailyPlanSpreadsheet({
                             {leaveText && (
                               <div className="px-1.5 pb-1 text-[10px] font-semibold text-amber-800">
                                 {leaveText}
+                              </div>
+                            )}
+                            {!leaveText && hasWeeklyMismatch && (
+                              <div className="px-1.5 pb-1 text-[10px] font-medium text-amber-700">
+                                Lịch đang để NT (có phân công làm)
                               </div>
                             )}
                           </td>

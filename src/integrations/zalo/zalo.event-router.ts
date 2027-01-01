@@ -1873,6 +1873,11 @@ export class ZaloEventRouter {
     if (res.approvedLeaveSummary.length > 0) {
       replyLines.push(`🏖️ Nhân sự đã duyệt nghỉ: ${res.approvedLeaveSummary.join(', ')}`);
     }
+    if (res.weeklyScheduleMismatchSummary && res.weeklyScheduleMismatchSummary.length > 0) {
+      replyLines.push(
+        `⚠️ Lưu ý chênh lệch lịch: ${res.weeklyScheduleMismatchSummary.join(', ')} đang để nghỉ tuần (NT) trên lịch nhưng kế hoạch có phân công đi làm — hệ thống giữ nguyên kế hoạch công việc, vui lòng cập nhật lại lịch làm việc nếu cần.`,
+      );
+    }
     if (res.lateSeconds > 0) {
       replyLines.push(
         `⏰ Lưu ý: Nộp muộn ${formatLateDurationVn(res.lateSeconds)} (so với mốc ${res.deadlineTime}).`,

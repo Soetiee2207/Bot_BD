@@ -35,9 +35,12 @@ import {
 } from '../integrations/work-reports/daily-report.excel.js';
 import { resolveExistingStoragePath } from '../shared/storage-paths.js';
 import { normalizeSearchKey } from '../shared/text.js';
+import { isIgnoredEmployeeCode } from '../integrations/hrm-sync/hrm-sync.types.js';
 import {
   buildDailyPlanExcelCopy,
   extractDailyPlanLayout,
+  isScheduleDefaultWeeklyLeave,
+  planItemHasActualWork,
   type ApprovedLeaveForPlan,
 } from '../integrations/work-reports/daily-plan.excel.js';
 import type { EmployeeRepository } from '../repositories/employee.repository.js';
@@ -870,6 +873,7 @@ export class WorkReportService {
     savedCount: number;
     recordedLines: string[];
     approvedLeaveSummary: string[];
+    weeklyScheduleMismatchSummary?: string[];
     deadlineTime: string;
     lateSeconds: number;
   }> {
@@ -1207,15 +1211,30 @@ export class WorkReportService {
     this.scheduleDailyReportExcelSync(prevDate);
 
     const planTeamMap = await this.getPlanTeamMap(activeEmployees);
-    const approvedLeaveSummary = (await this.getApprovedLeavesForDate(params.planDate))
-      .filter((l) => {
-        const emp = empById.get(l.request.employeeId);
-        const lTeam = emp
-          ? resolveEmployeeReportTeamKey(emp, planTeamMap)
-          : inferTeamKeyFromText(l.teamName);
-        return !lTeam || lTeam === params.defaultTeamKey;
-      })
-      .map((l) => `${l.employeeCode} - ${l.fullName}`);
+    const assignedWorkingEmpIds = new Set<string>();
+    for (const pItem of savedPlanItems) {
+      if (pItem.employeeId && planItemHasActualWork(pItem)) {
+        assignedWorkingEmpIds.add(pItem.employeeId);
+      }
+    }
+
+    const approvedLeaveSummary: string[] = [];
+    const weeklyScheduleMismatchSummary: string[] = [];
+    for (const l of await this.getApprovedLeavesForDate(params.planDate)) {
+      if (isIgnoredEmployeeCode(l.employeeCode)) continue;
+      const emp = empById.get(l.request.employeeId);
+      const lTeam = emp
+        ? resolveEmployeeReportTeamKey(emp, planTeamMap)
+        : inferTeamKeyFromText(l.teamName);
+      if (lTeam !== params.defaultTeamKey) continue;
+
+      const label = `${l.employeeCode} - ${l.fullName}`;
+      if (isScheduleDefaultWeeklyLeave(l) && assignedWorkingEmpIds.has(l.request.employeeId)) {
+        weeklyScheduleMismatchSummary.push(label);
+        continue;
+      }
+      approvedLeaveSummary.push(label);
+    }
 
     const dueDateIso = addDaysIso(params.planDate, -1);
     const lateSeconds = settings.enabled
@@ -1233,6 +1252,7 @@ export class WorkReportService {
       savedCount: recordedLines.length,
       recordedLines,
       approvedLeaveSummary,
+      weeklyScheduleMismatchSummary,
       deadlineTime: settings.deadlineTime,
       lateSeconds,
     };
@@ -1349,6 +1369,8 @@ export class WorkReportService {
 
   private mapApprovedLeaveForView(l: ApprovedLeaveForPlan) {
     return {
+      id: l.request.id,
+      isScheduleDefault: l.request.id.startsWith('schedule-nt-'),
       employeeId: l.request.employeeId,
       employeeCode: l.employeeCode,
       fullName: l.fullName,

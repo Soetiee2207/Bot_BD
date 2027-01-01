@@ -574,6 +574,75 @@ export async function extractDailyPlanLayout(
   };
 }
 
+const LEAVE_ONLY_PLAN_TEXT_RE =
+  /^(?:nghi(?:\s+(?:tuan|phep|le|bu(?:\s*le|\s*tuan)?|khong\s*luong|bhxh|thai\s*san|che\s*do|om|phep\s*nam|nam))?(?:\s*\([^)]*\))?|bu\s*tuan|cong\s*tac|off|nt|np|nl|nb|nkl|nbg|ncd|ol|p|l)$/i;
+
+/**
+ * Returns true if a single daily-plan task string only represents a leave/off status
+ * (e.g. "nghỉ lễ.", "Nghỉ tuần", "off", "NT", "NP").
+ */
+export function isLeaveOnlyPlanText(raw: string | null | undefined): boolean {
+  const cleaned = normalizeName(raw ?? '').replace(/[.!?,;:]+$/g, '').trim();
+  if (!cleaned) return false;
+  return LEAVE_ONLY_PLAN_TEXT_RE.test(cleaned);
+}
+
+/**
+ * Returns true if a saved daily-plan item assigns actual work (at least one non-empty
+ * task slot that is not merely a leave/off label).
+ */
+export function planItemHasActualWork(
+  item: Pick<DailyWorkPlanItem, 'task1' | 'task2' | 'task3'> | null | undefined,
+): boolean {
+  if (!item) return false;
+  const slots = [item.task1, item.task2, item.task3];
+  return slots.some((slot) => {
+    const trimmed = (slot ?? '').trim();
+    return trimmed.length > 0 && !isLeaveOnlyPlanText(trimmed);
+  });
+}
+
+/**
+ * Returns true if the leave entry is a synthetic default weekly-off (`NT`) generated
+ * from an unupdated work schedule template rather than an explicit approved leave request.
+ */
+export function isScheduleDefaultWeeklyLeave(
+  leave: Pick<ApprovedLeaveForPlan, 'request'>,
+): boolean {
+  return (
+    leave.request.leaveType === 'WEEKLY' &&
+    leave.request.id.startsWith('schedule-nt-')
+  );
+}
+
+/**
+ * When a team leader explicitly assigns actual work in the daily plan for an employee
+ * whose only leave entry is a default `NT` from an unupdated work schedule (`schedule-nt-*`),
+ * let the work plan take precedence instead of hard-overwriting their tasks with "Nghỉ tuần".
+ * Explicit approved leave requests (including `xnt` requests in `leave_requests`) still override.
+ */
+export function filterEffectiveLeavesForPlanRow(
+  rowLeaves: ApprovedLeaveForPlan[],
+  savedItem: Pick<DailyWorkPlanItem, 'task1' | 'task2' | 'task3'> | null | undefined,
+): {
+  effectiveLeaves: ApprovedLeaveForPlan[];
+  overriddenWeeklyLeaves: ApprovedLeaveForPlan[];
+} {
+  if (rowLeaves.length === 0 || !planItemHasActualWork(savedItem)) {
+    return { effectiveLeaves: rowLeaves, overriddenWeeklyLeaves: [] };
+  }
+  const effectiveLeaves: ApprovedLeaveForPlan[] = [];
+  const overriddenWeeklyLeaves: ApprovedLeaveForPlan[] = [];
+  for (const lv of rowLeaves) {
+    if (isScheduleDefaultWeeklyLeave(lv)) {
+      overriddenWeeklyLeaves.push(lv);
+    } else {
+      effectiveLeaves.push(lv);
+    }
+  }
+  return { effectiveLeaves, overriddenWeeklyLeaves };
+}
+
 export function applyApprovedLeavesToPlanItem(
   item: Pick<DailyWorkPlanItem, 'task1' | 'task2' | 'task3' | 'note'>,
   leaves: ApprovedLeaveForPlan[],
@@ -888,11 +957,14 @@ function buildDailyPlanWorkbookFromLayout(
     const blockStart = rowIdx;
 
     for (const { rowDef, savedItem } of effectiveRows) {
-      const rowLeaves =
+      const rawRowLeaves =
         rowDef || savedItem
           ? findLeavesForPlanRow(rowDef, savedItem, leavesByEmpId, leavesByName)
           : [];
+      const { effectiveLeaves: rowLeaves, overriddenWeeklyLeaves } =
+        filterEffectiveLeavesForPlanRow(rawRowLeaves, savedItem);
       for (const lv of rowLeaves) renderedLeaveEmpIds.add(lv.request.employeeId);
+      for (const lv of overriddenWeeklyLeaves) renderedLeaveEmpIds.add(lv.request.employeeId);
       const hasLeave = rowLeaves.length > 0;
 
       const merged = hasLeave
@@ -911,6 +983,8 @@ function buildDailyPlanWorkbookFromLayout(
       const leaveLabel = hasLeave
         ? [...new Set(rowLeaves.map((l) => formatLeaveLabelForPlan(l)))].join(' / ')
         : null;
+      const weeklyOverrideNote =
+        overriddenWeeklyLeaves.length > 0 ? 'Lịch đang để NT (có phân công làm)' : null;
       const isFullLeave = rowLeaves.some((l) => l.request.session === 'FULL_DAY');
       const isMorningLeave = rowLeaves.some((l) => l.request.session === 'MORNING');
       const isAfternoonLeave = rowLeaves.some((l) => l.request.session === 'AFTERNOON');
@@ -925,7 +999,7 @@ function buildDailyPlanWorkbookFromLayout(
         savedItem?.task2Pct ?? '',
         filledTasks.task3,
         savedItem?.task3Pct ?? '',
-        merged.note ?? leaveLabel ?? '',
+        merged.note || leaveLabel || weeklyOverrideNote || '',
       ];
       vals.forEach((v, cIdx) => {
         const cell = ws.getCell(rowIdx, cIdx + 1);
@@ -994,10 +1068,15 @@ function buildDailyPlanWorkbookFromLayout(
   // Remaining items not attached to any block
   for (const item of params.items) {
     if (usedPlanIds.has(item.id)) continue;
-    const rowLeaves = findLeavesForPlanRow(null, item, leavesByEmpId, leavesByName);
+    const rawRowLeaves = findLeavesForPlanRow(null, item, leavesByEmpId, leavesByName);
+    const { effectiveLeaves: rowLeaves, overriddenWeeklyLeaves } =
+      filterEffectiveLeavesForPlanRow(rawRowLeaves, item);
     for (const lv of rowLeaves) renderedLeaveEmpIds.add(lv.request.employeeId);
+    for (const lv of overriddenWeeklyLeaves) renderedLeaveEmpIds.add(lv.request.employeeId);
     const merged = rowLeaves.length > 0 ? applyApprovedLeavesToPlanItem(item, rowLeaves) : item;
     const filledTasks = fillEmptyPlanTasksForExcel(merged, rowLeaves);
+    const weeklyOverrideNote =
+      overriddenWeeklyLeaves.length > 0 ? 'Lịch đang để NT (có phân công làm)' : null;
     const vals = [
       teamExcelName(item.teamKey),
       item.shiftTime ?? '3h00-8h00 và 14h30–17h30',
@@ -1008,7 +1087,7 @@ function buildDailyPlanWorkbookFromLayout(
       item.task2Pct ?? '',
       filledTasks.task3,
       item.task3Pct ?? '',
-      merged.note ?? '',
+      merged.note || weeklyOverrideNote || '',
     ];
     vals.forEach((v, idx) => {
       const cell = ws.getCell(rowIdx, idx + 1);

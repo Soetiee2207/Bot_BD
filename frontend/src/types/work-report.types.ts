@@ -85,6 +85,8 @@ export interface TeamHeadcountSummary {
 }
 
 export interface DailyWorkApprovedLeave {
+  id?: string;
+  isScheduleDefault?: boolean;
   employeeId: string;
   employeeCode: string;
   fullName: string;

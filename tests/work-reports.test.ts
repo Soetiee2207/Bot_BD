@@ -11,7 +11,13 @@ import { createContainer } from '../src/container.js';
 import { openDatabase } from '../src/database/connection.js';
 import { runMigrations } from '../src/database/migrations/index.js';
 import { parseZaloLeaveCommand } from '../src/integrations/zalo/zalo.parser.js';
-import { buildDailyPlanExcelCopy, extractDailyPlanLayout } from '../src/integrations/work-reports/daily-plan.excel.js';
+import {
+  buildDailyPlanExcelCopy,
+  extractDailyPlanLayout,
+  filterEffectiveLeavesForPlanRow,
+  isLeaveOnlyPlanText,
+  planItemHasActualWork,
+} from '../src/integrations/work-reports/daily-plan.excel.js';
 import type { ZaloClientPort, ZaloWebhookEvent } from '../src/integrations/zalo/zalo.types.js';
 import { fixedClock } from '../src/shared/clock.js';
 import { CSRF_HEADER_NAME, SESSION_COOKIE_NAME } from '../src/security/http-auth.js';
@@ -1530,5 +1536,198 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     });
     // Swapped to Wednesday -> Saturday is now a normal workday!
     expect(hungRowAfter).toEqual(['', '', '']);
+  });
+
+  it('lets actual daily plan work override schedule-default NT (weekly off) in Excel and Zalo reply, preserves explicit approved leaves, and excludes Admin', async () => {
+    expect(isLeaveOnlyPlanText('nghỉ lễ.')).toBe(true);
+    expect(isLeaveOnlyPlanText('Nghỉ tuần')).toBe(true);
+    expect(isLeaveOnlyPlanText('NT')).toBe(true);
+    expect(isLeaveOnlyPlanText('Bắt dế thủ công trên green, phun phân')).toBe(false);
+    expect(
+      planItemHasActualWork({ task1: 'nghỉ lễ.', task2: 'nghỉ lễ.', task3: 'nghỉ lễ.' }),
+    ).toBe(false);
+    expect(
+      planItemHasActualWork({
+        task1: 'Bắt dế thủ công trên green',
+        task2: 'Bắt dế thủ công trên green',
+        task3: 'Bắt dế thủ công trên green',
+      }),
+    ).toBe(true);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hrmb-plan-weekly-override-'));
+    tmpDirs.push(tmpDir);
+    const dbPath = path.join(tmpDir, 'test.db');
+    const db = openDatabase(dbPath);
+    dbClose = () => db.close();
+    runMigrations(db);
+
+    const config = loadConfig({
+      DB_PATH: dbPath,
+      LOG_LEVEL: 'silent',
+      WORK_REPORT_STORAGE_DIR: path.join(tmpDir, 'work-reports'),
+      WORK_SCHEDULE_STORAGE_DIR: path.join(tmpDir, 'work-schedules'),
+    });
+    const container = createContainer(db, config, fixedClock(new Date('2027-01-01T04:12:00.000Z')));
+    const admin = await container.services.auth.initializeAdmin({
+      username: 'admin',
+      password: 'StrongPassword123',
+      fullName: 'Quản trị',
+    });
+    const adminActor = { actorType: 'ADMIN' as const, adminId: admin.id, ipAddress: '127.0.0.1' };
+
+    await container.services.employees.create(
+      { employeeCode: 'Admin', fullName: 'Nguyễn Nhật Minh', position: 'AD', department: 'BD' },
+      adminActor,
+    );
+    const thuy = await container.services.employees.create(
+      {
+        employeeCode: '2002',
+        fullName: 'Nguyễn Xuân Thuỷ',
+        position: 'BVTV',
+        teamName: 'Tổ Phun tưới',
+        department: 'BD',
+      },
+      adminActor,
+    );
+    const luyen = await container.services.employees.create(
+      {
+        employeeCode: '2013',
+        fullName: 'Bùi Thị Luyến',
+        position: 'BVTV',
+        teamName: 'Tổ Phun tưới',
+        department: 'BD',
+      },
+      adminActor,
+    );
+
+    // Seed work-schedule template with default NT on Saturday 2027-01-02 (index 5) for Luyến (2013)
+    const wsTplDir = path.join(tmpDir, 'work-schedules');
+    fs.mkdirSync(wsTplDir, { recursive: true });
+    const wsTplPath = path.join(wsTplDir, 'ws-base.xlsx');
+    fs.writeFileSync(wsTplPath, 'dummy');
+    await container.repositories.workSchedules.insertTemplate({
+      id: 'ws-tpl-nt-override',
+      department: 'BD',
+      name: 'Mẫu BD NT',
+      originalFileName: 'ws-base.xlsx',
+      filePath: wsTplPath,
+      sheetName: 'T1',
+      parsedGridJson: JSON.stringify({
+        companyName: 'Test',
+        scheduleTitle: 'LỊCH',
+        legend: { items: [], notes: [] },
+        layout: {
+          headerStartRow: 1,
+          dayHeaderRow: 2,
+          dateRow: 3,
+          dataStartRow: 4,
+          dataEndRow: 4,
+          sttCol: 1,
+          fullNameCol: 2,
+          employeeCodeCol: 3,
+          positionCol: 4,
+          dayCols: [5, 6, 7, 8, 9, 10, 11],
+          totalNbCol: null,
+          totalNpCol: null,
+          noteCol: null,
+          titleCellAddr: null,
+          monthCellAddr: null,
+        },
+        rows: [
+          {
+            rowNumber: 4,
+            stt: '1',
+            fullName: 'Bùi Thị Luyến',
+            employeeCode: '2013',
+            position: 'BVTV',
+            defaultNote: '',
+            defaultShifts: ['G5-9', 'G5-9', 'G5-9', 'G5-9', 'G5-9', 'G5-9', 'NT'].map((value) => ({
+              value,
+              bgColor: null,
+              textColor: null,
+              bold: false,
+            })),
+          },
+        ],
+      }),
+      isActive: true,
+      uploadedBy: admin.id,
+      createdAt: '2027-01-01T00:00:00.000Z',
+      updatedAt: '2027-01-01T00:00:00.000Z',
+    });
+
+    // Seed Admin leave on 2027-01-02 (must NEVER leak into BVTV approvedLeaveSummary)
+    const lvAdmin = await container.services.leaveRequests.create(
+      { employeeCode: 'Admin', leaveType: 'WEEKLY', session: 'FULL_DAY', startDate: '2027-01-02' },
+      adminActor,
+    );
+    expect(lvAdmin.request.status).toBe('APPROVED');
+
+    // Submit kehoachngay assigning real work to Luyến (2013) and "nghỉ lễ." to Thủy (2002)
+    const res = await container.services.workReports.submitDailyPlanFromZalo(
+      {
+        planDate: '2027-01-02',
+        defaultTeamKey: 'TO_BVTV',
+        rows: [
+          {
+            employeeRef: '2002',
+            task1: 'nghỉ lễ.',
+            task2: 'nghỉ lễ.',
+            task3: 'nghỉ lễ.',
+            note: null,
+          },
+          {
+            employeeRef: '2013',
+            task1: 'Bắt dế thủ công trên green 18 hố',
+            task2: 'Bắt dế thủ công trên green 18 hố',
+            task3: 'Bắt dế thủ công trên green 18 hố',
+            note: null,
+          },
+        ],
+        submittedByEmployeeId: thuy.id,
+        sourceMessageId: 'msg-override-weekly-1',
+      },
+      { actorType: 'BOT', adminId: null, ipAddress: null },
+    );
+
+    expect(res.approvedLeaveSummary).not.toContain('Admin - Nguyễn Nhật Minh');
+    expect(res.approvedLeaveSummary).not.toContain('2013 - Bùi Thị Luyến');
+    expect(res.weeklyScheduleMismatchSummary).toContain('2013 - Bùi Thị Luyến');
+
+    // Verify Excel keeps Luyến's actual task, adds discrepancy note, and does not emit duplicate Nghỉ tuần row
+    const planPath = await container.services.workReports.syncDailyPlanExcel('2027-01-02');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(planPath);
+    const ws = wb.worksheets[0]!;
+    const luyenRows: Array<{ task1: string; note: string }> = [];
+    ws.eachRow((row) => {
+      const name = String(row.getCell(3).value ?? '');
+      if (name.includes('Luyến')) {
+        luyenRows.push({
+          task1: String(row.getCell(4).value ?? ''),
+          note: String(row.getCell(10).value ?? ''),
+        });
+      }
+    });
+    expect(luyenRows).toHaveLength(1);
+    expect(luyenRows[0]!.task1).toBe('Bắt dế thủ công trên green 18 hố');
+    expect(luyenRows[0]!.note).toContain('Lịch đang để NT');
+
+    // Sanity-check filterEffectiveLeavesForPlanRow keeps explicit approved leave requests locked
+    const explicitWeekly = {
+      employeeCode: '2013',
+      fullName: 'Bùi Thị Luyến',
+      teamName: 'Tổ Phun tưới',
+      request: { ...lvAdmin.request, id: 'real-req-uuid', employeeId: luyen.id, leaveType: 'WEEKLY' as const },
+    };
+    const filtered = filterEffectiveLeavesForPlanRow([explicitWeekly], {
+      task1: 'Phun phân',
+      task2: null,
+      task3: null,
+    });
+    expect(filtered.effectiveLeaves).toHaveLength(1);
+    expect(filtered.overriddenWeeklyLeaves).toHaveLength(0);
+
+    await container.services.workReports.flushPendingSyncs();
   });
 });
