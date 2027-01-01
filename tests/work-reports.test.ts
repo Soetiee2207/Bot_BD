@@ -1728,6 +1728,114 @@ describe('Task 06 – Daily Work Reports (bc), Daily Plans (kh), Group Type & Ex
     expect(filtered.effectiveLeaves).toHaveLength(1);
     expect(filtered.overriddenWeeklyLeaves).toHaveLength(0);
 
+    // Admin must NOT appear in getDailyView().nextDayPlan.approvedLeaves either
+    const viewBeforeOverride = await container.services.workReports.getDailyView('2027-01-01');
+    expect(
+      viewBeforeOverride.nextDayPlan.approvedLeaves.some((l) => l.employeeCode === 'Admin'),
+    ).toBe(false);
+
+    // Now simulate updating Work Schedule cell directly (e.g. Web edit or HRM sync) from NT -> G5-9
+    // for Luyến on 2027-01-02: getWeeklyOffEmployeesForDate must respect the actual schedule grid!
+    await container.repositories.workSchedules.upsertCellOverride({
+      id: 'ov-luyen-work',
+      department: 'BD',
+      employeeId: luyen.id,
+      workDate: '2027-01-02',
+      shiftCode: 'G5-9',
+      cellNote: null,
+      updatedBy: admin.id,
+      createdAt: '2027-01-01T05:00:00.000Z',
+      updatedAt: '2027-01-01T05:00:00.000Z',
+    });
+    const offAfterManualWork = await container.services.workSchedules.getWeeklyOffEmployeesForDate('2027-01-02');
+    expect(offAfterManualWork.some((e) => e.employeeId === luyen.id)).toBe(false);
+
+    const viewAfterManualWork = await container.services.workReports.getDailyView('2027-01-01');
+    expect(
+      viewAfterManualWork.nextDayPlan.approvedLeaves.some((l) => l.employeeId === luyen.id),
+    ).toBe(false);
+
+    // Re-submit plan -> no weeklyScheduleMismatchSummary, no "Lịch đang để NT" note in Excel
+    const resAfter = await container.services.workReports.submitDailyPlanFromZalo(
+      {
+        planDate: '2027-01-02',
+        defaultTeamKey: 'TO_BVTV',
+        rows: [
+          {
+            employeeRef: '2013',
+            task1: 'Bắt dế thủ công trên green 18 hố',
+            task2: 'Bắt dế thủ công trên green 18 hố',
+            task3: 'Bắt dế thủ công trên green 18 hố',
+            note: null,
+          },
+        ],
+        submittedByEmployeeId: thuy.id,
+        sourceMessageId: 'msg-override-weekly-2',
+      },
+      { actorType: 'BOT', adminId: null, ipAddress: null },
+    );
+    expect(resAfter.weeklyScheduleMismatchSummary).toEqual([]);
+    expect(resAfter.approvedLeaveSummary).not.toContain('2013 - Bùi Thị Luyến');
+    expect(resAfter.approvedLeaveSummary).not.toContain('Admin - Nguyễn Nhật Minh');
+
+    const planPathAfter = await container.services.workReports.syncDailyPlanExcel('2027-01-02');
+    const wbAfter = new ExcelJS.Workbook();
+    await wbAfter.xlsx.readFile(planPathAfter);
+    const wsAfter = wbAfter.worksheets[0]!;
+    let luyenNoteAfter = 'MISSING';
+    wsAfter.eachRow((row) => {
+      if (String(row.getCell(3).value ?? '').includes('Luyến')) {
+        luyenNoteAfter = String(row.getCell(10).value ?? '');
+      }
+    });
+    expect(luyenNoteAfter).toBe('');
+
+    // Verify manual override to G5-9 also supersedes an older APPROVED WEEKLY leave request
+    const luat = await container.services.employees.create(
+      {
+        employeeCode: '2058',
+        fullName: 'Lỗ Bá Luật',
+        position: 'BVTV',
+        teamName: 'Tổ Phun tưới',
+        department: 'BD',
+      },
+      adminActor,
+    );
+    await container.services.leaveRequests.create(
+      { employeeCode: '2058', leaveType: 'WEEKLY', session: 'FULL_DAY', startDate: '2027-01-02' },
+      adminActor,
+    );
+    await container.repositories.workSchedules.upsertCellOverride({
+      id: 'ov-luat-holiday',
+      department: 'BD',
+      employeeId: luat.id,
+      workDate: '2027-01-02',
+      shiftCode: 'L',
+      cellNote: null,
+      updatedBy: admin.id,
+      createdAt: '2027-01-01T06:00:00.000Z',
+      updatedAt: '2027-01-01T06:00:00.000Z',
+    });
+    const viewAfterLuatOverride = await container.services.workReports.getDailyView('2027-01-01');
+    expect(
+      viewAfterLuatOverride.nextDayPlan.approvedLeaves.some((l) => l.employeeId === luat.id),
+    ).toBe(false);
+
+    // Verify manual override changing a workday -> NT is picked up by getWeeklyOffEmployeesForDate
+    await container.repositories.workSchedules.upsertCellOverride({
+      id: 'ov-luyen-nt',
+      department: 'BD',
+      employeeId: luyen.id,
+      workDate: '2027-01-02',
+      shiftCode: 'NT',
+      cellNote: null,
+      updatedBy: admin.id,
+      createdAt: '2027-01-01T07:00:00.000Z',
+      updatedAt: '2027-01-01T07:00:00.000Z',
+    });
+    const offAfterManualNt = await container.services.workSchedules.getWeeklyOffEmployeesForDate('2027-01-02');
+    expect(offAfterManualNt.some((e) => e.employeeId === luyen.id)).toBe(true);
+
     await container.services.workReports.flushPendingSyncs();
   });
 });

@@ -299,7 +299,7 @@ export class WorkReportService {
     dateIso: string,
     preloaded?: { allEmployees?: Employee[] },
   ): Promise<ApprovedLeaveForPlan[]> {
-    const [allApprovedRes, allEmployees] = await Promise.all([
+    const [allApprovedRes, allEmployees, manualOverridesByEmpId] = await Promise.all([
       this.leaveRequests.list({
         status: 'APPROVED',
         from: dateIso,
@@ -310,25 +310,46 @@ export class WorkReportService {
       preloaded?.allEmployees
         ? Promise.resolve(preloaded.allEmployees)
         : this.employees.search({ limit: 5000, offset: 0 }).then((r) => r.items),
+      this.workSchedules?.getManualOverridesForDate
+        ? this.workSchedules.getManualOverridesForDate(dateIso)
+        : Promise.resolve(new Map<string, { shiftCode: string; updatedAt: string }>()),
     ]);
     const allApproved = allApprovedRes.items;
     const empMap = new Map(allEmployees.map((e) => [e.id, e]));
 
-    const results: ApprovedLeaveForPlan[] = allApproved.map((request) => {
+    const results: ApprovedLeaveForPlan[] = [];
+    for (const request of allApproved) {
       const emp = empMap.get(request.employeeId);
-      return {
+      const employeeCode = emp?.employeeCode ?? request.employeeId;
+      if (isIgnoredEmployeeCode(employeeCode)) continue;
+
+      // If a newer manual edit on the Work Schedule grid explicitly changed this date away
+      // from NT/OFF/NGHI TUAN (e.g. G5-9, L, HC), respect the actual schedule grid.
+      if (request.leaveType === 'WEEKLY') {
+        const manual = manualOverridesByEmpId.get(request.employeeId);
+        const decisionTs = request.decidedAt ?? request.updatedAt;
+        if (manual && (!decisionTs || manual.updatedAt >= decisionTs)) {
+          const normManual = normalizeSearchKey(manual.shiftCode).toUpperCase();
+          if (normManual !== 'NT' && normManual !== 'OFF' && normManual !== 'NGHI TUAN') {
+            continue;
+          }
+        }
+      }
+
+      results.push({
         request,
-        employeeCode: emp?.employeeCode ?? request.employeeId,
+        employeeCode,
         fullName: emp?.fullName ?? request.employeeId,
         teamName: emp?.teamName ?? null,
-      };
-    });
+      });
+    }
 
     if (this.workSchedules) {
       const seenEmpIds = new Set(results.map((r) => r.request.employeeId));
       const weeklyOffs = await this.workSchedules.getWeeklyOffEmployeesForDate(dateIso, allEmployees);
       const nowIso = this.clock.now().toISOString();
       for (const wo of weeklyOffs) {
+        if (isIgnoredEmployeeCode(wo.employeeCode)) continue;
         if (seenEmpIds.has(wo.employeeId)) continue;
         seenEmpIds.add(wo.employeeId);
         results.push({

@@ -854,7 +854,11 @@ export function DailyPlanSpreadsheet({
 
             {Array.from(
               approvedLeaves
-                .filter((lv) => !renderedLeaveEmpIds.has(lv.employeeId))
+                .filter(
+                  (lv) =>
+                    !renderedLeaveEmpIds.has(lv.employeeId) &&
+                    (lv.employeeCode ?? '').trim().toLowerCase() !== 'admin',
+                )
                 .reduce((acc, lv) => {
                   const list = acc.get(lv.employeeId) ?? [];
                   list.push(lv);

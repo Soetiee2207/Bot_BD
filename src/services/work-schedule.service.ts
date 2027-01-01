@@ -1026,8 +1026,34 @@ export class WorkScheduleService {
   }
 
   /**
-   * Return active employees whose fixed schedule cell for `dateIso` is `NT` (nghỉ tuần)
-   * and has not been overridden by a leave request or swapped to another day in the week.
+   * Return manual schedule cell overrides saved for `dateIso` across active departments,
+   * keyed by `employeeId`.
+   */
+  async getManualOverridesForDate(
+    dateIso: string,
+  ): Promise<Map<string, { shiftCode: string; updatedAt: string }>> {
+    const templates = await this.workSchedules.listActiveTemplates();
+    const departments =
+      templates.length > 0
+        ? Array.from(new Set(templates.map((t) => t.department)))
+        : ['BD'];
+    const map = new Map<string, { shiftCode: string; updatedAt: string }>();
+    for (const dept of departments) {
+      const overrides = await this.workSchedules.listCellOverridesForRange(dept, dateIso, dateIso);
+      for (const ov of overrides) {
+        const prev = map.get(ov.employeeId);
+        if (!prev || ov.updatedAt >= prev.updatedAt) {
+          map.set(ov.employeeId, { shiftCode: ov.shiftCode, updatedAt: ov.updatedAt });
+        }
+      }
+    }
+    return map;
+  }
+
+  /**
+   * Return active employees whose effective schedule cell for `dateIso` is `NT` (nghỉ tuần)
+   * after applying weekend rotation, manual cell overrides (web edits / HRM sync), and
+   * leave-request overrides / weekly swaps — matching `getWeekView`.
    */
   async getWeeklyOffEmployeesForDate(
     dateIso: string,
@@ -1050,6 +1076,7 @@ export class WorkScheduleService {
     const allEmployees = preloadedEmployees
       ? preloadedEmployees.filter((e) => e.isActive)
       : (await this.employees.search({ isActive: true, limit: 5000, offset: 0 })).items;
+    const empById = new Map(allEmployees.map((e) => [e.id, e]));
     const empByCode = new Map(
       allEmployees.map((e) => [normalizeEmployeeCodeKey(e.employeeCode), e]),
     );
@@ -1066,14 +1093,16 @@ export class WorkScheduleService {
     const seenEmpIds = new Set<string>();
 
     for (const tpl of templates) {
-      const [deptEmployees, approvedLeaves] = await Promise.all([
+      const [deptEmployees, approvedLeaves, manualOverrides] = await Promise.all([
         this.employees.listAllByDepartmentIncludingDeleted(tpl.department),
         this.getApprovedLeavesForDepartmentWeek(
           tpl.department,
           weekRange,
           preloadedEmployees ?? allEmployees,
         ),
+        this.workSchedules.listCellOverridesForRange(tpl.department, dateIso, dateIso),
       ]);
+      const manualByEmpId = new Map(manualOverrides.map((ov) => [ov.employeeId, ov]));
       const { merged: parsed } = await this.getMergedParsedTemplate(tpl, deptEmployees);
       const { overridesByRowDay, weeklySwapsByRowDay } = buildLeaveOverridesMap(
         parsed,
@@ -1082,23 +1111,40 @@ export class WorkScheduleService {
       );
 
       for (const r of parsed.rows) {
-        const { shifts: effectiveBaseShifts } = getEffectiveBaseShiftsForWeek(r, weekRange);
-        const base = effectiveBaseShifts[dayIdx];
-        const normShift = base
-          ? stripVietnameseDiacritics(base.value).replace(/\s+/g, ' ').trim().toUpperCase()
-          : '';
-        if (normShift !== 'NT' && normShift !== 'OFF' && normShift !== 'NGHI TUAN') continue;
-
-        const cellKey = `${r.rowNumber}:${dayIdx}`;
-        if (overridesByRowDay.has(cellKey) || weeklySwapsByRowDay.has(cellKey)) {
-          continue;
-        }
-
         const emp =
+          (r.employeeId ? empById.get(r.employeeId) : undefined) ??
           (!isNewEmployeePlaceholder(r.employeeCode)
             ? empByCode.get(normalizeEmployeeCodeKey(r.employeeCode))
-            : undefined) ?? empByName.get(normalizeEmployeeNameKey(r.fullName));
+            : undefined) ??
+          empByName.get(normalizeEmployeeNameKey(r.fullName));
         if (!emp || seenEmpIds.has(emp.id)) continue;
+
+        const cellKey = `${r.rowNumber}:${dayIdx}`;
+        const override = overridesByRowDay.get(cellKey);
+        const rawManual = manualByEmpId.get(emp.id);
+        const manual =
+          rawManual &&
+          (!override ||
+            !override.latestDecisionAt ||
+            rawManual.updatedAt >= override.latestDecisionAt)
+            ? rawManual
+            : undefined;
+        // Active leave request override (not superseded by a newer manual edit) is handled separately.
+        if (override && !manual) continue;
+
+        const { shifts: effectiveBaseShifts } = getEffectiveBaseShiftsForWeek(r, weekRange);
+        const base = effectiveBaseShifts[dayIdx];
+        const weeklySwap = weeklySwapsByRowDay.get(cellKey);
+        const effectiveValue = manual
+          ? manual.shiftCode
+          : weeklySwap
+            ? weeklySwap.shift.value
+            : (base?.value ?? '');
+        const normShift = stripVietnameseDiacritics(effectiveValue)
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toUpperCase();
+        if (normShift !== 'NT' && normShift !== 'OFF' && normShift !== 'NGHI TUAN') continue;
 
         seenEmpIds.add(emp.id);
         result.push({

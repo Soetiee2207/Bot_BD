@@ -1104,6 +1104,7 @@ function buildDailyPlanWorkbookFromLayout(
   for (const [empId, empLeaves] of leavesByEmpId.entries()) {
     if (renderedLeaveEmpIds.has(empId)) continue;
     const primary = empLeaves[0]!;
+    if ((primary.employeeCode ?? '').trim().toLowerCase() === 'admin') continue;
     const merged = applyApprovedLeavesToPlanItem(
       { task1: null, task2: null, task3: null, note: null },
       empLeaves,
