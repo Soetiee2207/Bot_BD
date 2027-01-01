@@ -335,6 +335,7 @@ export class HrmSyncService {
           await this.applyInboundLock(env.payload);
           touchedTopics.add('work_schedules');
           touchedTopics.add('timesheets');
+          touchedTopics.add('overtime');
           results.push({ eventId: env.eventId, topic: env.topic, status: 'APPLIED', appliedCount: 1 });
         } else if (env.topic === 'WORK_SCHEDULE') {
           const appliedCount = await this.applyInboundWorkSchedule(env.payload);

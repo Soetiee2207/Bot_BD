@@ -20,6 +20,7 @@ export interface OpenPostgresOptions {
 interface TxContext {
   client: pg.PoolClient;
   savepointDepth: number;
+  afterCommitCallbacks: Array<() => void>;
 }
 
 const txStorage = new AsyncLocalStorage<TxContext>();
@@ -72,10 +73,24 @@ export class PgDatabase implements AsyncDb {
     return { rowCount: res.rowCount ?? 0 };
   }
 
+  afterCommit(cb: () => void): void {
+    const active = txStorage.getStore();
+    if (active) {
+      active.afterCommitCallbacks.push(cb);
+      return;
+    }
+    try {
+      cb();
+    } catch {
+      // Post-commit hooks are best-effort and must never break the caller
+    }
+  }
+
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
     const active = txStorage.getStore();
     if (active) {
       const spName = `sp_${active.savepointDepth + 1}`;
+      const beforeLen = active.afterCommitCallbacks.length;
       await active.client.query(`SAVEPOINT ${spName}`);
       active.savepointDepth += 1;
       try {
@@ -83,6 +98,7 @@ export class PgDatabase implements AsyncDb {
         await active.client.query(`RELEASE SAVEPOINT ${spName}`);
         return result;
       } catch (err) {
+        active.afterCommitCallbacks.length = beforeLen;
         await active.client.query(`ROLLBACK TO SAVEPOINT ${spName}`);
         throw err;
       } finally {
@@ -91,17 +107,31 @@ export class PgDatabase implements AsyncDb {
     }
 
     const client = await this.pool.connect();
+    const txContext: TxContext = { client, savepointDepth: 0, afterCommitCallbacks: [] };
+    let committed = false;
+    let result!: T;
     try {
       await client.query('BEGIN');
-      const result = await txStorage.run({ client, savepointDepth: 0 }, fn);
+      result = await txStorage.run(txContext, fn);
       await client.query('COMMIT');
-      return result;
+      committed = true;
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
       throw err;
     } finally {
       client.release();
     }
+
+    if (committed && txContext.afterCommitCallbacks.length > 0) {
+      for (const cb of txContext.afterCommitCallbacks) {
+        try {
+          cb();
+        } catch {
+          // Post-commit hooks are best-effort and must never break the caller
+        }
+      }
+    }
+    return result;
   }
 
   async close(): Promise<void> {

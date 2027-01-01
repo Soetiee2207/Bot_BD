@@ -169,12 +169,18 @@ export class OvertimeController {
     const result = await this.container.services.overtime.batchApprove(request.body, request.actor!, {
       departmentScope: scope,
     });
-    for (const item of result.approved) {
-      await this.notifyZaloOvertimeDecisionIfApplicable(
-        request,
-        item.record,
-        item.employee,
-        item.balance,
+    const chunkSize = 5;
+    for (let i = 0; i < result.approved.length; i += chunkSize) {
+      const chunk = result.approved.slice(i, i + chunkSize);
+      await Promise.allSettled(
+        chunk.map((item) =>
+          this.notifyZaloOvertimeDecisionIfApplicable(
+            request,
+            item.record,
+            item.employee,
+            item.balance,
+          ),
+        ),
       );
     }
     const adminNamesById = await this.getAdminNamesMap();

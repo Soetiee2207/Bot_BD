@@ -19,7 +19,9 @@ export type RealtimeTopic =
   | 'employees'
   | 'leave_ledger'
   | 'shift_rules'
-  | 'zalo';
+  | 'zalo'
+  | 'admin_users'
+  | 'reports';
 
 export interface RealtimeVersionPayload {
   versions: Record<RealtimeTopic, number>;
@@ -32,10 +34,23 @@ interface RealtimeContextValue {
   lastSyncedAt: string | null;
   syncing: boolean;
   syncNow: () => Promise<void>;
+  notifyLocalMutation: (topics: readonly RealtimeTopic[]) => void;
 }
 
 const FALLBACK_POLL_INTERVAL_MS = 10_000;
 const SSE_RETRY_DELAY_MS = 15_000;
+const SSE_STALE_TIMEOUT_MS = 45_000;
+const CATCH_UP_THROTTLE_MS = 2_000;
+const LOCAL_MUTATION_EVENT = 'hrmb:local-mutation';
+
+export function emitLocalMutation(topics: readonly RealtimeTopic[]): void {
+  if (typeof window === 'undefined' || topics.length === 0) return;
+  window.dispatchEvent(
+    new CustomEvent<{ topics: readonly RealtimeTopic[] }>(LOCAL_MUTATION_EVENT, {
+      detail: { topics },
+    }),
+  );
+}
 
 const RealtimeContext = createContext<RealtimeContextValue>({
   versions: {},
@@ -43,6 +58,7 @@ const RealtimeContext = createContext<RealtimeContextValue>({
   lastSyncedAt: null,
   syncing: false,
   syncNow: async () => {},
+  notifyLocalMutation: () => {},
 });
 
 export function RealtimeProvider({ children }: { children: ReactNode }) {
@@ -54,6 +70,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const sseConnectedRef = useRef(false);
+  const lastSseActivityRef = useRef(0);
+  const lastCatchUpRef = useRef(0);
 
   const applyPayload = useCallback((payload: RealtimeVersionPayload | undefined) => {
     if (!mountedRef.current || !payload?.versions) return;
@@ -72,12 +90,12 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const pollOnce = useCallback(
-    async (force = false) => {
+    async (force = false, bypassSse = false) => {
       if (inFlightRef.current) return;
       if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
         return;
       }
-      if (!force && sseConnectedRef.current) return;
+      if (!force && !bypassSse && sseConnectedRef.current) return;
       inFlightRef.current = true;
       if (force) setSyncing(true);
       try {
@@ -96,8 +114,12 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     [applyPayload],
   );
 
+  const notifyLocalMutation = useCallback((topics: readonly RealtimeTopic[]) => {
+    emitLocalMutation(topics);
+  }, []);
+
   const syncNow = useCallback(async () => {
-    await pollOnce(true);
+    await pollOnce(true, true);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('hrmb:manual-sync'));
     }
@@ -121,16 +143,22 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         es = new EventSource(`${baseUrl}/realtime/stream`, { withCredentials: true });
         es.onopen = () => {
           sseConnectedRef.current = true;
+          lastSseActivityRef.current = Date.now();
           consecutiveSseErrors = 0;
           if (mountedRef.current) setConnected(true);
         };
         es.addEventListener('version', (evt) => {
+          lastSseActivityRef.current = Date.now();
           try {
             const parsed = JSON.parse((evt as MessageEvent<string>).data) as RealtimeVersionPayload;
             applyPayload(parsed);
           } catch {
             // ignore malformed event frame
           }
+        });
+        es.addEventListener('ping', () => {
+          lastSseActivityRef.current = Date.now();
+          if (mountedRef.current) setConnected(true);
         });
         es.onerror = () => {
           sseConnectedRef.current = false;
@@ -152,23 +180,41 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    void pollOnce(true);
+    const catchUpPoll = () => {
+      const now = Date.now();
+      if (now - lastCatchUpRef.current < CATCH_UP_THROTTLE_MS) return;
+      lastCatchUpRef.current = now;
+      void pollOnce(false, true);
+    };
+
+    void pollOnce(true, true);
     connectSse();
 
     const timer = window.setInterval(() => {
-      if (!sseConnectedRef.current) {
-        void pollOnce(false);
+      const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      if (sseConnectedRef.current) {
+        if (isVisible && Date.now() - lastSseActivityRef.current > SSE_STALE_TIMEOUT_MS) {
+          sseConnectedRef.current = false;
+          if (es) {
+            es.close();
+            es = null;
+          }
+          void pollOnce(false, true);
+          connectSse();
+        }
+        return;
       }
+      void pollOnce(false);
     }, FALLBACK_POLL_INTERVAL_MS);
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void pollOnce(false);
+        catchUpPoll();
         if (!sseConnectedRef.current) connectSse();
       }
     };
     const handleFocus = () => {
-      void pollOnce(false);
+      catchUpPoll();
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
@@ -186,8 +232,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   }, [applyPayload, pollOnce]);
 
   const value = useMemo<RealtimeContextValue>(
-    () => ({ versions, connected, lastSyncedAt, syncing, syncNow }),
-    [versions, connected, lastSyncedAt, syncing, syncNow],
+    () => ({ versions, connected, lastSyncedAt, syncing, syncNow, notifyLocalMutation }),
+    [versions, connected, lastSyncedAt, syncing, syncNow, notifyLocalMutation],
   );
 
   return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>;
@@ -287,6 +333,23 @@ export function useRealtimeRefresh(
       window.removeEventListener('hrmb:manual-sync', handler);
     };
   }, [scheduleRefresh]);
+
+  // Support instant same-tab refresh after local mutations even if SSE is delayed/dropped
+  useEffect(() => {
+    const subscribed = topicsKey ? (topicsKey.split(',') as RealtimeTopic[]) : [];
+    if (subscribed.length === 0) return;
+    const subscribedSet = new Set<RealtimeTopic>(subscribed);
+
+    const handler = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ topics?: readonly RealtimeTopic[] }>).detail;
+      if (!detail?.topics?.some((t) => subscribedSet.has(t))) return;
+      scheduleRefresh();
+    };
+    window.addEventListener(LOCAL_MUTATION_EVENT, handler);
+    return () => {
+      window.removeEventListener(LOCAL_MUTATION_EVENT, handler);
+    };
+  }, [topicsKey, scheduleRefresh]);
 
   useEffect(() => {
     return () => {

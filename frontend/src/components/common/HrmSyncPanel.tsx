@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, Send, CheckCircle2, AlertTriangle, Link2Off } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DateInputVn } from '@/components/ui/date-input-vn';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { apiClient } from '@/services/api.client';
 import { useAuth } from '@/hooks/use-auth';
 import { getTodayVietnamDate } from '@/lib/date-vn';
@@ -42,24 +43,40 @@ export function HrmSyncPanel() {
   const [fromDate, setFromDate] = useState(() => addDays(today, -14));
   const [toDate, setToDate] = useState(() => addDays(today, 30));
 
-  const loadStatus = useCallback(async () => {
-    setLoading(true);
-    setErrorMessage(null);
+  const loadSeqRef = useRef(0);
+
+  const loadStatus = useCallback(async (silent = false) => {
+    const seq = ++loadSeqRef.current;
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const res = await apiClient.get<{ data: HrmSyncStatus }>('/integrations/hrm/status');
+      if (seq !== loadSeqRef.current) return;
       setStatus(res.data.data);
+      if (silent) setErrorMessage(null);
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Không tải được trạng thái đồng bộ HRM.',
-      );
+      if (seq !== loadSeqRef.current) return;
+      if (!silent) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Không tải được trạng thái đồng bộ HRM.',
+        );
+      }
     } finally {
-      setLoading(false);
+      if (!silent && seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
+
+  useRealtimeRefresh(
+    ['leave_requests', 'overtime', 'work_schedules', 'timesheets', 'employees', 'leave_ledger', 'shift_rules'],
+    () => loadStatus(true),
+    { paused: syncing || flushing, debounceMs: 1000 },
+  );
 
   const handleFlush = async () => {
     setFlushing(true);

@@ -95,11 +95,16 @@ export class LeaveRequestService {
   private onHrmSyncHook:
     | ((items: LeaveRequestSyncItemPayload[]) => Promise<void> | void)
     | null = null;
+  private onExportedHook: (() => void) | null = null;
 
   setOnHrmSyncHook(
     hook: ((items: LeaveRequestSyncItemPayload[]) => Promise<void> | void) | null,
   ): void {
     this.onHrmSyncHook = hook;
+  }
+
+  setOnExportedHook(hook: (() => void) | null): void {
+    this.onExportedHook = hook;
   }
 
   private async emitLeaveSync(
@@ -476,7 +481,11 @@ export class LeaveRequestService {
       if (idsToMark.length > 0) {
         const nowIso = this.clock.now().toISOString();
         await inAsyncTransaction(this.db, async () => {
-          await this.requests.markExported(idsToMark, nowIso, options?.actorId ?? null);
+          const marked = await this.requests.markExported(idsToMark, nowIso, options?.actorId ?? null);
+          if (marked > 0 && this.onExportedHook) {
+            const hook = this.onExportedHook;
+            this.db.afterCommit(() => hook());
+          }
         });
       }
     }

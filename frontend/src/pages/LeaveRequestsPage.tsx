@@ -52,7 +52,7 @@ import {
   LEAVE_TYPE_OPTIONS,
   LeaveRequestStatusBadge,
 } from '@/components/leave-requests/leave-request-status-badge';
-import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
+import { emitLocalMutation, useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
 import { formatShortDateTimeVn as formatShortDateTime } from '@/lib/date-vn';
 import { adminUserService } from '@/services/admin-user.service';
@@ -235,7 +235,15 @@ export function LeaveRequestsPage() {
 
       setRequests(nextData);
       setTotal(nextTotal);
-      if (!silent) setSelectedIds([]);
+      if (silent) {
+        const nextIdSet = new Set(nextData.map((r) => r.id));
+        setSelectedIds((prev) => {
+          const filtered = prev.filter((id) => nextIdSet.has(id));
+          return filtered.length === prev.length ? prev : filtered;
+        });
+      } else {
+        setSelectedIds([]);
+      }
       if (res.meta?.counts) {
         setTabCounts(res.meta.counts);
       }
@@ -383,7 +391,13 @@ export function LeaveRequestsPage() {
     try {
       await leaveRequestService.cancel(req.id, reason.trim() || 'Quản trị viên hủy đơn');
       toast.success('Đã hủy đơn và chuyển sang tab "Đã hủy".');
-      await fetchRequests();
+      if (activeTab !== 'cancelled') {
+        setRequests((prev) => prev.filter((r) => r.id !== req.id));
+        setSelectedIds((prev) => prev.filter((id) => id !== req.id));
+        setTotal((prev) => Math.max(0, prev - 1));
+      }
+      emitLocalMutation(['leave_requests', 'work_schedules', 'timesheets', 'leave_ledger', 'employees']);
+      await fetchRequests(true);
     } catch (error) {
       toast.error(normalizeApiError(error).message);
     }
@@ -399,7 +413,11 @@ export function LeaveRequestsPage() {
     try {
       await leaveRequestService.delete(req.id);
       toast.success('Đã xóa đơn xin nghỉ.');
-      await fetchRequests();
+      setRequests((prev) => prev.filter((r) => r.id !== req.id));
+      setSelectedIds((prev) => prev.filter((id) => id !== req.id));
+      setTotal((prev) => Math.max(0, prev - 1));
+      emitLocalMutation(['leave_requests', 'work_schedules', 'timesheets', 'leave_ledger', 'employees']);
+      await fetchRequests(true);
     } catch (error) {
       toast.error(normalizeApiError(error).message);
     }
@@ -431,13 +449,29 @@ export function LeaveRequestsPage() {
       const res = await leaveRequestService.batchApprove(selectedIds);
       if (res.approvedCount > 0) {
         toast.success(`Đã duyệt thành công ${res.approvedCount} đơn nghỉ.`);
+        const approvedIdSet = new Set(res.approved.map((item) => item.id));
+        if (activeTab === 'pending' && approvedIdSet.size > 0) {
+          setRequests((prev) => prev.filter((r) => !approvedIdSet.has(r.id)));
+          setSelectedIds((prev) => prev.filter((id) => !approvedIdSet.has(id)));
+          setTotal((prev) => Math.max(0, prev - approvedIdSet.size));
+          setTabCounts((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  pending: Math.max(0, prev.pending - approvedIdSet.size),
+                  approved: prev.approved + approvedIdSet.size,
+                }
+              : prev,
+          );
+        }
+        emitLocalMutation(['leave_requests', 'work_schedules', 'timesheets', 'leave_ledger', 'employees']);
       }
       if (res.failedCount > 0) {
         toast.error(
           `${res.failedCount} đơn không thể duyệt: ${res.failed[0]?.message ?? 'Lỗi nghiệp vụ'}`
         );
       }
-      await fetchRequests();
+      await fetchRequests(true);
     } catch (error) {
       toast.error(normalizeApiError(error).message);
     } finally {
@@ -467,7 +501,8 @@ export function LeaveRequestsPage() {
           ? `Đã xuất ${exportedCount} đơn mới và đánh dấu đã xuất.`
           : `Đã xuất tất cả ${exportedCount} đơn xin nghỉ đã duyệt.`,
       );
-      await fetchRequests();
+      emitLocalMutation(['leave_requests']);
+      await fetchRequests(true);
     } catch (error) {
       toast.error(normalizeApiError(error).message);
     } finally {
@@ -480,7 +515,8 @@ export function LeaveRequestsPage() {
     try {
       await leaveRequestService.resetExport([req.id]);
       toast.success('Đã đặt lại trạng thái "Chưa xuất" cho đơn nghỉ.');
-      await fetchRequests();
+      emitLocalMutation(['leave_requests']);
+      await fetchRequests(true);
     } catch (error) {
       toast.error(normalizeApiError(error).message);
     } finally {
@@ -1105,7 +1141,10 @@ export function LeaveRequestsPage() {
         open={detailOpen}
         requestId={selectedRequestId}
         onOpenChange={setDetailOpen}
-        onUpdated={() => void fetchRequests()}
+        onUpdated={() => {
+          emitLocalMutation(['leave_requests', 'work_schedules', 'timesheets', 'leave_ledger', 'employees']);
+          void fetchRequests(true);
+        }}
       />
 
       {/* Create / Edit Dialog */}
@@ -1114,7 +1153,10 @@ export function LeaveRequestsPage() {
         onOpenChange={setFormOpen}
         request={editingRequest}
         employees={employees}
-        onSaved={() => void fetchRequests()}
+        onSaved={() => {
+          emitLocalMutation(['leave_requests', 'work_schedules', 'timesheets', 'leave_ledger', 'employees']);
+          void fetchRequests(true);
+        }}
       />
     </div>
   );

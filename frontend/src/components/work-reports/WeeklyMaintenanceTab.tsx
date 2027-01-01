@@ -22,6 +22,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { formatDdMmYyyy, getTodayVietnamDate } from '@/lib/date-vn';
 import { fileToBase64 } from '@/lib/file-utils';
 import { cn } from '@/lib/utils';
@@ -80,35 +81,52 @@ export function WeeklyMaintenanceTab() {
   dirtyRef.current = dirty;
   weekStartRef.current = view?.weekRange.startDate ?? null;
 
-  const fetchWeek = useCallback(async (targetDate: string) => {
-    setLoading(true);
-    setErrorMessage(null);
-    setSavedDraftAvailable(null);
+  const fetchSeqRef = useRef(0);
+
+  const fetchWeek = useCallback(async (targetDate: string, silent = false) => {
+    const seq = ++fetchSeqRef.current;
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+      setSavedDraftAvailable(null);
+    }
     try {
       const res = await weeklyMaintenanceService.getView({ startDate: targetDate });
+      if (seq !== fetchSeqRef.current) return;
       setView(res);
       setDraft(res.state);
       setDirty(false);
-      try {
-        const raw = sessionStorage.getItem(`${DRAFT_STORAGE_PREFIX}${res.weekRange.startDate}`);
-        if (raw) {
-          setSavedDraftAvailable(JSON.parse(raw) as WeeklyMaintenanceState);
+      if (!silent) {
+        try {
+          const raw = sessionStorage.getItem(`${DRAFT_STORAGE_PREFIX}${res.weekRange.startDate}`);
+          if (raw) {
+            setSavedDraftAvailable(JSON.parse(raw) as WeeklyMaintenanceState);
+          }
+        } catch {
+          // ignore invalid draft cache
         }
-      } catch {
-        // ignore invalid draft cache
       }
     } catch (err) {
-      setErrorMessage(normalizeApiError(err).message);
-      setView(null);
-      setDraft(null);
+      if (seq !== fetchSeqRef.current) return;
+      if (!silent) {
+        setErrorMessage(normalizeApiError(err).message);
+        setView(null);
+        setDraft(null);
+      }
     } finally {
-      setLoading(false);
+      if (!silent && seq === fetchSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void fetchWeek(refDate);
   }, [fetchWeek, refDate]);
+
+  useRealtimeRefresh(
+    ['work_reports'],
+    () => fetchWeek(refDate, true),
+    { paused: dirty || saving || generating || uploading },
+  );
 
   // Warn before closing tab with unsaved changes
   useEffect(() => {

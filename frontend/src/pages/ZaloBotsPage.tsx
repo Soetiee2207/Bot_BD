@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bot, MessageSquareText, Users } from 'lucide-react';
 import { toast } from 'sonner';
 import { BotFormDialog } from '@/components/zalo-bots/BotFormDialog';
@@ -7,6 +7,7 @@ import { BotTemplatesTab } from '@/components/zalo-bots/BotTemplatesTab';
 import { ZaloGroupFormDialog } from '@/components/zalo-bots/ZaloGroupFormDialog';
 import { ZaloGroupsTab } from '@/components/zalo-bots/ZaloGroupsTab';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { normalizeApiError } from '@/services/api.client';
 import { zaloBotService } from '@/services/zalo-bot.service';
 import type { ZaloBot, ZaloGroup } from '@/types/zalo-bot.types';
@@ -30,34 +31,45 @@ export function ZaloBotsPage() {
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<ZaloGroup | null>(null);
 
-  const loadBots = useCallback(async () => {
-    setBotsLoading(true);
-    setBotsError(null);
+  const botsSeqRef = useRef(0);
+  const groupsSeqRef = useRef(0);
+
+  const loadBots = useCallback(async (silent = false) => {
+    const seq = ++botsSeqRef.current;
+    if (!silent) {
+      setBotsLoading(true);
+      setBotsError(null);
+    }
     try {
       const list = await zaloBotService.list();
+      if (seq !== botsSeqRef.current) return;
       setBots(list);
       setSelectedBotId((prev) => {
         if (prev && list.some((b) => b.id === prev)) return prev;
         return list[0]?.id ?? '';
       });
     } catch (err) {
-      setBotsError(normalizeApiError(err).message);
+      if (seq !== botsSeqRef.current) return;
+      if (!silent) setBotsError(normalizeApiError(err).message);
     } finally {
-      setBotsLoading(false);
+      if (!silent && seq === botsSeqRef.current) setBotsLoading(false);
     }
   }, []);
 
-  const loadGroups = useCallback(async () => {
-    setGroupsLoading(true);
+  const loadGroups = useCallback(async (silent = false) => {
+    const seq = ++groupsSeqRef.current;
+    if (!silent) setGroupsLoading(true);
     try {
       const list = await zaloBotService.listGroups(
         groupBotFilter !== 'all' ? { botId: groupBotFilter } : undefined,
       );
+      if (seq !== groupsSeqRef.current) return;
       setGroups(list);
     } catch (err) {
-      toast.error(normalizeApiError(err).message);
+      if (seq !== groupsSeqRef.current) return;
+      if (!silent) toast.error(normalizeApiError(err).message);
     } finally {
-      setGroupsLoading(false);
+      if (!silent && seq === groupsSeqRef.current) setGroupsLoading(false);
     }
   }, [groupBotFilter]);
 
@@ -70,6 +82,17 @@ export function ZaloBotsPage() {
       void loadGroups();
     }
   }, [activeTab, loadGroups]);
+
+  useRealtimeRefresh(
+    ['zalo'],
+    () => {
+      void loadBots(true);
+      if (activeTab === 'groups') {
+        void loadGroups(true);
+      }
+    },
+    { paused: botModalOpen || groupModalOpen },
+  );
 
   const handleToggleBotActive = async (bot: ZaloBot) => {
     setTogglingBotId(bot.id);

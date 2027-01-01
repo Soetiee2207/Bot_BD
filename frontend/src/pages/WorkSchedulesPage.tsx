@@ -167,7 +167,10 @@ export function WorkSchedulesPage() {
     };
   }, [isSuperAdmin, user?.department]);
 
+  const fetchSeqRef = useRef(0);
+
   const fetchWeekSchedule = useCallback(async (silent = false) => {
+    const seq = ++fetchSeqRef.current;
     if (!silent) {
       setLoading(true);
       setErrorMessage(null);
@@ -180,6 +183,7 @@ export function WorkSchedulesPage() {
         }),
         shiftRuleService.getBundle(selectedDepartment || 'BD').catch(() => null),
       ]);
+      if (seq !== fetchSeqRef.current) return;
       setWeekData(res);
       if (rulesBundle) {
         setShiftRules(rulesBundle.rules);
@@ -190,12 +194,13 @@ export function WorkSchedulesPage() {
         setExtraDinnerPerDay(res.mealConfig.extraDinnerPerDay);
       }
     } catch (error) {
+      if (seq !== fetchSeqRef.current) return;
       if (!silent) {
         setErrorMessage(normalizeApiError(error).message);
         setWeekData(null);
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && seq === fetchSeqRef.current) setLoading(false);
     }
   }, [selectedDepartment, selectedDate]);
 

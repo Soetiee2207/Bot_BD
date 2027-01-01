@@ -87,6 +87,18 @@ export async function buildApp(container: AppContainer): Promise<FastifyInstance
     }
   });
 
+  app.addHook('onSend', async (request, reply, payload) => {
+    const rawPath = (request.url.split('?')[0] ?? '/').trim();
+    if (
+      (rawPath === '/api' || rawPath.startsWith('/api/')) &&
+      reply.getHeader('cache-control') === undefined
+    ) {
+      reply.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+      reply.header('Pragma', 'no-cache');
+    }
+    return payload;
+  });
+
   app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, request, reply) => {
     if (err instanceof AppError) {
       return reply.code(err.statusCode).send({

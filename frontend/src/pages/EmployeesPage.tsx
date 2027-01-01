@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -102,7 +102,10 @@ export function EmployeesPage() {
     };
   }, [isSuperAdmin, departmentFilter]);
 
+  const fetchSeqRef = useRef(0);
+
   const fetchEmployees = useCallback(async (silent = false) => {
+    const seq = ++fetchSeqRef.current;
     if (!silent) {
       setLoading(true);
       setErrorMessage(null);
@@ -125,15 +128,17 @@ export function EmployeesPage() {
         params.isActive = statusFilter;
       }
       const res = await employeeService.list(params);
+      if (seq !== fetchSeqRef.current) return;
       setEmployees(res.data);
       setTotal(res.meta.total);
     } catch (error) {
+      if (seq !== fetchSeqRef.current) return;
       if (!silent) {
         const normalized = normalizeApiError(error);
         setErrorMessage(normalized.message);
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && seq === fetchSeqRef.current) setLoading(false);
     }
   }, [page, debouncedSearch, isSuperAdmin, departmentFilter, positionFilter, statusFilter]);
 

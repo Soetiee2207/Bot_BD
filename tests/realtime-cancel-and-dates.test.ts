@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
+import { inAsyncTransaction } from '../src/database/async-db.js';
 import type { Employee, LeaveRequest } from '../src/domain/entities.js';
+import { AUDIT_ACTIONS } from '../src/services/audit.service.js';
+import { topicsForAuditAction } from '../src/services/realtime.service.js';
 import {
   formatApprovalDecisionMessage,
   formatLeaveCreatedReply,
@@ -276,6 +279,90 @@ describe('Full DD/MM/YYYY Zalo replies, cancel re-request, override sync, and re
     expect(afterLeave.leave_requests).toBeGreaterThan(afterEmp.leave_requests);
     expect(afterLeave.timesheets).toBeGreaterThan(afterEmp.timesheets);
 
+    // Every /api/* GET response should include no-store Cache-Control to avoid proxy/browser stale reads
+    const otListRes = await app.inject({
+      method: 'GET',
+      url: '/api/overtime?status=PENDING',
+      headers: { cookie: cookieHeader },
+    });
+    expect(otListRes.statusCode).toBe(200);
+    expect(otListRes.headers['cache-control']).toContain('no-store');
+
+    const leaveListRes = await app.inject({
+      method: 'GET',
+      url: '/api/leave-requests?status=PENDING',
+      headers: { cookie: cookieHeader },
+    });
+    expect(leaveListRes.statusCode).toBe(200);
+    expect(leaveListRes.headers['cache-control']).toContain('no-store');
+
     await app.close();
+  });
+
+  it('defers RealtimeBus publish until after DB commit and skips publish on rollback', async () => {
+    ctx = await createTestContext();
+    const { db, services } = ctx.container;
+    const before = services.realtime.getSnapshot().versions;
+
+    const events: string[] = [];
+    await inAsyncTransaction(db, async () => {
+      db.afterCommit(() => events.push('committed'));
+      await services.audit.record(
+        ctx!.adminActor,
+        AUDIT_ACTIONS.OVERTIME_APPROVED,
+        { type: 'overtime_record', id: 'ot-commit-test' },
+      );
+      // Must NOT have published yet while inside transaction
+      expect(services.realtime.getSnapshot().versions.overtime).toBe(before.overtime);
+      expect(events).toEqual([]);
+    });
+
+    expect(events).toEqual(['committed']);
+    expect(services.realtime.getSnapshot().versions.overtime).toBe(before.overtime + 1);
+    expect(services.realtime.getSnapshot().versions.employees).toBe(before.employees + 1);
+
+    const afterCommit = services.realtime.getSnapshot().versions;
+
+    // Rolled-back top-level transaction must NOT fire afterCommit or publish
+    await expect(
+      inAsyncTransaction(db, async () => {
+        db.afterCommit(() => events.push('rolled-back'));
+        await services.audit.record(
+          ctx!.adminActor,
+          AUDIT_ACTIONS.OVERTIME_APPROVED,
+          { type: 'overtime_record', id: 'ot-rollback-test' },
+        );
+        throw new Error('force rollback');
+      }),
+    ).rejects.toThrow('force rollback');
+
+    expect(events).toEqual(['committed']);
+    expect(services.realtime.getSnapshot().versions.overtime).toBe(afterCommit.overtime);
+
+    // Rolled-back inner savepoint must drop only its own afterCommit callbacks
+    await inAsyncTransaction(db, async () => {
+      db.afterCommit(() => events.push('outer-committed'));
+      await expect(
+        inAsyncTransaction(db, async () => {
+          db.afterCommit(() => events.push('inner-rolled-back'));
+          throw new Error('inner rollback');
+        }),
+      ).rejects.toThrow('inner rollback');
+    });
+    expect(events).toEqual(['committed', 'outer-committed']);
+  });
+
+  it('maps audit actions to expected realtime topics', () => {
+    expect(topicsForAuditAction(AUDIT_ACTIONS.OVERTIME_APPROVED)).toEqual(
+      expect.arrayContaining(['overtime', 'work_schedules', 'timesheets', 'employees']),
+    );
+    expect(topicsForAuditAction(AUDIT_ACTIONS.LEAVE_REQUEST_APPROVED)).toEqual(
+      expect.arrayContaining(['leave_requests', 'work_schedules', 'timesheets', 'leave_ledger', 'work_reports', 'employees']),
+    );
+    expect(topicsForAuditAction(AUDIT_ACTIONS.ADMIN_USER_CREATED)).toEqual(['admin_users']);
+    expect(topicsForAuditAction(AUDIT_ACTIONS.BACKUP_COMPLETED)).toEqual(['reports']);
+    expect(topicsForAuditAction(AUDIT_ACTIONS.WEEKLY_REPORT_GENERATED)).toEqual(
+      expect.arrayContaining(['work_reports', 'leave_requests', 'reports']),
+    );
   });
 });

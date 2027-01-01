@@ -10,6 +10,8 @@ export const REALTIME_TOPICS = [
   'leave_ledger',
   'shift_rules',
   'zalo',
+  'admin_users',
+  'reports',
 ] as const;
 
 export type RealtimeTopic = (typeof REALTIME_TOPICS)[number];
@@ -24,7 +26,7 @@ export interface RealtimeSnapshot {
  */
 export function topicsForAuditAction(action: AuditAction): readonly RealtimeTopic[] {
   if (action.startsWith('LEAVE_REQUEST_') || action.startsWith('LEAVE_WEEKLY_')) {
-    return ['leave_requests', 'work_schedules', 'timesheets', 'leave_ledger', 'work_reports'];
+    return ['leave_requests', 'work_schedules', 'timesheets', 'leave_ledger', 'work_reports', 'employees'];
   }
   if (action.startsWith('LEAVE_BALANCE_') || action.startsWith('LEAVE_LEDGER_')) {
     return ['leave_ledger', 'employees'];
@@ -36,7 +38,7 @@ export function topicsForAuditAction(action: AuditAction): readonly RealtimeTopi
     return ['timesheets'];
   }
   if (action.startsWith('OVERTIME_') || action.startsWith('COMP_HOURS_')) {
-    return ['overtime', 'work_schedules', 'timesheets'];
+    return ['overtime', 'work_schedules', 'timesheets', 'employees'];
   }
   if (action.startsWith('WORK_REPORT_') || action.startsWith('WORK_PLAN_') || action.startsWith('WEEKLY_MAINTENANCE_')) {
     return ['work_reports'];
@@ -50,8 +52,14 @@ export function topicsForAuditAction(action: AuditAction): readonly RealtimeTopi
   if (action.startsWith('ZALO_') || action.startsWith('BOT_TEMPLATE_')) {
     return ['zalo'];
   }
+  if (action.startsWith('ADMIN_USER_') || action.startsWith('ADMIN_PASSWORD_')) {
+    return ['admin_users'];
+  }
+  if (action.startsWith('BACKUP_') || action.startsWith('RETENTION_')) {
+    return ['reports'];
+  }
   if (action.startsWith('WEEKLY_REPORT_')) {
-    return ['work_reports', 'leave_requests'];
+    return ['work_reports', 'leave_requests', 'reports'];
   }
   return [];
 }
@@ -74,6 +82,8 @@ export class RealtimeBus {
     leave_ledger: 1,
     shift_rules: 1,
     zalo: 1,
+    admin_users: 1,
+    reports: 1,
   };
   private updatedAt = new Date().toISOString();
   private readonly listeners = new Set<RealtimeListener>();

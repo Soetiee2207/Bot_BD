@@ -153,7 +153,10 @@ export function TimesheetsPage() {
       .then((depts) => setDepartments(Array.from(new Set(['BD', ...depts])).sort((a, b) => a.localeCompare(b, 'vi'))));
   }, [isSuperAdmin]);
 
+  const fetchSeqRef = useRef(0);
+
   const fetchTimesheet = useCallback(async (silent = false) => {
+    const seq = ++fetchSeqRef.current;
     if (!silent) {
       setLoading(true);
       setErrorMessage(null);
@@ -165,14 +168,16 @@ export function TimesheetsPage() {
         month: selectedMonth,
         fillFutureWorkdays,
       });
+      if (seq !== fetchSeqRef.current) return;
       setData(res);
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       if (!silent) {
         setErrorMessage(normalizeApiError(err).message);
         setData(null);
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && seq === fetchSeqRef.current) setLoading(false);
     }
   }, [selectedDepartment, selectedYear, selectedMonth, fillFutureWorkdays]);
 

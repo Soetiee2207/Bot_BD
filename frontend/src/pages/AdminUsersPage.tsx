@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   KeyRound,
@@ -37,6 +37,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { useAuth } from '@/hooks/use-auth';
 import { adminUserService } from '@/services/admin-user.service';
 import { normalizeApiError } from '@/services/api.client';
@@ -68,26 +69,39 @@ export function AdminUsersPage() {
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setErrorMessage(null);
+  const loadSeqRef = useRef(0);
+
+  const loadData = useCallback(async (silent = false) => {
+    const seq = ++loadSeqRef.current;
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const [userList, deptList] = await Promise.all([
         adminUserService.list(),
         adminUserService.listDepartments().catch(() => [] as string[]),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setUsers(userList);
       setDepartments(deptList);
     } catch (err) {
-      setErrorMessage(normalizeApiError(err).message);
+      if (seq !== loadSeqRef.current) return;
+      if (!silent) setErrorMessage(normalizeApiError(err).message);
     } finally {
-      setLoading(false);
+      if (!silent && seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useRealtimeRefresh(
+    ['admin_users'],
+    () => loadData(true),
+    { paused: formOpen || Boolean(resetTarget) },
+  );
 
   const openCreateModal = () => {
     setEditingUser(null);

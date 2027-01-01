@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileText, RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -41,6 +41,7 @@ import {
   getMonthDateRange,
   getYearDateRange,
 } from '@/lib/reports';
+import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { normalizeApiError } from '@/services/api.client';
 import { employeeService } from '@/services/employee.service';
 import { leaveRequestService } from '@/services/leave-request.service';
@@ -90,10 +91,15 @@ export function ReportsPage() {
     }
   }, [periodMode, selectedYear, selectedMonth]);
 
-  const fetchReportData = useCallback(async () => {
+  const fetchSeqRef = useRef(0);
+
+  const fetchReportData = useCallback(async (silent = false) => {
     if (!fromDate || !toDate) return;
-    setLoading(true);
-    setErrorMessage(null);
+    const seq = ++fetchSeqRef.current;
+    if (!silent) {
+      setLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const reqParams: Omit<LeaveRequestListParams, 'page' | 'limit'> = {
         from: fromDate,
@@ -108,22 +114,31 @@ export function ReportsPage() {
         leaveRequestService.listAll(reqParams),
       ]);
 
+      if (seq !== fetchSeqRef.current) return;
       setEmployees(allEmployees);
       setRequests(reqResult.items);
       setTotalRequestsMeta(reqResult.total);
     } catch (error) {
-      const normalized = normalizeApiError(error);
-      setErrorMessage(normalized.message);
-      setRequests([]);
-      setTotalRequestsMeta(0);
+      if (seq !== fetchSeqRef.current) return;
+      if (!silent) {
+        const normalized = normalizeApiError(error);
+        setErrorMessage(normalized.message);
+        setRequests([]);
+        setTotalRequestsMeta(0);
+      }
     } finally {
-      setLoading(false);
+      if (!silent && seq === fetchSeqRef.current) setLoading(false);
     }
   }, [fromDate, toDate, typeFilter, statusFilter, employeeFilter]);
 
   useEffect(() => {
     void fetchReportData();
   }, [fetchReportData]);
+
+  useRealtimeRefresh(
+    ['leave_requests', 'employees', 'work_reports', 'reports'],
+    () => fetchReportData(true),
+  );
 
   const balanceYear = useMemo(() => {
     if (periodMode === 'month' || periodMode === 'year') return selectedYear;

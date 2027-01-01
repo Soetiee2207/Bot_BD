@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import { apiClient } from '@/services/api.client';
@@ -135,15 +135,22 @@ export function SidebarContent({
     }
   }, [driveSyncing]);
 
+  const countsSeqRef = useRef(0);
+
   const loadCounts = useCallback(() => {
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    const seq = ++countsSeqRef.current;
     void leaveRequestService
       .list({ page: 1, limit: 1, status: 'PENDING' })
-      .then((r) => setPendingLeaves(r.meta.total))
+      .then((r) => {
+        if (seq === countsSeqRef.current) setPendingLeaves(r.meta.total);
+      })
       .catch(() => {});
     void overtimeService
       .list({ page: 1, limit: 1, status: 'PENDING' })
-      .then((r) => setPendingOt(r.meta.total))
+      .then((r) => {
+        if (seq === countsSeqRef.current) setPendingOt(r.meta.total);
+      })
       .catch(() => {});
   }, []);
 

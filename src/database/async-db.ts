@@ -26,6 +26,7 @@ export interface AsyncDb {
     params?: unknown[] | Record<string, unknown>,
   ): Promise<{ rowCount: number }>;
   transaction<T>(fn: () => Promise<T>): Promise<T>;
+  afterCommit(cb: () => void): void;
   close(): Promise<void>;
 }
 
@@ -42,6 +43,7 @@ export function normalizeSqlForSqlite(sql: string): string {
 
 interface SqliteTxContext {
   savepointDepth: number;
+  afterCommitCallbacks: Array<() => void>;
 }
 
 const sqliteTxStorage = new AsyncLocalStorage<SqliteTxContext>();
@@ -109,10 +111,24 @@ export class SqliteAsyncDb implements AsyncDb {
     return { rowCount: res.changes ?? 0 };
   }
 
+  afterCommit(cb: () => void): void {
+    const active = sqliteTxStorage.getStore();
+    if (active) {
+      active.afterCommitCallbacks.push(cb);
+      return;
+    }
+    try {
+      cb();
+    } catch {
+      // Post-commit hooks are best-effort and must never break the caller
+    }
+  }
+
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
     const active = sqliteTxStorage.getStore();
     if (active) {
       const spName = `sp_${active.savepointDepth + 1}`;
+      const beforeLen = active.afterCommitCallbacks.length;
       this.db.exec(`SAVEPOINT ${spName}`);
       active.savepointDepth += 1;
       try {
@@ -120,6 +136,7 @@ export class SqliteAsyncDb implements AsyncDb {
         this.db.exec(`RELEASE SAVEPOINT ${spName}`);
         return result;
       } catch (err) {
+        active.afterCommitCallbacks.length = beforeLen;
         this.db.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
         this.db.exec(`RELEASE SAVEPOINT ${spName}`);
         throw err;
@@ -141,11 +158,14 @@ export class SqliteAsyncDb implements AsyncDb {
     this.txTail = next;
     await prev;
 
+    const txContext: SqliteTxContext = { savepointDepth: 0, afterCommitCallbacks: [] };
+    let committed = false;
+    let result!: T;
     try {
       this.db.exec('BEGIN IMMEDIATE');
-      const result = await sqliteTxStorage.run({ savepointDepth: 0 }, fn);
+      result = await sqliteTxStorage.run(txContext, fn);
       this.db.exec('COMMIT');
-      return result;
+      committed = true;
     } catch (err) {
       if (this.db.inTransaction) {
         try {
@@ -161,6 +181,17 @@ export class SqliteAsyncDb implements AsyncDb {
         sqliteFileTxTail.delete(lockKey);
       }
     }
+
+    if (committed && txContext.afterCommitCallbacks.length > 0) {
+      for (const cb of txContext.afterCommitCallbacks) {
+        try {
+          cb();
+        } catch {
+          // Post-commit hooks are best-effort and must never break the caller
+        }
+      }
+    }
+    return result;
   }
 
   async close(): Promise<void> {

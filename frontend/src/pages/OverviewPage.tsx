@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -56,7 +56,10 @@ export function OverviewPage() {
   const [todayLeaves, setTodayLeaves] = useState<LeaveRequest[]>([]);
   const [recentRequests, setRecentRequests] = useState<LeaveRequest[]>([]);
 
+  const loadSeqRef = useRef(0);
+
   const loadOverview = useCallback(async (silent = false) => {
+    const seq = ++loadSeqRef.current;
     if (!silent) setLoading(true);
     try {
       const [allEmps, pendingRes, otRes, todayRes, recentRes, weekRes, rulesBundle] =
@@ -70,6 +73,7 @@ export function OverviewPage() {
           shiftRuleService.getBundle(department).catch(() => null),
         ]);
 
+      if (seq !== loadSeqRef.current) return;
       setTotalEmployees(allEmps.length);
       const tMap = new Map<string, { teamName: string | null; position: string | null }>();
       for (const e of allEmps) {
@@ -115,7 +119,7 @@ export function OverviewPage() {
         }
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && seq === loadSeqRef.current) setLoading(false);
     }
   }, [department, todayVn]);
 

@@ -25,7 +25,7 @@ export interface OvertimeRejectDialogProps {
   record: OvertimeRecordItem | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onRejected?: () => void;
+  onRejected?: (recordId: string) => void;
 }
 
 export function OvertimeRejectDialog({
@@ -57,7 +57,7 @@ export function OvertimeRejectDialog({
       await overtimeService.reject(record.id, trimmed);
       toast.success('Đã từ chối bản ghi tăng ca.');
       onOpenChange(false);
-      onRejected?.();
+      onRejected?.(record.id);
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     } finally {

@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { AppContainer } from '../container.js';
 import { createRequireAdminHook } from '../security/http-auth.js';
 
-const SSE_HEARTBEAT_MS = 25_000;
+const SSE_HEARTBEAT_MS = 20_000;
 
 export function registerRealtimeRoutes(app: FastifyInstance, container: AppContainer): void {
   const requireAdmin = createRequireAdminHook(container.services.auth);
@@ -38,7 +38,7 @@ export function registerRealtimeRoutes(app: FastifyInstance, container: AppConta
 
     const heartbeat = setInterval(() => {
       if (raw.writableEnded || raw.destroyed) return;
-      raw.write(': ping\n\n');
+      writeEvent('ping', { ts: Date.now() });
     }, SSE_HEARTBEAT_MS);
     heartbeat.unref?.();
 

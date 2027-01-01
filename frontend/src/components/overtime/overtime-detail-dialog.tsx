@@ -21,7 +21,7 @@ export interface OvertimeDetailDialogProps {
   record: OvertimeRecordItem | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onApproved?: () => void;
+  onApproved?: (recordId: string) => void;
   onRequestReject?: (record: OvertimeRecordItem) => void;
 }
 
@@ -69,7 +69,7 @@ export function OvertimeDetailDialog({
       await overtimeService.approve(record.id);
       toast.success('Đã duyệt bản ghi tăng ca và cộng giờ nghỉ bù.');
       onOpenChange(false);
-      onApproved?.();
+      onApproved?.(record.id);
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     } finally {

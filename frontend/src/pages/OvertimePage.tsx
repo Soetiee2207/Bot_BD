@@ -65,7 +65,7 @@ import {
   OVERTIME_PROCESSED_STATUS_OPTIONS,
   OvertimeStatusBadge,
 } from '@/components/overtime/overtime-status-badge';
-import { useRealtimeRefresh } from '@/contexts/RealtimeContext';
+import { emitLocalMutation, useRealtimeRefresh } from '@/contexts/RealtimeContext';
 import {
   addDaysIso,
   formatDdMmYyyy,
@@ -394,7 +394,15 @@ export function OvertimePage() {
       setTotal(nextTotal);
       setSummary(otRes.meta?.summary ?? EMPTY_SUMMARY);
       setPendingTotal(otRes.meta?.pendingTotal ?? 0);
-      if (!silent) setSelectedIds([]);
+      if (silent) {
+        const nextIdSet = new Set(nextData.map((r) => r.id));
+        setSelectedIds((prev) => {
+          const filtered = prev.filter((id) => nextIdSet.has(id));
+          return filtered.length === prev.length ? prev : filtered;
+        });
+      } else {
+        setSelectedIds([]);
+      }
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       if (!silent) setErrorMessage(normalizeApiError(err).message);
@@ -427,7 +435,41 @@ export function OvertimePage() {
   useRealtimeRefresh(
     ['overtime'],
     () => loadData(true),
-    { paused: detailOpen || rejectOpen || addOpen || adjustOpen || selectedIds.length > 0 },
+    {
+      paused:
+        detailOpen ||
+        rejectOpen ||
+        addOpen ||
+        adjustOpen ||
+        Boolean(editingRec) ||
+        batchApproving ||
+        Boolean(approvingId) ||
+        selectedIds.length > 0,
+    },
+  );
+
+  const removeRecordsLocally = useCallback(
+    (ids: Iterable<string>) => {
+      const idSet = new Set(ids);
+      if (idSet.size === 0) return;
+      let removedCount = 0;
+      setRecords((prev) => {
+        const next = prev.filter((r) => {
+          if (idSet.has(r.id)) {
+            removedCount += 1;
+            return false;
+          }
+          return true;
+        });
+        return removedCount > 0 ? next : prev;
+      });
+      setSelectedIds((prev) => prev.filter((id) => !idSet.has(id)));
+      setTotal((prev) => Math.max(0, prev - idSet.size));
+      if (activeTab === 'pending') {
+        setPendingTotal((prev) => Math.max(0, prev - idSet.size));
+      }
+    },
+    [activeTab],
   );
 
   const hasActiveFilters =
@@ -515,7 +557,11 @@ export function OvertimePage() {
       await overtimeService.approve(rec.id);
       const label = rec.employee ? `${rec.employee.employeeCode} - ${rec.employee.fullName}` : rec.employeeId;
       toast.success(`Đã duyệt tăng ca +${rec.hours}h cho ${label} và cộng quỹ nghỉ bù.`);
-      await loadData();
+      if (activeTab === 'pending') {
+        removeRecordsLocally([rec.id]);
+      }
+      emitLocalMutation(['overtime', 'work_schedules', 'timesheets', 'employees']);
+      await loadData(true);
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     } finally {
@@ -530,13 +576,17 @@ export function OvertimePage() {
       const res = await overtimeService.batchApprove(selectedIds);
       if (res.approvedCount > 0) {
         toast.success(`Đã duyệt thành công ${res.approvedCount} bản ghi tăng ca.`);
+        if (activeTab === 'pending') {
+          removeRecordsLocally(res.approved.map((item) => item.id));
+        }
+        emitLocalMutation(['overtime', 'work_schedules', 'timesheets', 'employees']);
       }
       if (res.failedCount > 0) {
         toast.error(
           `${res.failedCount} bản ghi không thể duyệt: ${res.failed[0]?.message ?? 'Lỗi nghiệp vụ'}`,
         );
       }
-      await loadData();
+      await loadData(true);
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     } finally {
@@ -590,7 +640,8 @@ export function OvertimePage() {
       setEmpFilter('');
       setCodesText('');
       setWorkDesc('');
-      await Promise.all([loadData(), refreshEmployees()]);
+      emitLocalMutation(['overtime', 'work_schedules', 'timesheets', 'employees']);
+      await Promise.all([loadData(true), refreshEmployees()]);
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     } finally {
@@ -622,7 +673,8 @@ export function OvertimePage() {
       setAdjustOpen(false);
       setAdjustEmpFilter('');
       setAdjustReason('');
-      await Promise.all([loadData(), refreshEmployees()]);
+      emitLocalMutation(['overtime', 'employees']);
+      await Promise.all([loadData(true), refreshEmployees()]);
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     } finally {
@@ -689,7 +741,8 @@ export function OvertimePage() {
       await overtimeService.update(editingRec.id, payload);
       toast.success('Đã cập nhật bản ghi tăng ca.');
       setEditingRec(null);
-      await loadData();
+      emitLocalMutation(['overtime', 'work_schedules', 'timesheets', 'employees']);
+      await loadData(true);
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     } finally {
@@ -716,7 +769,9 @@ export function OvertimePage() {
           ? 'Đã xóa bản ghi tăng ca và cập nhật quỹ giờ nghỉ bù.'
           : 'Đã xóa bản ghi tăng ca.',
       );
-      await loadData();
+      removeRecordsLocally([rec.id]);
+      emitLocalMutation(['overtime', 'work_schedules', 'timesheets', 'employees']);
+      await loadData(true);
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     }
@@ -744,7 +799,8 @@ export function OvertimePage() {
           ? `Đã xuất ${exportedCount} lượt tăng ca mới và đánh dấu đã xuất.`
           : `Đã xuất tất cả ${exportedCount} lượt tăng ca đã duyệt.`,
       );
-      await loadData();
+      emitLocalMutation(['overtime']);
+      await loadData(true);
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     } finally {
@@ -757,7 +813,8 @@ export function OvertimePage() {
     try {
       await overtimeService.resetExport([rec.id]);
       toast.success('Đã đặt lại trạng thái "Chưa xuất" cho lượt tăng ca.');
-      await loadData();
+      emitLocalMutation(['overtime']);
+      await loadData(true);
     } catch (err) {
       toast.error(normalizeApiError(err).message);
     } finally {
@@ -1488,7 +1545,11 @@ export function OvertimePage() {
         record={detailRecord}
         open={detailOpen}
         onOpenChange={setDetailOpen}
-        onApproved={() => void loadData()}
+        onApproved={(recordId) => {
+          if (activeTab === 'pending') removeRecordsLocally([recordId]);
+          emitLocalMutation(['overtime', 'work_schedules', 'timesheets', 'employees']);
+          void loadData(true);
+        }}
         onRequestReject={(rec) => {
           setRejectRecord(rec);
           setRejectOpen(true);
@@ -1500,7 +1561,11 @@ export function OvertimePage() {
         record={rejectRecord}
         open={rejectOpen}
         onOpenChange={setRejectOpen}
-        onRejected={() => void loadData()}
+        onRejected={(recordId) => {
+          if (activeTab === 'pending') removeRecordsLocally([recordId]);
+          emitLocalMutation(['overtime', 'work_schedules', 'timesheets', 'employees']);
+          void loadData(true);
+        }}
       />
 
       {/* ADD OVERTIME MODAL */}

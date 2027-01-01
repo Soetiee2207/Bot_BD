@@ -207,7 +207,7 @@ export function createContainer(
   audit.setOnRecordHook((action) => {
     const topics = topicsForAuditAction(action);
     if (topics.length > 0) {
-      realtime.publish(topics);
+      db.afterCommit(() => realtime.publish(topics));
     }
   });
 
@@ -792,7 +792,9 @@ export function createContainer(
   timesheets.setOnTimesheetCellsChangedHook((items) => hrmSync.enqueueTimesheetChanges(items));
   workSchedules.setOnCellChangesHook((items) => hrmSync.enqueueWorkScheduleChanges(items));
   overtime.setOnHrmSyncHook((items) => hrmSync.enqueueOvertimeChanges(items));
+  overtime.setOnExportedHook(() => realtime.publish('overtime'));
   leaveRequests.setOnHrmSyncHook((items) => hrmSync.enqueueLeaveRequestChanges(items));
+  leaveRequests.setOnExportedHook(() => realtime.publish('leave_requests'));
   approvals.setOnHrmSyncHook((items) => hrmSync.enqueueLeaveRequestChanges(items));
   leaveLedger.setOnConfigChangedHook((item) => hrmSync.enqueueLeaveConfigChanges([item]));
   shiftRules.setOnShiftRulesChangedHook((payload) => hrmSync.enqueueShiftRulesChange(payload));

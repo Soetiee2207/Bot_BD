@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -95,7 +95,10 @@ export function LeaveLedgerPage() {
     setSearchParams(next, { replace: true });
   }, [year, month, department, search, setSearchParams]);
 
+  const fetchSeqRef = useRef(0);
+
   const fetchLedger = useCallback(async (silent = false) => {
+    const seq = ++fetchSeqRef.current;
     if (!silent) {
       setLoading(true);
       setErrorMessage(null);
@@ -110,15 +113,17 @@ export function LeaveLedgerPage() {
         }),
         shiftRuleService.getBundle(department).catch(() => null),
       ]);
+      if (seq !== fetchSeqRef.current) return;
       setData(res);
       if (rulesBundle) setShiftRules(rulesBundle.rules);
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       if (!silent) {
         setErrorMessage(normalizeApiError(err).message);
         setData(null);
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && seq === fetchSeqRef.current) setLoading(false);
     }
   }, [year, month, department]);
 
